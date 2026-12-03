@@ -13,6 +13,7 @@ import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.remote.PermissionGrantRequest
 import com.aliothmoon.maameow.remote.PermissionGrantRequest.Companion.PERM_ACCESSIBILITY
 import com.aliothmoon.maameow.service.AccessibilityHelperService
+import com.aliothmoon.maameow.utils.device.ColorOsPermissionMonitor
 import com.aliothmoon.maameow.utils.device.XiaomiAdbInput
 import com.hjq.permissions.XXPermissions
 import com.hjq.permissions.permission.PermissionLists
@@ -313,14 +314,7 @@ class PermissionManager(
     suspend fun quickGrantAccessibility(): Boolean {
         return permissions.remoteAccessGranted && try {
             val result = RemoteServiceManager.useRemoteService { srv ->
-                srv.grantPermissions(
-                    PermissionGrantRequest(
-                        packageName = context.packageName,
-                        uid = context.applicationInfo.uid,
-                        accessibilityServiceId = AccessibilityHelperService.SERVICE_ID,
-                        permissions = PERM_ACCESSIBILITY
-                    )
-                )
+                srv.grantPermissions(buildGrantRequest(PERM_ACCESSIBILITY))
             }
             if (result.accessibilityPermission) {
                 withTimeoutOrNull(3000L) {
@@ -343,20 +337,14 @@ class PermissionManager(
 
         _isGranting.value = true
         try {
-            val packageName = context.packageName
-            val uid = context.applicationInfo.uid
+            val request = buildGrantRequest()
             val isForeground = appSettings.runMode.value == RunMode.FOREGROUND
 
-            Timber.i("grantAll: packageName=$packageName, uid=$uid, isForeground=$isForeground")
+            Timber.i("grantAll: packageName=${request.packageName}, uid=${request.uid}, isForeground=$isForeground")
+            logColorOsPermissionMonitorStatus()
 
             // 后台模式用不到按键，开着是借系统绑定抬高进程优先级
-            val result = srv.grantPermissions(
-                PermissionGrantRequest(
-                    packageName = packageName,
-                    uid = uid,
-                    accessibilityServiceId = AccessibilityHelperService.SERVICE_ID,
-                )
-            )
+            val result = srv.grantPermissions(request)
 
             // 只有前台的组合键要等服务连上
             if (isForeground && result.accessibilityPermission) {
@@ -372,6 +360,34 @@ class PermissionManager(
             Timber.e(e, "grantAll failed")
         } finally {
             _isGranting.value = false
+        }
+    }
+
+    private fun buildGrantRequest(
+        permissions: Int = PermissionGrantRequest.PERM_ALL,
+    ): PermissionGrantRequest = PermissionGrantRequest(
+        packageName = context.packageName,
+        uid = context.applicationInfo.uid,
+        accessibilityServiceId = AccessibilityHelperService.serviceId(context),
+        permissions = permissions,
+    )
+
+    /** ColorOS 权限监控开启时会拦截 shell 授权限与 AppOps，授权前记录状态便于排查 */
+    private suspend fun logColorOsPermissionMonitorStatus() {
+        val monitor = ColorOsPermissionMonitorProbe.detect()
+        if (monitor.source == ColorOsPermissionMonitor.Source.NON_COLOROS) return
+        if (monitor.isRestricted) {
+            Timber.w(
+                "ColorOS 权限监控已开启，shell 授权限与 AppOps 可能被系统拦截 (source=%s, prop=%s)",
+                monitor.source,
+                monitor.rawProp,
+            )
+        } else {
+            Timber.i(
+                "ColorOS 权限监控检测未受限 (source=%s, prop=%s)",
+                monitor.source,
+                monitor.rawProp,
+            )
         }
     }
 

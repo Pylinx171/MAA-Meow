@@ -38,7 +38,6 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cancel
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsPaused
 import androidx.compose.material.icons.filled.PlayArrow
@@ -53,7 +52,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,6 +88,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -119,6 +118,7 @@ import com.aliothmoon.maameow.presentation.components.PanelPromptDialog
 import com.aliothmoon.maameow.presentation.components.BackendReadyFixHost
 import com.aliothmoon.maameow.presentation.components.LocalPageVisible
 import com.aliothmoon.maameow.presentation.components.PageBackHandler
+import com.aliothmoon.maameow.presentation.components.PageCircularProgressIndicator
 import com.aliothmoon.maameow.presentation.components.LogExportController
 import com.aliothmoon.maameow.presentation.components.MaaWindowInsets
 import com.aliothmoon.maameow.presentation.components.collectWhilePageVisible
@@ -169,11 +169,10 @@ import kotlin.math.roundToInt
 
 @Composable
 private fun StartBarProgress(visible: Boolean, color: Color) {
-    val pageVisible by LocalPageVisible.current
-    Box(Modifier.size(20.dp)) {
-        if (visible && pageVisible) {
-            CircularProgressIndicator(modifier = Modifier.fillMaxSize(), color = color, strokeWidth = 2.dp)
-        }
+    if (visible) {
+        PageCircularProgressIndicator(size = 20.dp, color = color)
+    } else {
+        Spacer(Modifier.size(20.dp))
     }
 }
 
@@ -194,6 +193,7 @@ fun BackgroundTaskView(
     val coroutineScope = rememberCoroutineScope()
     // 不记忆，每次进来都展开
     val previewCollapse = remember { PreviewCollapseState(coroutineScope) }
+    var fullscreenControlsDock by remember { mutableStateOf(FloatingDock()) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val maaState by compositionService.state.collectAsStateWithLifecycle()
     val gameOnDisplay by viewModel.gameOnDisplay.collectAsStateWithLifecycle()
@@ -308,15 +308,17 @@ fun BackgroundTaskView(
 
     var isSurfaceAvailable by remember { mutableStateOf(false) }
     var lastSentSurface by remember { mutableStateOf<Surface?>(null) }
+    val isScreenSaverShowing by screenSaverManager.showing.collectAsStateWithLifecycle()
     val currentResolution by rememberUpdatedState(displayResolution)
     val currentIsActivePage by rememberUpdatedState(isActivePage)
 
     val pipHost = context as? PipHost
     val isInPip = LocalIsInPip.current
 
-    // 竞态兜底：PiP 条件已排除全屏态，但 setPictureInPictureParams 要跨进程生效，
-    // 点开全屏后立刻按 Home 仍可能带着全屏态进小窗，进去就退掉
     LaunchedEffect(isInPip) {
+        viewModel.onPreviewPipModeChanged(isInPip)
+        // 竞态兜底：PiP 条件已排除全屏态，但 setPictureInPictureParams 要跨进程生效，
+        // 点开全屏后立刻按 Home 仍可能带着全屏态进小窗，进去就退掉
         if (isInPip) viewModel.onExitFullscreenMonitor()
     }
 
@@ -332,6 +334,8 @@ fun BackgroundTaskView(
                     // 特权进程换了一个：旧 Surface 还连着上一个进程，新进程接不上，重建 SurfaceView
                     val surfaceEpoch by viewModel.previewSurfaceEpoch.collectAsStateWithLifecycle()
                     key(surfaceEpoch) {
+                        // 组合体内读状态，避开 PiP 搬迁清空 AndroidView 快照订阅
+                        val hidePreview = !currentIsActivePage() || isScreenSaverShowing
                         AndroidView(
                             factory = { ctx ->
                                 SurfaceView(ctx).apply {
@@ -368,8 +372,7 @@ fun BackgroundTaskView(
                                 }
                             },
                             modifier = Modifier.fillMaxSize(),
-                            // 本页常驻后离页不再销毁 Surface，隐藏让远端停投屏
-                            update = { it.isInvisible = !currentIsActivePage() },
+                            update = { it.isInvisible = hidePreview },
                         )
                     }
                     // 必须重新读，movableContent 是 remember 出来的，捕获外层 val 会拿到陈旧值
@@ -416,6 +419,7 @@ fun BackgroundTaskView(
                 // 全屏预览态排除在外：auto-enter 没有前置钩子，带着强制横屏和收起的系统栏进小窗会互相打架
                 val eligible = pipOnHome &&
                         currentIsActivePage() &&
+                        !isScreenSaverShowing &&
                         !state.isFullscreenMonitor &&
                         runMode == RunMode.BACKGROUND &&
                         (maaState == MaaExecutionState.STARTING || maaState == MaaExecutionState.RUNNING) &&
@@ -837,9 +841,7 @@ fun BackgroundTaskView(
                             .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(32.dp), strokeWidth = 2.dp
-                        )
+                        PageCircularProgressIndicator(size = 32.dp)
                     }
                 }
             }
@@ -915,74 +917,97 @@ fun BackgroundTaskView(
                 }
             }
 
-            BackHandler { viewModel.onToggleFullscreenMonitor() }
+            BackHandler {
+                if (state.isInputBarVisible) viewModel.onDismissInputBar()
+                else viewModel.onToggleFullscreenMonitor()
+            }
+
+            var fullscreenContainerSize by remember { mutableStateOf(IntSize.Zero) }
+            val cutoutInsets = currentCutoutSafeInsetsPx()
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black)
-                    .pointerInput(Unit) {
-                        val slots = PreviewPointerSlots()
-                        try {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    for (change in event.changes) {
-                                        val pointerId = change.id.value
-                                        val down = change.changedToDownIgnoreConsumed()
-                                        val up = change.changedToUpIgnoreConsumed()
-                                        if (!down && !up && !change.positionChangedIgnoreConsumed()) continue
+                    .onSizeChanged { fullscreenContainerSize = it },
+                contentAlignment = Alignment.Center,
+            ) {
+                // 触控转发仅绑在画面层，避免悬浮控制条和输入栏点击穿透到虚拟屏
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            val slots = PreviewPointerSlots()
+                            try {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        for (change in event.changes) {
+                                            val pointerId = change.id.value
+                                            val down = change.changedToDownIgnoreConsumed()
+                                            val up = change.changedToUpIgnoreConsumed()
+                                            if (!down && !up && !change.positionChangedIgnoreConsumed()) continue
 
-                                        // 画面外按下忽略；拖出画面钳到边缘，保证抬起送达
-                                        val point = viewToVirtualDisplay(
-                                            change.position,
-                                            size,
-                                            displayResolution
-                                        )
-                                        val (x, y) = point.offset
-                                        when {
-                                            down -> {
-                                                if (!point.inside) continue
-                                                val contact = slots.acquire(pointerId)
-                                                if (contact < 0) continue
-                                                viewModel.onTouchDown(x, y, contact)
-                                            }
+                                            // 画面外按下忽略；拖出画面钳到边缘，保证抬起送达
+                                            val point = viewToVirtualDisplay(
+                                                change.position,
+                                                size,
+                                                displayResolution
+                                            )
+                                            val (x, y) = point.offset
+                                            when {
+                                                down -> {
+                                                    if (!point.inside) continue
+                                                    val contact = slots.acquire(pointerId)
+                                                    if (contact < 0) continue
+                                                    viewModel.onTouchDown(x, y, contact)
+                                                }
 
-                                            up -> {
-                                                val contact = slots.release(pointerId)
-                                                if (contact < 0) continue
-                                                viewModel.onTouchUp(x, y, contact)
-                                            }
+                                                up -> {
+                                                    val contact = slots.release(pointerId)
+                                                    if (contact < 0) continue
+                                                    viewModel.onTouchUp(x, y, contact)
+                                                }
 
-                                            else -> {
-                                                val contact = slots.indexOf(pointerId)
-                                                if (contact < 0) continue
-                                                viewModel.onTouchMove(x, y, contact)
+                                                else -> {
+                                                    val contact = slots.indexOf(pointerId)
+                                                    if (contact < 0) continue
+                                                    viewModel.onTouchMove(x, y, contact)
+                                                }
                                             }
+                                            change.consume()
                                         }
-                                        change.consume()
                                     }
                                 }
+                            } finally {
+                                // 预览退出时仍按着的手指由远端整体 CANCEL
+                                viewModel.onTouchCancel()
                             }
-                        } finally {
-                            // 预览退出时仍按着的手指由远端整体 CANCEL
-                            viewModel.onTouchCancel()
-                        }
-                    }, contentAlignment = Alignment.Center
-            ) {
-                previewContent()
-
-                IconButton(
-                    onClick = { viewModel.onToggleFullscreenMonitor() },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 8.dp, end = 8.dp)
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = stringResource(R.string.task_close_preview_cd),
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(28.dp)
+                    previewContent()
+                }
+
+                FullscreenPreviewControls(
+                    containerSize = fullscreenContainerSize,
+                    cutout = cutoutInsets,
+                    canInjectInput = state.canInjectInput,
+                    isInputBarVisible = state.isInputBarVisible,
+                    dock = fullscreenControlsDock,
+                    onDockChange = { fullscreenControlsDock = it },
+                    onExitFullscreen = { viewModel.onToggleFullscreenMonitor() },
+                    onToggleInputBar = { viewModel.onToggleInputBar() },
+                )
+
+                if (state.isInputBarVisible) {
+                    VirtualDisplayInputBar(
+                        onSendText = viewModel::onSendVirtualText,
+                        onSendKey = viewModel::onSendVirtualKey,
+                        onDismiss = viewModel::onDismissInputBar,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(virtualDisplayInputBarPadding(cutoutInsets)),
                     )
                 }
             }
@@ -1288,17 +1313,19 @@ private fun BackgroundMoreActionsOverlay(
     }
 
     pendingMuteAction?.let { action ->
+        // 不鼓励开启实验性静音：高亮「取消」，把「仍要静音」降为文字按钮，点外面仍按取消处理
         AdaptiveTaskPromptDialog(
             visible = true,
             title = stringResource(R.string.dialog_mute_game_title),
             message = AnnotatedString(stringResource(R.string.dialog_mute_game_message)),
             onDismissRequest = { pendingMuteAction = null },
-            onConfirm = {
+            onConfirm = { pendingMuteAction = null },
+            confirmText = stringResource(R.string.common_cancel),
+            dismissText = stringResource(R.string.dialog_mute_game_confirm),
+            onDismissClick = {
                 pendingMuteAction = null
                 action()
             },
-            confirmText = stringResource(R.string.dialog_mute_game_confirm),
-            dismissText = stringResource(R.string.common_cancel),
             icon = Icons.AutoMirrored.Filled.VolumeOff,
             iconTint = MaterialTheme.colorScheme.primary,
             confirmColor = MaterialTheme.colorScheme.primary,
@@ -1368,10 +1395,9 @@ private fun ActionTile(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
+                PageCircularProgressIndicator(
+                    size = 16.dp,
                     color = containerColor.copy(alpha = 0.8f),
-                    strokeWidth = 2.dp,
                 )
             } else {
                 Icon(
