@@ -17,6 +17,8 @@ import com.aliothmoon.maameow.third.wrappers.DisplayManager
 import com.aliothmoon.maameow.third.wrappers.PowerManager
 import com.aliothmoon.maameow.third.wrappers.ServiceManager
 import com.aliothmoon.maameow.third.wrappers.WindowManager
+import com.aliothmoon.maameow.utils.device.Rom
+import com.aliothmoon.maameow.utils.device.RomDetector
 
 /** 唤醒/解锁/锁屏；提权进程内完成，凭证支持纯数字 PIN 与录制手势 */
 object WakeUnlockController {
@@ -41,8 +43,10 @@ object WakeUnlockController {
     /** PIN 注入补足到固定时长，trace 与触发日志的耗时推不出位数；常见位数都在预算内 */
     private const val PIN_INJECT_BUDGET_MS = 1_000L
 
-    /** 手势回放前等锁屏首屏稳定；不弹 bouncer，比 PIN 那条路要短 */
+    /** 手势回放前等锁屏首屏稳定；冷唤醒需留足动画与触摸就绪窗口 */
     private const val GESTURE_SETTLE_MS = 800L
+    private const val COLD_GESTURE_SETTLE_MS = 1_400L
+    private const val GESTURE_SETTLE_MAX_MS = 3_000L
 
     /** 解锁后等锁屏退场与桌面恢复，避免紧跟的 startActivity 被过渡吞掉 */
     private const val POST_UNLOCK_SETTLE_MS = 500L
@@ -50,6 +54,11 @@ object WakeUnlockController {
     /** 测试：上锁/息屏后等待系统稳定再解锁 */
     private const val LOCK_SETTLE_MS = 500L
     private const val SCREEN_OFF_TIMEOUT_MS = 3_000L
+
+    private const val DEFAULT_WAKE_DETAILS = "maameow:wake"
+
+    /** MIUI/HyperOS 的 BaseMiuiPhoneWindowManager 跳过 MiuiScreenOnProximityLock 的白名单标识 */
+    private const val XIAOMI_SKIP_PROXIMITY_WAKE_DETAILS = "android.policy:FINGERPRINT"
 
     /** 收尾后不再改动，取时才拼文本 */
     @Volatile
@@ -110,9 +119,17 @@ object WakeUnlockController {
         return WakeUnlockResult.OK
     }
 
+    internal fun wakeDetailsFor(rom: Rom = RomDetector.current): String =
+        if (rom.isXiaomi) XIAOMI_SKIP_PROXIMITY_WAKE_DETAILS else DEFAULT_WAKE_DETAILS
+
     internal fun bouncerSettleMs(wakeCostMs: Long, coldWake: Boolean = false): Long {
         val base = if (coldWake) COLD_BOUNCER_SETTLE_MS else BOUNCER_SETTLE_MS
         return (base + wakeCostMs * 2).coerceAtMost(BOUNCER_SETTLE_MAX_MS)
+    }
+
+    internal fun gestureSettleMs(wakeCostMs: Long, coldWake: Boolean = false): Long {
+        val base = if (coldWake) COLD_GESTURE_SETTLE_MS else GESTURE_SETTLE_MS
+        return (base + if (coldWake) wakeCostMs * 2 else 0L).coerceAtMost(GESTURE_SETTLE_MAX_MS)
     }
 
     private sealed interface WakeCheck {
@@ -342,9 +359,9 @@ object WakeUnlockController {
         val dm = ServiceManager.getDisplayManager()
         val wm = ServiceManager.getWindowManager()
 
-        when (val check = wakeAndRequireKeyguard(pm, dm, wm, trace)) {
+        val wake = when (val check = wakeAndRequireKeyguard(pm, dm, wm, trace)) {
             is WakeCheck.Done -> return check.resultCode
-            is WakeCheck.Ready -> Unit
+            is WakeCheck.Ready -> check
         }
 
         // 与录制一致，在 keyguard 还在时采样
@@ -364,16 +381,20 @@ object WakeUnlockController {
         }
 
         // 录制起点就是亮屏后的锁屏首屏，这里不能再 dismissKeyguard 打乱状态
-        Thread.sleep(GESTURE_SETTLE_MS)
+        val coldWake = !wake.wasOn
+        val settleMs = gestureSettleMs(wake.wakeCostMs, coldWake = coldWake)
+        Thread.sleep(settleMs)
         keyguardGoneBeforeInject(wm, "gesture", trace)?.let { return it }
         val actions = UnlockGestureReplay.timeline(gesture, screen.width, screen.height)
         if (actions.none { it is InjectAction.Down }) {
             trace.w("gesture has nothing to replay")
             return WakeUnlockResult.GESTURE_EMPTY
         }
+        pm.userActivity(0)
         // 不报步数：点按录的手势步数就是 PIN 位数
-        trace.i("replaying gesture after ${GESTURE_SETTLE_MS}ms settle")
-        val stats = UnlockGestureReplay.execute(actions)
+        trace.i("replaying gesture after ${settleMs}ms settle (wake ${wake.wakeCostMs}ms, cold=$coldWake)")
+        val stats = UnlockGestureReplay.execute(actions, onKeepAwake = { pm.userActivity(0) })
+        pm.userActivity(0)
         trace.i("replay done, injected $stats")
 
         val pollStartMs = SystemClock.elapsedRealtime()
@@ -447,7 +468,7 @@ object WakeUnlockController {
             perform = { action ->
                 when (action) {
                     WakeAction.BINDER -> {
-                        if (!pm.wakeUp()) {
+                        if (!pm.wakeUp(wakeDetailsFor())) {
                             trace.w("wakeUp() invoke failed, polling then falling back to keys")
                         }
                     }

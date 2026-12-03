@@ -30,6 +30,8 @@ public class NativeBridgeLib {
 
     public static native void setPreviewSurface(Object surface);
 
+    public static native void setPreviewMinIntervalMs(int intervalMs);
+
     /** 停掉预览渲染线程并断开 Surface，阻塞到线程退出 */
     public static native void shutdownPreview();
 

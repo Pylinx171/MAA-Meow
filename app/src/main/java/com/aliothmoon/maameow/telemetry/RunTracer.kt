@@ -23,7 +23,12 @@ internal class RunTracer(
     private val onTaskFailure: (TaskFailure) -> Unit,
 ) {
 
-    private class PendingRun(val runId: String, val kind: String, val tasks: List<String>)
+    private class PendingRun(
+        val runId: String,
+        val kind: String,
+        val tasks: List<String>,
+        val extraTags: Map<String, String>,
+    )
 
     private class TaskTrace(
         val taskId: Int,
@@ -62,15 +67,20 @@ internal class RunTracer(
     val runId: String? get() = run?.runId ?: pending?.runId
 
     val tags: Map<String, String>
-        get() = run?.tags ?: pending?.let { tagsOf(it.runId, it.kind) }.orEmpty()
+        get() = run?.tags ?: pending?.let { tagsOf(it.runId, it.kind, it.extraTags) }.orEmpty()
 
     val currentTaskChain: String? get() = run?.task?.chain
 
-    fun begin(runId: String, kind: String, tasks: List<String>) {
+    fun begin(
+        runId: String,
+        kind: String,
+        tasks: List<String>,
+        extraTags: Map<String, String> = emptyMap(),
+    ) {
         // 上一轮没等到终局，按取消收掉，别让它挂到新一轮上
         run?.let { finish(it, SpanStatus.CANCELLED) }
         options.clear()
-        pending = PendingRun(runId, kind, tasks)
+        pending = PendingRun(runId, kind, tasks, extraTags)
     }
 
     fun register(taskId: Int, summary: Map<String, String>) {
@@ -90,6 +100,12 @@ internal class RunTracer(
             }
             else -> Unit
         }
+    }
+
+    fun tagActiveRun(key: String, value: String) {
+        val trace = run ?: return
+        trace.transaction.setTag(key, value)
+        trace.task?.span?.setTag(key, value)
     }
 
     /** 启动失败、提权进程死亡 */
@@ -216,7 +232,7 @@ internal class RunTracer(
         // 没登记就开跑（遥测中途打开）也照样出事务，只是缺任务清单与选项
         val info = pending.also { pending = null }
         val runId = info?.runId ?: "$UNTRACKED_RUN_PREFIX${clock()}"
-        val tags = tagsOf(runId, info?.kind)
+        val tags = tagsOf(runId, info?.kind, info?.extraTags.orEmpty())
         val transaction = startTransaction(RUN_NAME, RUN_OP).apply {
             setData("run_id", runId)
             if (info != null) {
@@ -228,8 +244,15 @@ internal class RunTracer(
         return RunTrace(runId, transaction, tags).also { run = it }
     }
 
-    private fun tagsOf(runId: String, kind: String?): Map<String, String> =
-        listOfNotNull("run.id" to runId, kind?.let { "run.kind" to it }).toMap()
+    private fun tagsOf(
+        runId: String,
+        kind: String?,
+        extraTags: Map<String, String> = emptyMap(),
+    ): Map<String, String> = buildMap {
+        extraTags.forEach { (key, value) -> if (value.isNotBlank()) put(key, value) }
+        put("run.id", runId)
+        kind?.let { put("run.kind", it) }
+    }
 
     /** 未收尾的任务链（中止时还在跑的那条）一并结掉，整轮也跟着算没跑完 */
     private fun finish(trace: RunTrace, status: SpanStatus) {

@@ -11,6 +11,7 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.constant.DefaultDisplayConfig
 import com.aliothmoon.maameow.constant.Packages
+import com.aliothmoon.maameow.constant.VirtualDisplayUpgradeOutcome
 import com.aliothmoon.maameow.data.model.LogLevel
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
@@ -39,10 +40,13 @@ import com.aliothmoon.maameow.maa.task.TaskSlot
 import com.aliothmoon.maameow.manager.RemoteAccessCoordinator
 import com.aliothmoon.maameow.manager.RemoteCallStuckException
 import com.aliothmoon.maameow.manager.RemoteServiceManager
+import com.aliothmoon.maameow.manager.ColorOsPermissionMonitorProbe
 import com.aliothmoon.maameow.manager.RemoteServiceManager.useRemoteService
 import com.aliothmoon.maameow.remote.PermissionGrantRequest
+import com.aliothmoon.maameow.remote.VirtualDisplayStatus
 import com.aliothmoon.maameow.utils.EyeProtectionDetector
 import com.aliothmoon.maameow.utils.Misc
+import com.aliothmoon.maameow.utils.device.ColorOsPermissionMonitor
 import com.aliothmoon.maameow.utils.device.XiaomiAdbInput
 import com.aliothmoon.maameow.utils.i18n.UiText
 import com.aliothmoon.maameow.utils.i18n.resolve
@@ -106,6 +110,7 @@ class MaaCompositionService(
     enum class StopOrigin { USER, CALLBACK, RUN_DURATION_LIMIT }
 
     private val runDeadlineGuard = RunDeadlineGuard()
+    private val runWakeLock = RunWakeLock(context)
 
     /** 本轮运行时长上限的截止时间（elapsedRealtime），未计时为 null */
     val runDeadline: StateFlow<Long?> = runDeadlineGuard.deadline
@@ -121,6 +126,10 @@ class MaaCompositionService(
     private val _displayResolution = MutableStateFlow(defaultResolution)
     val displayResolution: StateFlow<DefaultDisplayConfig.Resolution> =
         _displayResolution.asStateFlow()
+
+    // 建屏成功后更新；VDM 改分辨率先拆后建，不能拿分辨率作重建信号
+    private val _backgroundDisplayId = MutableStateFlow(DefaultDisplayConfig.DISPLAY_NONE)
+    val backgroundDisplayId: StateFlow<Int> = _backgroundDisplayId.asStateFlow()
 
     override fun currentRunState(): MaaExecutionState = _state.value
 
@@ -158,14 +167,16 @@ class MaaCompositionService(
         // startForeground 契约未履行直接杀进程（RemoteServiceException）。
         // 服务自身观察状态流，startForeground 后对 IDLE/ERROR 自行 stopSelf
         if (state != MaaExecutionState.STARTING) {
-            // 自然完成走回调直接置 IDLE，不经过 finishStop，统一在这里撤掉计时和后台监视
+            // 自然完成走回调直接置 IDLE，不经过 finishStop，统一在这里撤掉计时、唤醒锁和后台监视
             if (state == MaaExecutionState.IDLE || state == MaaExecutionState.ERROR) {
                 runDeadlineGuard.disarm()
+                runWakeLock.release()
                 stopBackgroundMonitors()
             }
             _state.value = state
             return
         }
+        runWakeLock.acquire()
         // specialUse 被系统拒绝时拉起 FGS 必崩，本轮降级为无进度通知运行
         val withFgs = !SpecialUseFgsGate.isDenied(context)
         lastStopOrigin = StopOrigin.USER
@@ -285,13 +296,21 @@ class MaaCompositionService(
                     context.getString(R.string.runlog_game_process_gone, packageName),
                     LogLevel.ERROR
                 )
-                processExitJournal.recordGame(packageName)?.let {
-                    sessionLogger.appendAndWait(describeGameExit(it), LogLevel.WARNING)
+                val cause = processExitJournal.recordGame(packageName)
+                if (cause != null) {
+                    sessionLogger.appendAndWait(describeGameExit(cause), LogLevel.WARNING)
                 }
+                if (GameExitOemHints.shouldShowKeepAliveHint(cause)) {
+                    sessionLogger.appendAndWait(
+                        context.getString(GameExitOemHints.hintResOrGeneric()),
+                        LogLevel.WARNING,
+                    )
+                }
+                telemetry.onGameProcessGone(cause?.kind)
                 // 游戏没了剩下的任务链也是白跑，整轮中止
                 if (_state.value == MaaExecutionState.RUNNING) {
                     notificationCenter.notifySubTaskFailure(
-                        context.getString(R.string.notification_game_gone_aborted),
+                        context.getString(GameExitOemHints.notificationResFor(cause)),
                         sendExternal = true,
                     )
                     requestStopFromCallback()
@@ -319,8 +338,10 @@ class MaaCompositionService(
         callbackDispatcher.onEvent(msg, json)
     }
 
-    val callback = object : MaaCoreCallback.Stub() {
-        override fun onCallback(msg: Int, json: String?) = handleCallback(msg, json)
+    val callback: MaaCoreCallback by lazy {
+        object : MaaCoreCallback.Stub() {
+            override fun onCallback(msg: Int, json: String?) = handleCallback(msg, json)
+        }
     }
 
     private fun onAsyncConnectCallback(msg: Int, json: String?): Boolean {
@@ -335,14 +356,17 @@ class MaaCompositionService(
         return true
     }
 
-    /** [profileRunDurationLimitMinutes] 须与 [tasks] 的任务链同一时刻从同一配置取，启动途中切换配置才不串 */
+    /** [profileRunDurationLimitMinutes] 与 [profileId] 须与 [tasks] 同一时刻取自同一配置 */
     suspend fun start(
         tasks: List<MaaTaskParams>,
         clientType: String,
         profileRunDurationLimitMinutes: Int?,
         preflightLogs: List<Pair<UiText, LogLevel>> = emptyList(),
         fallbacks: Map<TaskSlot, TaskFallbackChain> = emptyMap(),
-        onSessionStarted: (suspend () -> Unit)? = null
+        profileId: String? = null,
+        launchSource: RunLaunchSource = RunLaunchSource.MANUAL,
+        coldWake: Boolean? = null,
+        onSessionStarted: (suspend () -> Unit)? = null,
     ): StartResult = executeStart(
         kind = RunKind.CHAIN,
         tasks = tasks,
@@ -357,6 +381,9 @@ class MaaCompositionService(
             globalEnabled = appSettings.runDurationLimitEnabled.value,
             globalMinutes = appSettings.runDurationLimitMinutes.value,
         ),
+        profileId = profileId,
+        launchSource = launchSource,
+        coldWake = coldWake,
     )
 
     // 抄作业 / 工具箱 / 小游戏不受运行时长上限约束
@@ -519,8 +546,7 @@ class MaaCompositionService(
         clientType: String,
         displayBackend: VirtualDisplayBackend,
     ): StartResult? {
-        val useVdm = useVdm(displayBackend)
-        val config = when (val display = startDisplay(service, mode, clientType, useVdm)) {
+        val config = when (val display = startDisplay(service, mode, clientType, displayBackend)) {
             DisplayStart.BackendBlocked -> return failStart(
                 context.getString(R.string.runlog_display_backend_switch_blocked), "DISPLAY_BACKEND_ERROR",
                 StartResult.ConnectionError(StartResult.ConnectionError.ConnectPhase.DISPLAY_MODE)
@@ -531,10 +557,14 @@ class MaaCompositionService(
                 StartResult.ConnectionError(StartResult.ConnectionError.ConnectPhase.DISPLAY_MODE)
             )
 
-            DisplayStart.DisplayFailed -> return failVirtualDisplayStart(useVdm && mode == RunMode.BACKGROUND)
+            DisplayStart.DisplayFailed -> return failVirtualDisplayStart(
+                strictVdm = displayBackend == VirtualDisplayBackend.VDM
+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    && mode == RunMode.BACKGROUND
+            )
 
             is DisplayStart.Ready -> {
-                if (mode == RunMode.BACKGROUND) reportVirtualDisplayTier(service, useVdm)
+                if (mode == RunMode.BACKGROUND) reportVirtualDisplayStatus(service, displayBackend)
                 buildConnectConfig(display.width, display.height, display.displayId)
             }
         }
@@ -556,24 +586,34 @@ class MaaCompositionService(
         class Ready(val width: Int, val height: Int, val displayId: Int) : DisplayStart
     }
 
-    // 只跟设置走，前台模式也不翻转，免得撞上留着的后台屏
-    private fun useVdm(backend: VirtualDisplayBackend): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && backend == VirtualDisplayBackend.VDM
+    private fun effectiveRemoteMode(backend: VirtualDisplayBackend): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) backend.remoteMode
+        else VirtualDisplayBackend.LEGACY.remoteMode
 
     private suspend fun startDisplay(
         service: RemoteService,
         mode: RunMode,
         clientType: String,
-        useVdm: Boolean,
+        displayBackend: VirtualDisplayBackend,
     ): DisplayStart {
-        if (!service.bounded("setUseVirtualDeviceDisplay") { it.setUseVirtualDeviceDisplay(useVdm) })
-            return DisplayStart.BackendBlocked
+        val remoteMode = effectiveRemoteMode(displayBackend)
+        val setBackend = suspend { service.bounded("setVirtualDisplayBackend") { it.setVirtualDisplayBackend(remoteMode) } }
+        if (!setBackend()) {
+            // 上一轮的屏还在，换后端前连同上面的游戏一起关掉
+            Timber.w("Virtual display backend switch refused, closing leftover display")
+            // 关屏会解除调用方启动前设的静音，切换成功后补回
+            val remute = gameMuteCoordinator.isMuted.value
+            stopVirtualDisplay()
+            if (!setBackend()) return DisplayStart.BackendBlocked
+            if (remute) gameMuteCoordinator.mute(clientType)
+        }
         if (!service.bounded("setVirtualDisplayMode") { it.setVirtualDisplayMode(mode.displayMode) })
             return DisplayStart.ModeFailed
         return when (mode) {
             RunMode.FOREGROUND -> {
                 // 切主屏时远端已关掉留着的后台屏
                 backgroundGame.value = null
+                _backgroundDisplayId.value = DefaultDisplayConfig.DISPLAY_NONE
                 val displayId = service.bounded("startVirtualDisplay", START_DISPLAY_TIMEOUT_MS) { it.startVirtualDisplay() }
                 if (displayId == -1) return DisplayStart.DisplayFailed
                 val (w, h) = Misc.getScreenSize(context)
@@ -584,6 +624,7 @@ class MaaCompositionService(
                 val r = resolveAndSetResolution(service, clientType)
                 val displayId = service.bounded("startVirtualDisplay", START_DISPLAY_TIMEOUT_MS) { it.startVirtualDisplay() }
                 if (displayId == -1) return DisplayStart.DisplayFailed
+                _backgroundDisplayId.value = displayId
                 backgroundGame.value = Packages[clientType]?.let { BackgroundGame(service.asBinder(), it) }
                 DisplayStart.Ready(r.width, r.height, displayId)
             }
@@ -599,8 +640,8 @@ class MaaCompositionService(
             withContext(Dispatchers.IO) {
                 useRemoteService { service ->
                     val ready = if (mode == RunMode.BACKGROUND) {
-                        val useVdm = useVdm(appSettings.virtualDisplayBackend.value)
-                        startDisplay(service, mode, clientType, useVdm) is DisplayStart.Ready
+                        val displayBackend = appSettings.virtualDisplayBackend.value
+                        startDisplay(service, mode, clientType, displayBackend) is DisplayStart.Ready
                     } else {
                         // 前台不起主屏采集，直接起在主屏
                         backgroundGame.value = null
@@ -622,9 +663,10 @@ class MaaCompositionService(
         launched
     }
 
-    // 强停失败也照样关屏
+    // 先拆虚拟屏再强停：存活虚拟屏上强杀唯一 Activity 会触发 Shell Transition 5s 超时，阻塞主屏上滑
     suspend fun closeGame(packageName: String): Boolean {
-        val stopped = try {
+        stopVirtualDisplay()
+        return try {
             withContext(Dispatchers.IO) {
                 useRemoteService { service -> service.bounded("forceStopGame") { it.forceStopGame(packageName) } }
             }
@@ -635,41 +677,90 @@ class MaaCompositionService(
             Timber.e(e, "closeGame failed: %s", packageName)
             false
         }
-        stopVirtualDisplay()
-        return stopped
     }
 
-    private suspend fun reportVirtualDisplayTier(service: RemoteService, useVdm: Boolean) {
-        val tier = runCatching { service.virtualDisplayFlagTier }.getOrDefault(0)
-        telemetry.onVirtualDisplayStarted(useVdm, tier)
-        if (tier > 0) {
+    private suspend fun reportVirtualDisplayStatus(
+        service: RemoteService,
+        requestedBackend: VirtualDisplayBackend,
+    ) {
+        val status = runCatching { service.virtualDisplayStatus }.getOrElse {
+            VirtualDisplayStatus(
+                displayId = DefaultDisplayConfig.DISPLAY_NONE,
+                usingVdm = requestedBackend == VirtualDisplayBackend.VDM,
+                flagTier = 0,
+                displayGroupId = -1,
+                upgradeOutcome = VirtualDisplayUpgradeOutcome.NONE,
+            )
+        }
+        telemetry.onVirtualDisplayStarted(mode = requestedBackend, status = status)
+        if (requestedBackend == VirtualDisplayBackend.AUTO && status.usingVdm) {
+            sessionLogger.appendToFileOnly(
+                "[Display] AUTO upgraded virtual display to VDM (tier=${status.flagTier}, group=${status.displayGroupId})"
+            )
+        }
+        if (status.flagTier > 0) {
             sessionLogger.appendAndWait(
                 context.getString(R.string.task_start_virtual_display_compat_warning_log),
                 LogLevel.WARNING
             )
+        } else if (!status.usingVdm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && status.displayGroupId == 0) {
+            val warningRes = if (requestedBackend == VirtualDisplayBackend.LEGACY
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ) {
+                R.string.task_start_virtual_display_group0_legacy_warning_log
+            } else {
+                R.string.task_start_virtual_display_group0_warning_log
+            }
+            sessionLogger.appendAndWait(context.getString(warningRes), LogLevel.WARNING)
         }
     }
 
-    private suspend fun failVirtualDisplayStart(useVdm: Boolean): StartResult = failStart(
+    private suspend fun failVirtualDisplayStart(strictVdm: Boolean): StartResult = failStart(
         context.getString(
-            if (useVdm) R.string.runlog_vdm_display_failed
+            if (strictVdm) R.string.runlog_vdm_display_failed
             else R.string.runlog_virtual_display_failed
         ),
-        if (useVdm) "VDM_DISPLAY_ERROR" else "VIRTUAL_DISPLAY_ERROR",
+        if (strictVdm) "VDM_DISPLAY_ERROR" else "VIRTUAL_DISPLAY_ERROR",
         StartResult.ConnectionError(StartResult.ConnectionError.ConnectPhase.VIRTUAL_DISPLAY),
     )
 
-    private fun grantGameBatteryExemption(clientType: String) {
+    private suspend fun grantSelfBatteryExemption() {
+        val remote = RemoteServiceManager.getInstanceOrNull() ?: return
+        val request = PermissionGrantRequest(
+            packageName = context.packageName,
+            uid = context.applicationInfo.uid,
+            permissions = PermissionGrantRequest.PERM_BATTERY or PermissionGrantRequest.PERM_BACKGROUND,
+        )
+        try {
+            remote.bounded("grantSelfBatteryExemption") {
+                it.grantPermissions(request)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RemoteCallStuckException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Failed to refresh battery exemption for self")
+        }
+    }
+
+    private suspend fun grantGameBatteryExemption(clientType: String) {
+        val remote = RemoteServiceManager.getInstanceOrNull() ?: return
         val pkg = Packages[clientType] ?: return
-        runCatching {
-            RemoteServiceManager.getInstanceOrNull()?.grantPermissions(
-                PermissionGrantRequest(
-                    packageName = pkg,
-                    permissions = PermissionGrantRequest.PERM_BATTERY or PermissionGrantRequest.PERM_BACKGROUND
-                )
-            )
+        val request = PermissionGrantRequest(
+            packageName = pkg,
+            permissions = PermissionGrantRequest.PERM_BATTERY or PermissionGrantRequest.PERM_BACKGROUND,
+        )
+        try {
+            remote.bounded("grantGameBatteryExemption") {
+                it.grantPermissions(request)
+            }
             Timber.d("Battery exemption granted for game: %s", pkg)
-        }.onFailure { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RemoteCallStuckException) {
+            throw e
+        } catch (e: Exception) {
             Timber.w(e, "Failed to grant battery exemption for game")
         }
     }
@@ -713,8 +804,11 @@ class MaaCompositionService(
         // 独立目录：先投递用户文件，送不过去 core 那边就是 file-not-found，直接报资源错误
         if (!coreDataPusher.pushUserData()) {
             Timber.e("core user data push failed before start")
-            telemetry.onStartFailed("CORE_DATA_PUSH_ERROR")
-            return StartResult.ResourceError(IllegalStateException("core user data push failed"))
+            return failStart(
+                context.getString(R.string.runlog_resource_load_failed),
+                "CORE_DATA_PUSH_ERROR",
+                StartResult.ResourceError(IllegalStateException("core user data push failed")),
+            )
         }
         taskChainStatusTracker.clear()
         // 不清 dropsRefresher：stage 已在 Analyze 完成，会话结束/下次 Analyze 再清
@@ -802,10 +896,13 @@ class MaaCompositionService(
         fallbacks: Map<TaskSlot, TaskFallbackChain> = emptyMap(),
         onSessionStarted: (suspend () -> Unit)? = null,
         runDurationLimitMinutes: Int? = null,
+        profileId: String? = null,
+        launchSource: RunLaunchSource = RunLaunchSource.MANUAL,
+        coldWake: Boolean? = null,
     ): StartResult = startMutex.withLock {
         executeStartLocked(
             kind, tasks, clientType, startMessage, successMessage, preflightLogs, fallbacks, onSessionStarted,
-            runDurationLimitMinutes,
+            runDurationLimitMinutes, profileId, launchSource, coldWake,
         )
     }
 
@@ -819,6 +916,9 @@ class MaaCompositionService(
         fallbacks: Map<TaskSlot, TaskFallbackChain> = emptyMap(),
         onSessionStarted: (suspend () -> Unit)? = null,
         runDurationLimitMinutes: Int?,
+        profileId: String?,
+        launchSource: RunLaunchSource,
+        coldWake: Boolean?,
     ): StartResult {
         // 会话与日志先开；STARTING/FGS 必须在前置检查通过后再进入。
         // 否则竖屏等快速失败会 stop 尚未 startForeground 的 FGS，触发
@@ -837,8 +937,11 @@ class MaaCompositionService(
         val displayBackend = appSettings.virtualDisplayBackend.value
         sessionLogger.startSession(tasks.map { it.type.value })
         // 凭这行能从会话日志找到遥测里的那一轮
-        telemetry.onRunStarted(kind, tasks)?.let { sessionLogger.appendToFileOnly("[Telemetry] run_id=$it") }
+        telemetry.onRunStarted(kind, tasks, launchSource, coldWake)
+            ?.let { sessionLogger.appendToFileOnly("[Telemetry] run_id=$it") }
         subTaskHandler.resetSessionState()
+        // 使用启动瞬间捕获的配置档钉住记账目标，缺省时退回当前活跃档（如工具箱/抄作业）
+        subTaskHandler.beginSession(profileId?.takeIf { it.isNotEmpty() } ?: taskChainState.profileId.value)
         toolboxResultCollector.onSessionStart()
         onSessionStarted?.invoke()
         sessionLogger.appendAndWait(startMessage, LogLevel.INFO)
@@ -862,13 +965,32 @@ class MaaCompositionService(
             )
             Timber.w("adb input restricted at runtime (persist.security.adbinput!=1)")
         }
+        val colorOsMonitor = ColorOsPermissionMonitorProbe.detect()
+        if (colorOsMonitor.source != ColorOsPermissionMonitor.Source.NON_COLOROS) {
+            sessionLogger.appendToFileOnly(
+                "[Env] coloros_permission_monitor restricted=${colorOsMonitor.isRestricted} remind=${colorOsMonitor.shouldRemind} source=${colorOsMonitor.source} prop=${colorOsMonitor.rawProp}"
+            )
+            if (colorOsMonitor.shouldRemind) {
+                sessionLogger.appendAndWait(
+                    context.getString(R.string.task_start_coloros_permission_monitor_warning_log),
+                    LogLevel.WARNING
+                )
+                Timber.w(
+                    "coloros permission monitor restricted at runtime (source=%s, prop=%s)",
+                    colorOsMonitor.source,
+                    colorOsMonitor.rawProp,
+                )
+            }
+        }
 
         return withContext(Dispatchers.IO) {
             checkPreconditions(mode, clientType)?.let { return@withContext it }
 
-            setRunState(MaaExecutionState.STARTING)
-
+            var enteredStarting = false
             try {
+                grantSelfBatteryExemption()
+                setRunState(MaaExecutionState.STARTING)
+                enteredStarting = true
                 useRemoteService { service ->
                     if (mode == RunMode.BACKGROUND
                         && runCatching { service.isSmartResolutionEnabled() }.getOrDefault(false)
@@ -914,9 +1036,14 @@ class MaaCompositionService(
                     result
                 }
             } catch (e: CancellationException) {
+                if (_state.value == MaaExecutionState.STARTING) {
+                    setRunState(MaaExecutionState.IDLE)
+                }
                 throw e
             } catch (e: RemoteCallStuckException) {
                 Timber.e(e, "Elevated service stuck during start")
+                // STARTING 前卡死时没开新一轮，先 beginRun 刷新 token，否则启动失败通知会被吞
+                if (!enteredStarting) liveCoordinator.beginRun()
                 failStart(
                     context.getString(R.string.runlog_remote_call_stuck), "REMOTE_CALL_STUCK",
                     StartResult.RemoteCallStuck,
@@ -1072,6 +1199,7 @@ class MaaCompositionService(
         try {
             stopBackgroundMonitors()
             _displayResolution.value = defaultResolution
+            _backgroundDisplayId.value = DefaultDisplayConfig.DISPLAY_NONE
             withContext(Dispatchers.IO) {
                 val service = RemoteServiceManager.getInstanceOrNull()
                     ?: return@withContext
@@ -1104,7 +1232,7 @@ class MaaCompositionService(
     )
 }
 
-// 正常毫秒级，15s 没回就是卡死
+// 常规调用毫秒级，授权含 shell 命令；15s 没回视为卡死
 private const val DISPLAY_CALL_TIMEOUT_MS = 15_000L
 
 // VDM 关联最长 17s，另加逐档回退
