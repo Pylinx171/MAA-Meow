@@ -1,5 +1,6 @@
 package com.aliothmoon.maameow.telemetry
 
+import com.aliothmoon.maameow.domain.service.ResourceInitFailureReport
 import io.mockk.every
 import io.mockk.mockk
 import io.sentry.ISpan
@@ -361,6 +362,70 @@ class TaskFailureTest {
     }
 
     @Test
+    fun `资源初始化失败按阶段与错误码分组，存储探针结果进 tag 与 extra`() {
+        val report = ResourceInitFailureReport(
+            trigger = "checkAndInit",
+            phase = "FileOutputStream",
+            errorType = "FileNotFoundException",
+            errnoName = "ENOENT",
+            cause = "java.io.FileNotFoundException: open failed: ENOENT",
+            extractedCount = 0,
+            totalCount = 9636,
+            attemptFailures = 24,
+            durationMs = 820L,
+            externalStorageState = "mounted",
+            externalDirPresent = false,
+            internalWritable = true,
+            assetReadable = true,
+            availStorageMb = 107_735L,
+            diagnosticLog = "=== Resource Init Run #1 ===",
+        )
+        val event = ResourceInitFailure(report).toSentryEvent()
+
+        assertEquals("Maa resource init failed at FileOutputStream (ENOENT)", event.message?.formatted)
+        assertEquals(listOf("maameow-resource-init-failure", "FileOutputStream", "ENOENT"), event.fingerprints)
+        assertEquals(SentryLevel.ERROR, event.level)
+        assertEquals(RESOURCE_INIT_FAILURE_TRANSACTION, event.transaction)
+        assertEquals("checkAndInit", event.tags?.get("resource_init.trigger"))
+        assertEquals("FileOutputStream", event.tags?.get("resource_init.phase"))
+        assertEquals("FileNotFoundException", event.tags?.get("resource_init.error"))
+        assertEquals("ENOENT", event.tags?.get("resource_init.errno"))
+        assertEquals("false", event.tags?.get("storage.external_dir_present"))
+        assertEquals("true", event.tags?.get("storage.internal_writable"))
+        assertEquals("true", event.tags?.get("resource_init.asset_readable"))
+        assertEquals(107_735L, event.extras?.get("storage.avail_mb"))
+        assertEquals(9636, event.extras?.get("resource_init.total"))
+        assertEquals(24, event.extras?.get("resource_init.attempt_failures"))
+    }
+
+    @Test
+    fun `资源初始化失败无 errno 时按标准异常类名分组`() {
+        val report = ResourceInitFailureReport(
+            trigger = "reInitialize",
+            phase = "manifest",
+            errorType = "IllegalStateException",
+            errnoName = null,
+            cause = "IllegalStateException: manifest missing",
+            extractedCount = 0,
+            totalCount = 0,
+            attemptFailures = 0,
+            durationMs = 12L,
+            externalStorageState = "mounted",
+            externalDirPresent = true,
+            internalWritable = true,
+            assetReadable = null,
+            availStorageMb = null,
+            diagnosticLog = null,
+        )
+        val event = ResourceInitFailure(report).toSentryEvent()
+
+        assertEquals("Maa resource init failed at manifest (IllegalStateException)", event.message?.formatted)
+        assertEquals(listOf("maameow-resource-init-failure", "manifest", "IllegalStateException"), event.fingerprints)
+        assertFalse(event.tags.orEmpty().containsKey("resource_init.errno"))
+        assertFalse(event.tags.orEmpty().containsKey("resource_init.asset_readable"))
+    }
+
+    @Test
     fun `日志记录的关联信息取自事件自己`() {
         val event = failure.toSentryEvent()
         val context = event.diagnosticLogContext(failure)
@@ -371,5 +436,58 @@ class TaskFailureTest {
         assertEquals("DepotRecognitionTask", context.attributes["failure.subtask"])
         assertEquals(spanContext.traceId.toString(), context.traceId)
         assertEquals(spanContext.spanId.toString(), context.spanId)
+    }
+
+    @Test
+    fun `锁屏跳过带解锁结果时按解锁结果拆组并写进标题`() {
+        fun skipped(unlockResult: String) = LaunchFailure(
+            result = "skipped_locked",
+            launchReason = "Device is locked",
+            message = "设备已锁屏",
+            delayMs = 0,
+            logFile = "schedule/trigger_20261201_030000_000.log",
+            tags = mapOf("unlock.result" to unlockResult),
+        ).toSentryEvent()
+
+        val rejected = skipped("credential_rejected")
+        val ipcFailed = skipped("ipc_failed")
+
+        assertEquals(listOf("maameow-launch-failure", "skipped_locked", "credential_rejected"), rejected.fingerprints)
+        assertEquals("Maa launch skipped: skipped_locked (credential_rejected)", rejected.message?.formatted)
+        assertEquals(SentryLevel.WARNING, rejected.level)
+
+        assertEquals(listOf("maameow-launch-failure", "skipped_locked", "ipc_failed"), ipcFailed.fingerprints)
+        assertEquals("Maa launch skipped: skipped_locked (ipc_failed)", ipcFailed.message?.formatted)
+    }
+
+    @Test
+    fun `日志关联上下文合入环境属性且事件自身属性优先`() {
+        val incident = LaunchFailure(
+            result = "skipped_locked",
+            launchReason = "Device is locked",
+            message = null,
+            delayMs = 0,
+            logFile = "schedule/trigger_20261201_030000_000.log",
+        )
+        val event = incident.toSentryEvent()
+        val context = event.diagnosticLogContext(
+            incident = incident,
+            extraAttributes = mapOf(
+                "rom" to "hyperos",
+                "rom.version" to "3.0",
+                "backend" to "shizuku",
+                "launch.result" to "should_be_overridden",
+            ),
+        )
+
+        assertEquals("hyperos", context.attributes["rom"])
+        assertEquals("3.0", context.attributes["rom.version"])
+        assertEquals("shizuku", context.attributes["backend"])
+        assertEquals("skipped_locked", context.attributes["launch.result"])
+
+        val record = DiagnosticLog("schedule/trigger.log", "schedule", "line", 4).toRecords(context).single()
+        assertEquals("hyperos", record.attributes["rom"])
+        assertEquals("3.0", record.attributes["rom.version"])
+        assertEquals("shizuku", record.attributes["backend"])
     }
 }

@@ -6,6 +6,7 @@ import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.MaaNotificationCenter
+import com.aliothmoon.maameow.domain.service.RunLaunchSource
 import com.aliothmoon.maameow.domain.service.ScreenPowerController
 import com.aliothmoon.maameow.domain.service.ScreenSaverController
 import com.aliothmoon.maameow.domain.service.TaskEndRegistry
@@ -263,6 +264,12 @@ class LaunchPipeline(
                         terminalMessage = uiTextOf(R.string.schedule_log_ui_launch_failed)
                         return
                     }
+
+                    is WakeStep.IpcFailed -> {
+                        terminalResult = ExecutionResult.FAILED_START
+                        terminalMessage = uiTextOf(R.string.schedule_log_backend_ipc_failed)
+                        return
+                    }
                 }
             }
 
@@ -337,11 +344,21 @@ class LaunchPipeline(
             setPhase(request, LaunchSession.Phase.Starting, presentation)
             log.append(uiTextOf(R.string.schedule_log_starting_tasks, enabled.size))
 
+            val launchSource = when (request.source) {
+                LaunchSource.Schedule -> RunLaunchSource.SCHEDULE
+                LaunchSource.External -> RunLaunchSource.EXTERNAL
+            }
+            val coldWake = if (request.source == LaunchSource.Schedule) !beforeWake.screenOn else null
             when (
                 val result = startTaskChain(
                     chain = enabled,
                     profileRunDurationLimitMinutes = profileRunDurationLimit,
-                    context = TaskStartContext(mode = TaskStartMode.SCHEDULED),
+                    context = TaskStartContext(
+                        mode = TaskStartMode.SCHEDULED,
+                        profileId = request.profileId,
+                        launchSource = launchSource,
+                        coldWake = coldWake,
+                    ),
                     scheduleLabel = request.displayName,
                 )
             ) {
