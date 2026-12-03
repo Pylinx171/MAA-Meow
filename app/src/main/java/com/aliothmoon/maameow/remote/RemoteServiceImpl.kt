@@ -13,6 +13,7 @@ import com.aliothmoon.maameow.RemoteService
 import com.aliothmoon.maameow.bridge.NativeBridgeLib
 import com.aliothmoon.maameow.constant.DefaultDisplayConfig
 import com.aliothmoon.maameow.constant.DisplayMode
+import com.aliothmoon.maameow.constant.TextInjectResult
 import com.aliothmoon.maameow.constant.MaaFiles
 import com.aliothmoon.maameow.maa.DriverClass
 import com.aliothmoon.maameow.maa.InputControlUtils
@@ -36,7 +37,9 @@ import com.aliothmoon.maameow.remote.internal.ThreadDump
 import com.aliothmoon.maameow.remote.internal.UserDirProbe
 import com.aliothmoon.maameow.remote.internal.WakeUnlockController
 import com.aliothmoon.maameow.remote.internal.XmsfFirewall
+import com.aliothmoon.maameow.remote.recovery.RecoveryCoordinator
 import com.aliothmoon.maameow.root.ProcessExit
+import com.aliothmoon.maameow.root.RootUserService
 import com.aliothmoon.maameow.third.Command
 import com.aliothmoon.maameow.third.FakeContext
 import com.aliothmoon.maameow.third.Ln
@@ -63,10 +66,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
         @JvmStatic
         fun performEmergencyCleanup() {
             Ln.i("$TAG: performEmergencyCleanup triggered")
-            cleanupStep("display size") { ScreenManager.destroy() }
-            cleanupStep("display power") { PowerController.destroy() }
-            cleanupStep("game audio") { GameAudioMuteController.restoreAll() }
-            cleanupStep("xmsf firewall") { XmsfFirewall.restoreIfNeeded() }
+            RecoveryCoordinator.runEmergencyCleanupUnderLease {
+                cleanupStep("display size") { ScreenManager.destroy() }
+                cleanupStep("display power") { PowerController.destroy() }
+                cleanupStep("game audio") { GameAudioMuteController.restoreAll() }
+                cleanupStep("xmsf firewall") { XmsfFirewall.restoreIfNeeded() }
+            }
             cleanupStep("maa core") { MaaCoreManager.destroy() }
         }
 
@@ -146,9 +151,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun pid(): Int = Process.myPid()
 
+    private fun ensureRecoveryReady(): Boolean =
+        RecoveryCoordinator.ensureSessionReady(userId = RootUserService.callerUserId())
+
     override fun setup(userDir: String?, isDebug: Boolean): Int {
         if (setup) return SetupResult.OK
         RemoteBootTrace.mark("SETUP_BEGIN")
+        ensureRecoveryReady()
         // 清上一实例可能残留的断网规则，同步执行先于业务 AIDL
         runCatching { XmsfFirewall.ensureRestored() }
             .onFailure { Ln.w("XmsFw boot restore failed: ${it.message}") }
@@ -294,10 +303,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setForcedDisplaySize(width: Int, height: Int): Boolean {
+        if (!ensureRecoveryReady()) return false
         return ScreenManager.setForcedDisplaySize(width, height)
     }
 
     override fun clearForcedDisplaySize(): Boolean {
+        ensureRecoveryReady()
         return ScreenManager.clearForcedDisplaySize()
     }
 
@@ -341,9 +352,18 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
     }
 
+    override fun setPreviewMinIntervalMs(intervalMs: Int) {
+        if (NativeBridgeLib.LOADED) NativeBridgeLib.setPreviewMinIntervalMs(intervalMs)
+    }
+
     override fun setMonitorSurface(surface: Surface?) {
         Ln.i("$TAG: setMonitorSurface(${surface != null})")
-        NativeBridgeLib.setPreviewSurface(surface)
+        try {
+            NativeBridgeLib.setPreviewSurface(surface)
+        } finally {
+            // Binder 反序列化会新建 Surface 代理，native 已由 ANativeWindow_fromSurface 增持引用
+            surface?.release()
+        }
         synchronized(keepAliveLock) {
             previewKeepAlive = surface != null
             if (previewKeepAlive) backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
@@ -388,7 +408,35 @@ class RemoteServiceImpl : RemoteService.Stub() {
         }
     }
 
-    override fun setDisplayPower(on: Boolean): Boolean = PowerController.setDisplayPower(on)
+    override fun injectText(text: String?): Int {
+        if (text.isNullOrEmpty()) return TextInjectResult.UNMAPPABLE
+        val displayId = ownFocusDisplayId() ?: return TextInjectResult.REJECTED
+        val directResult = InputControlUtils.injectAsciiText(text, displayId)
+        if (directResult != TextInjectResult.UNMAPPABLE) return directResult
+        if (!BackgroundDisplay.sharesDefaultClipboard()) {
+            Ln.w("$TAG: injectText non-ASCII unsupported: VDM clipboard is isolated")
+            return TextInjectResult.PASTE_UNSUPPORTED
+        }
+        return TextInjectResult.UNMAPPABLE
+    }
+
+    override fun sendKey(keyCode: Int, metaState: Int): Boolean {
+        val displayId = ownFocusDisplayId() ?: return false
+        return InputControlUtils.sendKey(keyCode, metaState, displayId)
+    }
+
+    private fun ownFocusDisplayId(): Int? {
+        if (virtualDisplayMode.get() != DisplayMode.BACKGROUND) return null
+        val st = BackgroundDisplay.status()
+        if (st.displayId == DefaultDisplayConfig.DISPLAY_NONE || !st.hasOwnFocus) return null
+        return st.displayId
+    }
+
+    override fun setDisplayPower(on: Boolean): Boolean {
+        val ready = ensureRecoveryReady()
+        if (!on && !ready) return false
+        return PowerController.setDisplayPower(on)
+    }
 
     @Synchronized
     override fun startVirtualDisplay(): Int {
@@ -469,12 +517,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun getGameFps(): Float = GameFpsMonitor.currentFps()
 
-    override fun getVirtualDisplayFlagTier(): Int = BackgroundDisplay.flagTier()
+    override fun getVirtualDisplayStatus(): VirtualDisplayStatus = BackgroundDisplay.status()
 
     override fun dumpThreads(): String = ThreadDump.capture()
 
     override fun setPlayAudioOpAllowed(packageName: String?, isAllowed: Boolean): Boolean {
         if (packageName.isNullOrBlank()) return false
+        if (!ensureRecoveryReady()) return false
         val ok = GameAudioMuteController.setMuted(packageName, muted = !isAllowed)
         if (!ok) {
             Ln.w("$TAG: setPlayAudioOpAllowed($packageName, allowed=$isAllowed) failed")
@@ -568,7 +617,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setPackageNetworkingEnabled(packageName: String?, enabled: Boolean): Boolean {
-        return !packageName.isNullOrBlank() && XmsfFirewall.setNetworkingEnabled(
+        if (packageName.isNullOrBlank()) return false
+        val ready = ensureRecoveryReady()
+        if (!enabled && !ready) return false
+        return XmsfFirewall.setNetworkingEnabled(
             packageName,
             enabled
         )
@@ -581,19 +633,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     @Synchronized
-    override fun setUseVirtualDeviceDisplay(enabled: Boolean): Boolean {
-        if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
-        if (BackgroundDisplay.useVdm == enabled) return true
-        // 不在运行时换后端：上一轮的屏还在就拒绝，由 App 侧先关屏
-        val activeId = BackgroundDisplay.displayId()
-        if (activeId != DefaultDisplayConfig.DISPLAY_NONE) {
-            Ln.w("$TAG: refuse backend switch while displayId=$activeId is active")
-            return false
-        }
-        BackgroundDisplay.useVdm = enabled
-        Ln.i("$TAG: virtual display backend=${if (enabled) "VDM" else "LEGACY"}")
-        return true
-    }
+    override fun setVirtualDisplayBackend(mode: Int): Boolean = BackgroundDisplay.setBackendMode(mode)
 
     @Synchronized
     override fun setVirtualDisplayMode(mode: Int): Boolean {

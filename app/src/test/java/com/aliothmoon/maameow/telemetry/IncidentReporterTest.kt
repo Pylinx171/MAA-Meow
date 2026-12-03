@@ -1,8 +1,11 @@
 package com.aliothmoon.maameow.telemetry
 
+import com.aliothmoon.maameow.domain.service.ResourceInitFailureReport
 import io.mockk.mockk
 import io.sentry.ISpan
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -46,6 +49,7 @@ class IncidentReporterTest {
         secrets: List<String> = emptyList(),
         sampleRate: Double = 1.0,
         imagesAllowed: Boolean = true,
+        beforeSend: suspend (Incident) -> Unit = {},
     ) = IncidentReporter(
         scope = this,
         io = dispatcher,
@@ -54,6 +58,7 @@ class IncidentReporterTest {
         encodeImage = { it },
         imagesAllowed = { imagesAllowed },
         attachmentSampleRate = sampleRate,
+        beforeSend = beforeSend,
         send = { incident, evidence -> sent += incident to evidence },
     )
 
@@ -303,6 +308,70 @@ class IncidentReporterTest {
     }
 
     @Test
+    fun `资源初始化失败直接带上内存诊断日志并先脱敏，不依赖外置 debug 目录`() = runTest(dispatcher) {
+        val reporter = reporter(secrets = listOf("secret-token-xyz"))
+        val report = ResourceInitFailureReport(
+            trigger = "checkAndInit",
+            phase = "FileOutputStream",
+            errorType = "FileNotFoundException",
+            errnoName = "ENOENT",
+            cause = "open failed: ENOENT",
+            extractedCount = 0,
+            totalCount = 9636,
+            attemptFailures = 24,
+            durationMs = 600L,
+            externalStorageState = "mounted",
+            externalDirPresent = false,
+            internalWritable = true,
+            assetReadable = true,
+            availStorageMb = 100_000L,
+            diagnosticLog = "=== Resource Init Run #1 (FAILED) ===\ntoken=secret-token-xyz\n",
+        )
+
+        reporter.report(ResourceInitFailure(report))
+        advanceUntilIdle()
+
+        assertEquals(listOf("resource_init_diag.txt"), sources())
+        val entry = evidence.logs!!.entries.single()
+        assertEquals("resource_init", entry.kind)
+        assertTrue(entry.content.contains("token=***"))
+        assertFalse(entry.content.contains("secret-token-xyz"))
+        assertEquals(AttachmentOutcome.NotSelected, evidence.attachment)
+    }
+
+    @Test
+    fun `资源初始化失败诊断日志按 UTF-8 字节上限截断，不会因中文超预算`() = runTest(dispatcher) {
+        val reporter = reporter()
+        // 每个中文占 3 字节，60_000 字 = 180_000 字节 > 128 KiB
+        val hugeChinese = "测".repeat(60_000)
+        val report = ResourceInitFailureReport(
+            trigger = "checkAndInit",
+            phase = "FileOutputStream",
+            errorType = "IOException",
+            errnoName = "ENOENT",
+            cause = "open failed",
+            extractedCount = 0,
+            totalCount = 10,
+            attemptFailures = 3,
+            durationMs = 100L,
+            externalStorageState = "mounted",
+            externalDirPresent = false,
+            internalWritable = true,
+            assetReadable = true,
+            availStorageMb = 1024L,
+            diagnosticLog = hugeChinese,
+        )
+
+        reporter.report(ResourceInitFailure(report))
+        advanceUntilIdle()
+
+        val logs = evidence.logs!!
+        assertTrue(logs.truncated)
+        assertTrue(logs.selectedRawBytes <= 128 * 1024)
+        assertEquals(logs.selectedRawBytes, logs.entries.single().content.encodeToByteArray().size.toLong())
+    }
+
+    @Test
     fun `Shizuku 未运行不带日志`() = runTest(dispatcher) {
         val reporter = reporter()
         write("service_bind_debug.log", "BIND\n")
@@ -363,5 +432,68 @@ class IncidentReporterTest {
 
         val sampled = (1..2_000).count { shouldSampleAttachment("run-$it", it.toLong(), 0.25) }
         assertTrue("sampled=$sampled", sampled in 400..600)
+    }
+
+    @Test
+    fun `ShizukuDown 也会先跑 beforeSend 再发事件`() = runTest(dispatcher) {
+        val events = mutableListOf<String>()
+        val reporter = IncidentReporter(
+            scope = this,
+            io = dispatcher,
+            store = { LocalEvidenceStore(debugDir) },
+            secrets = { emptyList() },
+            encodeImage = { it },
+            imagesAllowed = { false },
+            attachmentSampleRate = 1.0,
+            beforeSend = { events += "before:${it.reason}" },
+            send = { incident, evidence ->
+                events += "send:${incident.reason}"
+                sent += incident to evidence
+            },
+        )
+        reporter.report(
+            ShizukuDown(afterBoot = true, enabledSchedules = 1, tags = emptyMap(), extras = emptyMap())
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("before:shizuku_down", "send:shizuku_down"), events)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `beforeSend 抛异常或超时不挡事件发出`() = runTest(dispatcher) {
+        val throwingReporter = reporter(beforeSend = { throw IllegalStateException("ipc down") })
+        throwingReporter.report(
+            ShizukuDown(afterBoot = false, enabledSchedules = 2, tags = emptyMap(), extras = emptyMap())
+        )
+        advanceUntilIdle()
+        assertEquals(1, sent.size)
+
+        val slowReporter = reporter(beforeSend = { delay(IncidentReporter.BEFORE_SEND_TIMEOUT_MS + 5_000L) })
+        slowReporter.report(
+            ShizukuDown(afterBoot = true, enabledSchedules = 2, tags = emptyMap(), extras = emptyMap())
+        )
+        advanceUntilIdle()
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `beforeSend 期间取消遥测不再发事件`() = runTest(dispatcher) {
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val reporter = reporter(beforeSend = {
+            entered.complete(Unit)
+            gate.await()
+        })
+        reporter.report(
+            ShizukuDown(afterBoot = false, enabledSchedules = 1, tags = emptyMap(), extras = emptyMap())
+        )
+        dispatcher.scheduler.runCurrent()
+        assertTrue(entered.isCompleted)
+
+        reporter.cancelAll()
+        advanceUntilIdle()
+
+        assertTrue(sent.isEmpty())
     }
 }

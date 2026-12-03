@@ -28,11 +28,11 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +66,9 @@ import com.aliothmoon.maameow.data.datasource.ResourceDownloader
 import com.aliothmoon.maameow.data.permission.PermissionState
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.domain.models.OverlayControlMode
+import com.aliothmoon.maameow.domain.service.OemPowerHints
+import com.aliothmoon.maameow.schedule.service.AutoStartHelper
+import com.aliothmoon.maameow.schedule.service.AutoStartTarget
 import com.aliothmoon.maameow.domain.models.RemoteBackend
 import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.state.ResourceInitState
@@ -73,6 +76,7 @@ import com.aliothmoon.maameow.manager.PermissionManager
 import com.aliothmoon.maameow.presentation.components.AdaptiveTaskPromptDialog
 import com.aliothmoon.maameow.presentation.components.BackendReadyFixHost
 import com.aliothmoon.maameow.presentation.components.ChangelogDialog
+import com.aliothmoon.maameow.presentation.components.PageCircularProgressIndicator
 import com.aliothmoon.maameow.presentation.components.ResourceInitDialog
 import com.aliothmoon.maameow.presentation.components.UpdateCard
 import com.aliothmoon.maameow.presentation.components.rememberBackendReadyFixState
@@ -86,6 +90,7 @@ import com.aliothmoon.maameow.presentation.viewmodel.HomeViewModel
 import com.aliothmoon.maameow.presentation.viewmodel.UpdateViewModel
 import com.aliothmoon.maameow.theme.LocalReduceMotion
 import com.aliothmoon.maameow.theme.MaaAnimatedVisibility
+import com.aliothmoon.maameow.theme.OpaqueTheme
 import com.aliothmoon.maameow.utils.Misc
 import com.aliothmoon.maameow.utils.i18n.UiText
 import com.aliothmoon.maameow.utils.i18n.asString
@@ -188,11 +193,15 @@ fun HomeView(
         }
     }
 
-    // 资源初始化弹窗
-    ResourceInitDialog(
-        state = uiState.resourceInitState,
-        onRetry = { viewModel.onTryResourceInit() }
-    )
+    // 资源初始化弹窗：取消后允许关闭以便进设置导出日志，下次重试或状态切换后重新弹出
+    var failedDialogDismissed by remember(uiState.resourceInitState) { mutableStateOf(false) }
+    if (uiState.resourceInitState !is ResourceInitState.Failed || !failedDialogDismissed) {
+        ResourceInitDialog(
+            state = uiState.resourceInitState,
+            onDismiss = { failedDialogDismissed = true },
+            onRetry = { viewModel.onTryResourceInit() }
+        )
+    }
 
     // 更新公告弹窗
     val changelogDialog by updateViewModel.changelogDialog.collectAsStateWithLifecycle()
@@ -508,10 +517,10 @@ private fun ScreenInfoCard(
                         color = statusColor
                     )
                     if (serviceStatusLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
+                        PageCircularProgressIndicator(
+                            size = 12.dp,
                             strokeWidth = 1.5.dp,
-                            color = statusColor
+                            color = statusColor,
                         )
                     }
                 }
@@ -680,6 +689,8 @@ private fun PermissionRow(
     isLoading: Boolean = false,
     grantedText: String = stringResource(R.string.home_permission_granted),
     ungrantedText: String = stringResource(R.string.home_permission_request),
+    extraActionText: String? = null,
+    onExtraAction: (() -> Unit)? = null,
     contentColor: Color
 ) {
     Row(
@@ -692,20 +703,31 @@ private fun PermissionRow(
         Text(
             text = title,
             style = MaterialTheme.typography.bodyMedium,
-            color = contentColor
+            color = contentColor,
+            modifier = Modifier.weight(1f, fill = false),
         )
-        TextButton(
-            onClick = onClick,
-            enabled = !granted && !isLoading,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp
-                )
-            } else {
-                Text(text = if (granted) grantedText else ungrantedText)
+            if (extraActionText != null && onExtraAction != null) {
+                TextButton(
+                    onClick = onExtraAction,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(text = extraActionText)
+                }
+            }
+            TextButton(
+                onClick = onClick,
+                enabled = !granted && !isLoading,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                if (isLoading) {
+                    PageCircularProgressIndicator(size = 16.dp)
+                } else {
+                    Text(text = if (granted) grantedText else ungrantedText)
+                }
             }
         }
     }
@@ -726,6 +748,8 @@ private fun PermissionCard(
 ) {
     val context = LocalContext.current
     var expandedPermissions by remember { mutableStateOf(false) }
+    var showOemPowerDialog by remember { mutableStateOf(false) }
+    val oemPowerHint = remember { OemPowerHints.current() }
     val contentColor = MaterialTheme.colorScheme.onSurface
 
     Card(
@@ -802,6 +826,8 @@ private fun PermissionCard(
                         granted = permissionState.batteryWhitelist,
                         onClick = onRequestBatteryWhitelist,
                         grantedText = stringResource(R.string.home_permission_battery_added),
+                        extraActionText = oemPowerHint?.let { stringResource(R.string.home_permission_oem_settings) },
+                        onExtraAction = oemPowerHint?.let { { showOemPowerDialog = true } },
                         contentColor = contentColor
                     )
                     if (isShowAccessibility) {
@@ -824,6 +850,40 @@ private fun PermissionCard(
                     )
                 }
             }
+        }
+    }
+
+    if (showOemPowerDialog && oemPowerHint != null) {
+        val oemAutoStart = remember(context) { AutoStartHelper.resolveTarget(context) as? AutoStartTarget.Oem }
+        OpaqueTheme {
+            AlertDialog(
+                onDismissRequest = { showOemPowerDialog = false },
+                title = { Text(stringResource(R.string.home_permission_oem_dialog_title)) },
+                text = { Text(stringResource(oemPowerHint.stringRes)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        AutoStartHelper.launch(context, AutoStartTarget.AppDetails)
+                        showOemPowerDialog = false
+                    }) {
+                        Text(stringResource(R.string.home_permission_oem_app_details))
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        if (oemAutoStart != null) {
+                            TextButton(onClick = {
+                                AutoStartHelper.launch(context, oemAutoStart)
+                                showOemPowerDialog = false
+                            }) {
+                                Text(stringResource(R.string.home_permission_oem_autostart))
+                            }
+                        }
+                        TextButton(onClick = { showOemPowerDialog = false }) {
+                            Text(stringResource(R.string.common_close))
+                        }
+                    }
+                },
+            )
         }
     }
 }
@@ -969,10 +1029,9 @@ private fun ForegroundModeSection(
             shape = MaterialTheme.shapes.large,
         ) {
             if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
+                PageCircularProgressIndicator(
+                    size = 20.dp,
                     color = MaterialTheme.colorScheme.onPrimary,
-                    strokeWidth = 2.dp
                 )
             } else {
                 Text(

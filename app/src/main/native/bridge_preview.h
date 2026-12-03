@@ -9,6 +9,8 @@ void SetPreviewSurface(JNIEnv *env, jobject jSurface);
 
 void ShutdownPreview(JNIEnv *env);
 
+void SetPreviewMinIntervalMs(int intervalMs);
+
 bool IsPreviewEnabled();
 
 bool DispatchPreview(AImage *image);

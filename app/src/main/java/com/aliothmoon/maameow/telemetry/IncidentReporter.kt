@@ -34,6 +34,8 @@ internal class IncidentReporter(
     /** 前台模式下 Core 截的是主屏，可能拍到别的应用，不带 */
     private val imagesAllowed: () -> Boolean,
     private val attachmentSampleRate: Double,
+    /** 发事件前在后台补刷状态（如未走开跑流程的运行环境 tag），超时或异常不挡事件 */
+    private val beforeSend: suspend (Incident) -> Unit = {},
     private val send: (Incident, Evidence) -> Unit,
 ) {
 
@@ -78,8 +80,8 @@ internal class IncidentReporter(
             } else {
                 CompletableDeferred(wholeFile(incident.logFile))
             }
-            // 本地日志里没有 Shizuku 的死因
-            is ShizukuDown -> null
+            // 本地日志里没有 Shizuku 的死因；资源初始化失败自带内存诊断正文（外置 debug/ 可能已不可写）
+            is ShizukuDown, is ResourceInitFailure -> null
             // 启动失败与进程死亡看整轮的
             else -> runStart
         }
@@ -94,13 +96,27 @@ internal class IncidentReporter(
         }
         scope.launch(workers + io) {
             val evidence = try {
-                collect(start, noImages)
+                if (incident is ResourceInitFailure) {
+                    collectInlineResourceInitLog(incident.diagnosticLog)
+                } else {
+                    collect(start, noImages)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Evidence(null, AttachmentOutcome.Omitted("build_failed", e.toString()))
             }
             // 用户在这当口关了遥测就不该再发
+            ensureActive()
+            withTimeoutOrNull(BEFORE_SEND_TIMEOUT_MS) {
+                try {
+                    beforeSend(incident)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Timber.w(e, "[telemetry] 发送前准备失败")
+                }
+            }
             ensureActive()
             // 这里抛出去就是进程崩溃
             try {
@@ -138,6 +154,43 @@ internal class IncidentReporter(
         return Evidence(logs, attachment)
     }
 
+    private suspend fun collectInlineResourceInitLog(diagnosticLog: String?): Evidence {
+        val text = diagnosticLog?.takeIf { it.isNotBlank() }
+            ?: return Evidence(null, AttachmentOutcome.NotSelected)
+        val rawBytes = text.encodeToByteArray().size.toLong()
+        val trimmed = if (rawBytes > MAX_INLINE_DIAG_BYTES) {
+            truncateUtf8(text, MAX_INLINE_DIAG_BYTES)
+        } else {
+            text
+        }
+        val redacted = SecretRedaction.redact(trimmed, SecretRedaction.redactable(secrets()))
+        val logs = DiagnosticLogs(
+            entries = listOf(DiagnosticLog(RESOURCE_INIT_LOG_SOURCE, kind = "resource_init", redacted, rawBytes)),
+            selectedRawBytes = redacted.encodeToByteArray().size.toLong(),
+            truncated = rawBytes > MAX_INLINE_DIAG_BYTES,
+            warnings = emptyList(),
+        )
+        return Evidence(logs, AttachmentOutcome.NotSelected)
+    }
+
+    private fun truncateUtf8(text: String, maxBytes: Int): String {
+        var bytes = 0
+        var index = 0
+        while (index < text.length) {
+            val cp = text.codePointAt(index)
+            val cpBytes = when {
+                cp < 0x80 -> 1
+                cp < 0x800 -> 2
+                cp < 0x10000 -> 3
+                else -> 4
+            }
+            if (bytes + cpBytes > maxBytes) break
+            bytes += cpBytes
+            index += Character.charCount(cp)
+        }
+        return text.substring(0, index)
+    }
+
     private fun DiagnosticLogs.redacted(secrets: List<String>) = DiagnosticLogs(
         entries = entries.map {
             DiagnosticLog(it.source, it.kind, SecretRedaction.redact(it.content, secrets), it.rawBytes)
@@ -154,14 +207,17 @@ internal class IncidentReporter(
             .maxOrNull()
             ?.let { EvidenceFile("$SESSION_LOG_DIR/$it", kind = "session", core = false) }
 
-    private companion object {
-        const val SESSION_LOG_DIR = "gui"
-        const val SESSION_LOG_PREFIX = "meow_log_"
+    internal companion object {
+        private const val SESSION_LOG_DIR = "gui"
+        private const val SESSION_LOG_PREFIX = "meow_log_"
 
         /** 会话日志按批落盘，周期不到 100ms */
-        const val LOG_SETTLE_MS = 500L
+        private const val LOG_SETTLE_MS = 500L
 
-        val DUPLICATE = AttachmentOutcome.Omitted(
+        /** 发送前刷新运行环境 tag 的上限，避免慢 IPC 拖住上报 */
+        const val BEFORE_SEND_TIMEOUT_MS = 2_000L
+
+        private val DUPLICATE = AttachmentOutcome.Omitted(
             "duplicate", "the same failure already carried a screenshot in this run"
         )
 
@@ -184,6 +240,8 @@ internal class IncidentReporter(
             EvidenceFile("root_launch_debug.log", kind = "boot", core = true),
         )
         const val BOOT_LOG_TAIL_BYTES = 8L * 1024
+        const val RESOURCE_INIT_LOG_SOURCE = "resource_init_diag.txt"
+        const val MAX_INLINE_DIAG_BYTES = 128 * 1024
 
         /** 基线往回退一段，取证时这一段就算新写的 */
         fun withBootLogTails(store: EvidenceStore, triggerLog: String): EvidenceStart {

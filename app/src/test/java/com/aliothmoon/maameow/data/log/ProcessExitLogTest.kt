@@ -143,6 +143,18 @@ class ProcessExitLogTest {
         assertEquals(Kind.BACKGROUND_KILL, kindOf(record(1, reason = 2, reasonName = "SIGNALED", status = 9)))
         assertEquals(Kind.BACKGROUND_KILL, kindOf(record(1, reason = 13, reasonName = "OTHER KILLS BY APP", description = "kill background")))
         assertEquals(Kind.BACKGROUND_KILL, kindOf(record(1, reason = 14, reasonName = "FREEZER")))
+        assertEquals(
+            Kind.BACKGROUND_KILL,
+            kindOf(record(1, reason = 13, reasonName = "OTHER KILLS BY SYSTEM", description = "[UNKNOWN] Cached(nirvana)[(service){fg-service}]")),
+        )
+        assertEquals(
+            Kind.BACKGROUND_KILL,
+            kindOf(record(1, reason = 10, reasonName = "USER REQUESTED", description = "stop com.hypergryph.arknights due to freecess")),
+        )
+        assertEquals(
+            Kind.BACKGROUND_KILL,
+            kindOf(record(1, reason = 10, reasonName = "USER REQUESTED", description = "stop com.aliothmoon.maameow due to com.zui.safecenter")),
+        )
     }
 
     @Test
@@ -183,6 +195,32 @@ class ProcessExitLogTest {
 
         assertEquals(Kind.FORCE_STOPPED, cause?.kind)
         assertEquals("USER REQUESTED, FORCE STOP, single-cleaner", cause?.tag)
+    }
+
+    @Test
+    fun explain_oemPowerAndMemoryKillersUnderUserRequestedAreBackgroundKills() {
+        val descriptions = listOf(
+            "[FORCE STOP] stop com.hypergryph.arknights due to com.vivo.abe",
+            "[FORCE STOP] stop com.hypergryph.arknights due to com.vivo.pem",
+            "[FORCE STOP] stop com.hypergryph.arknights due to stop by com.vivo.sps",
+            "[FORCE STOP] stop com.hypergryph.arknights due to forceStopPackageByUid 1000",
+            "[FORCE STOP] stop com.hypergryph.arknights due to The system laoding is too high.",
+            "[FORCE STOP] stop com.hypergryph.arknights due to The system loading is too high.",
+            "stop com.hypergryph.arknights due to com.miui.powerkeeper",
+            "stop com.hypergryph.arknights due to MiuiMemoryService",
+            "stop com.hypergryph.arknights due to AutoPowerKill",
+            "ScreenOffCPUCheckKill over +10m0s231ms used +1m59s7ms (19.826866%) threshold 2.0",
+            "[FORCE STOP] stop com.hypergryph.arknights due to com.vivo.gamecube",
+            "stop com.hypergryph.arknights due to com.oplus.athena",
+            "stop com.hypergryph.arknights due to com.oplus.battery",
+            "stop com.hypergryph.arknights due to powergenie",
+            "stop com.hypergryph.arknights due to iaware",
+        )
+        for (desc in descriptions) {
+            val rec = record(1, reason = 10, reasonName = "USER REQUESTED", description = desc)
+            assertFalse("OEM kill must not be marked expected: $desc", ProcessExitLog.isExpected(ExitSubject.GAME, rec))
+            assertEquals("Expected BACKGROUND_KILL for: $desc", Kind.BACKGROUND_KILL, kindOf(rec))
+        }
     }
 
     @Test

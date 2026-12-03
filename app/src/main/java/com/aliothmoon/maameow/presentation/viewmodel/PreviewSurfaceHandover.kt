@@ -19,10 +19,19 @@ import timber.log.Timber
  */
 class PreviewSurfaceHandover {
 
+    companion object {
+        const val DEFAULT_MIN_INTERVAL_MS = 16
+        const val PIP_MIN_INTERVAL_MS = 50
+    }
+
     private var surface: Surface? = null
 
     /** 拿到过这块 Surface 的那个进程；null = 还没交出去 */
     private var handedTo: IBinder? = null
+
+    private var minIntervalMs = DEFAULT_MIN_INTERVAL_MS
+    private var syncedIntervalTo: IBinder? = null
+    private var syncedIntervalMs = DEFAULT_MIN_INTERVAL_MS
 
     private val _surfaceEpoch = MutableStateFlow(0)
 
@@ -35,16 +44,20 @@ class PreviewSurfaceHandover {
         if (service != null) hand(surface, service)
     }
 
-    /** @return 刚摘下的 Surface，由调用方释放 */
-    fun detach(service: RemoteService?): Surface? {
-        val detached = surface
+    fun detach(service: RemoteService?) {
         surface = null
         handedTo = null
         if (service != null) send(service, null)
-        return detached
+    }
+
+    fun setMinIntervalMs(intervalMs: Int, service: RemoteService?) {
+        val clamped = intervalMs.coerceAtLeast(DEFAULT_MIN_INTERVAL_MS)
+        minIntervalMs = clamped
+        if (service != null) syncInterval(service)
     }
 
     fun onServiceConnected(service: RemoteService) {
+        syncInterval(service)
         val current = surface ?: return
         when (handedTo) {
             // 断线期间才到的 Surface，没人接过
@@ -56,11 +69,26 @@ class PreviewSurfaceHandover {
     }
 
     private fun hand(surface: Surface, service: RemoteService) {
+        syncInterval(service)
         if (send(service, surface)) handedTo = service.asBinder()
+    }
+
+    private fun syncInterval(service: RemoteService) {
+        val binder = service.asBinder()
+        if (syncedIntervalTo === binder && syncedIntervalMs == minIntervalMs) return
+        if (sendInterval(service, minIntervalMs)) {
+            syncedIntervalTo = binder
+            syncedIntervalMs = minIntervalMs
+        }
     }
 
     private fun send(service: RemoteService, surface: Surface?): Boolean =
         runCatching { service.setMonitorSurface(surface) }
             .onFailure { Timber.w(it, "setMonitorSurface failed") }
+            .isSuccess
+
+    private fun sendInterval(service: RemoteService, intervalMs: Int): Boolean =
+        runCatching { service.setPreviewMinIntervalMs(intervalMs) }
+            .onFailure { Timber.w(it, "setPreviewMinIntervalMs failed") }
             .isSuccess
 }

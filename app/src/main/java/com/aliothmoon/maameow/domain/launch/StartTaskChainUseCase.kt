@@ -89,6 +89,9 @@ class StartTaskChainUseCase(
             profileRunDurationLimitMinutes = profileRunDurationLimitMinutes,
             preflightLogs = plan.logs,
             fallbacks = plan.fallbacks,
+            profileId = plan.profileId,
+            launchSource = context.launchSource,
+            coldWake = context.coldWake,
         ) {
             if (scheduleLabel != null) {
                 sessionLogger.appendAndWait(

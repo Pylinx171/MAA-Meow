@@ -1,5 +1,6 @@
 package com.aliothmoon.maameow.remote.internal
 
+import com.aliothmoon.maameow.utils.device.Rom
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -31,5 +32,29 @@ class BouncerSettleTest {
         assertEquals(5_000L, WakeUnlockController.bouncerSettleMs(5_000L))
         assertEquals(5_000L, WakeUnlockController.bouncerSettleMs(60_000L))
         assertEquals(5_000L, WakeUnlockController.bouncerSettleMs(5_000L, coldWake = true))
+    }
+
+    @Test
+    fun xiaomiRomsUseFingerprintWakeDetailsToSkipProximityLock() {
+        assertEquals("android.policy:FINGERPRINT", WakeUnlockController.wakeDetailsFor(Rom("hyperos", "3.0")))
+        assertEquals("android.policy:FINGERPRINT", WakeUnlockController.wakeDetailsFor(Rom("hyperos", "4.0")))
+        assertEquals("android.policy:FINGERPRINT", WakeUnlockController.wakeDetailsFor(Rom("miui", "V140")))
+    }
+
+    @Test
+    fun nonXiaomiRomsKeepDefaultWakeDetails() {
+        assertEquals("maameow:wake", WakeUnlockController.wakeDetailsFor(Rom("originos", "6")))
+        assertEquals("maameow:wake", WakeUnlockController.wakeDetailsFor(Rom("coloros", "V16.0.0")))
+        assertEquals("maameow:wake", WakeUnlockController.wakeDetailsFor(Rom("magicos", "10.0.0")))
+        assertEquals("maameow:wake", WakeUnlockController.wakeDetailsFor(Rom("other", "")))
+    }
+
+    @Test
+    fun gestureSettleScalesOnColdWakeAndStaysFixedOnWarmWake() {
+        assertEquals(800L, WakeUnlockController.gestureSettleMs(0L, coldWake = false))
+        assertEquals(800L, WakeUnlockController.gestureSettleMs(500L, coldWake = false))
+        assertEquals(1_400L, WakeUnlockController.gestureSettleMs(0L, coldWake = true))
+        assertEquals(1_600L, WakeUnlockController.gestureSettleMs(100L, coldWake = true))
+        assertEquals(3_000L, WakeUnlockController.gestureSettleMs(2_000L, coldWake = true))
     }
 }

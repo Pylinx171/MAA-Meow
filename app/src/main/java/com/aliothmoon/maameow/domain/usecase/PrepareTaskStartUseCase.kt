@@ -3,6 +3,7 @@ package com.aliothmoon.maameow.domain.usecase
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.TaskChainNode
 import com.aliothmoon.maameow.data.model.WakeUpConfig
+import com.aliothmoon.maameow.domain.service.RunLaunchSource
 import com.aliothmoon.maameow.utils.i18n.UiText
 import com.aliothmoon.maameow.utils.i18n.uiTextJoin
 import com.aliothmoon.maameow.utils.i18n.uiTextLines
@@ -20,7 +21,7 @@ class PrepareTaskStartUseCase(
         chain: List<TaskChainNode>,
         context: TaskStartContext,
     ): TaskStartDecision {
-        val plan = when (val analyzeResult = analyzeTaskChainUseCase(chain, context.fromNodeId)) {
+        val plan = when (val analyzeResult = analyzeTaskChainUseCase(chain, context.fromNodeId, context.profileId)) {
             is AnalyzeTaskChainResult.Ready -> analyzeResult.plan
             is AnalyzeTaskChainResult.Blocked -> {
                 return TaskStartDecision.Blocked(
@@ -76,6 +77,16 @@ data class TaskStartContext(
     val acknowledgements: Set<TaskStartAcknowledgement> = emptySet(),
     /** 从此节点起运行，之前的节点本轮跳过；null 为整条链 */
     val fromNodeId: String? = null,
+    /** 启动瞬间捕获的配置档 ID，缺省时由分析阶段读取当前活跃档 */
+    val profileId: String? = null,
+    /** 触发来源，供遥测区分手动、定时与外部拉起 */
+    val launchSource: RunLaunchSource = if (mode == TaskStartMode.SCHEDULED) {
+        RunLaunchSource.SCHEDULE
+    } else {
+        RunLaunchSource.MANUAL
+    },
+    /** 定时触发唤醒前是否熄屏；非定时触发为 null */
+    val coldWake: Boolean? = null,
 ) {
     fun acknowledged(acknowledgement: TaskStartAcknowledgement): TaskStartContext {
         return copy(acknowledgements = acknowledgements + acknowledgement)
@@ -94,6 +105,7 @@ enum class TaskStartAcknowledgement(val message: UiText) {
     EYE_PROTECTION_ENABLED(uiTextOf(R.string.task_start_warning_eye_protection_enabled)),
     SMART_RESOLUTION_ENABLED(uiTextOf(R.string.task_start_warning_smart_resolution_enabled)),
     ADB_INPUT_RESTRICTED(uiTextOf(R.string.task_start_warning_adb_input_restricted)),
+    COLOROS_PERMISSION_MONITOR_ENABLED(uiTextOf(R.string.task_start_warning_coloros_permission_monitor)),
 }
 
 /** 拦截原因，文案随枚举走，定时与手动入口共用 */

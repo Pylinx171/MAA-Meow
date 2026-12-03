@@ -22,6 +22,8 @@ sealed interface WakeStep {
     data class Locked(override val failed: UnlockAttempt, val message: UiText) : WakeStep
 
     data class UiLaunchFailed(override val failed: UnlockAttempt?) : WakeStep
+
+    data class IpcFailed(override val failed: UnlockAttempt?) : WakeStep
 }
 
 /** 定时启动的唤醒解锁与拉起界面；这里只管凭证、触发日志与取证 */
@@ -62,9 +64,24 @@ class ScheduleWaker(
         if (wake.result.isSuccess) {
             log.append(uiTextOf(R.string.schedule_log_wake_ok))
         } else {
-            log.append(uiTextOf(R.string.schedule_log_wake_failed, wake.result.message))
-            failed = UnlockAttempt(type = type, ready = credential.isReady, result = wake.result.name.lowercase())
-            appendDiagnostics(log, type, credential, before)
+            val trace = fetchTrace()
+            val summary = parseWakeTraceSummary(trace)
+            log.append(
+                uiTextOf(
+                    R.string.schedule_log_wake_failed,
+                    wakeFailureMessage(wake.result, type, summary),
+                ),
+            )
+            appendDiagnostics(log, type, credential, before, trace)
+            failed = UnlockAttempt(
+                type = type,
+                ready = credential.isReady,
+                result = wake.result.name.lowercase(),
+                coldWake = summary.coldWake ?: !before.screenOn,
+                focusKind = summary.focusKind,
+                postScreen = summary.postScreen,
+                dismissCb = summary.dismissCb,
+            )
             if (keyguardLocked()) {
                 val message = if (deviceLocked() && !credential.isReady) {
                     uiTextOf(R.string.notification_schedule_pin_required)
@@ -89,8 +106,12 @@ class ScheduleWaker(
 
     private suspend fun launchOnly(intent: Intent, failed: UnlockAttempt?, log: ScheduleTriggerLogger.Session): WakeStep {
         log.append(uiTextOf(R.string.schedule_log_launch_ui))
-        if (engine.wakeAndLaunch(null, intent).uiLaunched) return WakeStep.Ready(failed)
+        val outcome = engine.wakeAndLaunch(null, intent)
+        if (outcome.uiLaunched) return WakeStep.Ready(failed)
         appendTrace(log)
+        if (outcome.result == WakeUnlockEngine.WakeResult.IPC_FAILED) {
+            return WakeStep.IpcFailed(failed)
+        }
         return WakeStep.UiLaunchFailed(failed)
     }
 
@@ -100,6 +121,7 @@ class ScheduleWaker(
         type: String,
         credential: UnlockCredential,
         before: WakeSnapshot,
+        trace: String?,
     ) {
         forensics("wake config") {
             log.append(
@@ -113,13 +135,17 @@ class ScheduleWaker(
                 ),
             )
         }
-        appendTrace(log)
+        trace?.let { log.append(uiTextOf(R.string.schedule_log_wake_trace, it)) }
+    }
+
+    private suspend fun fetchTrace(): String? {
+        var trace: String? = null
+        forensics("wake trace") { trace = engine.lastTrace() }
+        return trace
     }
 
     private suspend fun appendTrace(log: ScheduleTriggerLogger.Session) {
-        forensics("wake trace") {
-            engine.lastTrace()?.let { log.append(uiTextOf(R.string.schedule_log_wake_trace, it)) }
-        }
+        fetchTrace()?.let { log.append(uiTextOf(R.string.schedule_log_wake_trace, it)) }
     }
 
     /** 只是取证，出错也不能改掉这一轮的结局 */
