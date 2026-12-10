@@ -1,0 +1,96 @@
+package com.aliothmoon.maameow.extension.regular
+
+import com.aliothmoon.maameow.data.model.*
+import com.aliothmoon.maameow.utils.JsonUtils
+import org.junit.Assert.*
+import org.junit.Test
+
+/** 六项改造的确定性策略回归；设备交互另以 K60 日志验收。 */
+class RegularComprehensivePolicyTest {
+    private fun room(key: String, count: Int) = InfrastRoomTeams(key, key, listOf(
+        InfrastTeamRecord(1, (1..count).map { "$key-$it" }),
+        InfrastTeamRecord(2, listOf("$key-替补")),
+    ))
+
+    @Test fun `candidate partition honors control then selection and never fills gaps after overflow`() {
+        val rooms = listOf(room("会客室#1", 2), room("制造站#1", 3), room("控制中枢#1", 5))
+        val selected = rooms.associate { it.roomKey to InfrastRoomSelection(1) }
+        val order = listOf("制造站#1", "会客室#1")
+        val part = RegularInfrastShiftPlanner.partitionPrimaryAndCandidateRooms(rooms, selected, order, 7)
+        assertEquals(listOf("控制中枢#1"), part.primaryRoomKeys)
+        assertEquals(listOf("制造站#1", "会客室#1"), part.candidateRoomKeys)
+        assertEquals(5, part.primaryOpCount)
+        assertEquals(10, part.totalOpCount)
+        val plan = RegularInfrastShiftPlanner.planShiftOutBatches(rooms, selected, 7, selectionOrder = order)
+        assertEquals(part.primaryRoomKeys, plan.batchTargets.map { it.roomKey })
+        assertEquals(part.candidateRoomKeys, plan.pendingRoomKeys)
+        assertTrue(RegularInfrastShiftPlanner.collectSecondaryShiftRooms(rooms, selected).isEmpty())
+        val legacy = JsonUtils.common.decodeFromString<InfrastTeamSnapshot>("{}")
+        assertTrue(legacy.selectionOrder.isEmpty())
+        assertFalse(legacy.hasShownCandidateHint)
+    }
+
+    @Test fun `candidate return uses independent ids and slowest recovery`() {
+        val rooms = listOf(room("会客室#1", 2))
+        val items = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf("会客室#1"), rooms,
+            mapOf("会客室#1" to InfrastRoomSelection(1)), mapOf("会客室#1-1" to 500, "会客室#1-2" to 900),
+            10_000L, "INFRAST_SHIFT_BACK_CANDIDATE_10000")
+        assertEquals(1_030_000L, items.single().triggerAtMs)
+        assertEquals("INFRAST_SHIFT_BACK_CANDIDATE_10000_0", items.single().id)
+    }
+
+    @Test fun `secondary slots roll only fired id and second slot can be disabled`() {
+        val cfg = InfrastConfig()
+        val now = java.time.LocalDate.of(2026, 12, 9).atTime(6, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val first = RegularInfrastShiftPlanner.buildSecondaryShiftItems(cfg, now)
+        assertEquals(listOf("INFRAST_SECONDARY_SHIFT_1", "INFRAST_SECONDARY_SHIFT_2"), first.map { it.id })
+        val next = RegularInfrastShiftPlanner.buildSecondaryShiftItems(cfg, first[0].triggerAtMs, first[0].triggerAtMs + 60_000L)
+        assertTrue(next[0].triggerAtMs > first[0].triggerAtMs)
+        assertEquals(first[1].triggerAtMs, next[1].triggerAtMs)
+        assertEquals(1, RegularInfrastShiftPlanner.buildSecondaryShiftItems(cfg.copy(regularSecondaryShift2Enabled = false), 0).size)
+    }
+
+    @Test fun `fiammetta cold restore uses real timestamp without deferred flag`() {
+        val now = 100_000L
+        val snap = InfrastTeamSnapshot(fiammettaRecoverAtMs = now + 3_600_000L, fiammettaDeferred = false)
+        assertEquals(now + 3_720_000L, RegularFiammettaPlanner.restoredTriggerMs(InfrastConfig(), snap, now))
+    }
+
+    @Test fun `fight launcher has independent enabled slots and daily rollover`() {
+        assertTrue(RegularFightSchedule.buildItems(FightConfig(), 0).isEmpty())
+        val cfg = FightConfig(regularScheduleEnabled = true)
+        val now = java.time.LocalDate.of(2026, 12, 9).atTime(6, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val items = RegularFightSchedule.buildItems(cfg, now)
+        assertEquals(listOf("FIGHT_SCHEDULE_1", "FIGHT_SCHEDULE_2"), items.map { it.id })
+        val next = RegularFightSchedule.buildItems(cfg, items[0].triggerAtMs, items[0].triggerAtMs + 60_000L)
+        assertTrue(next[0].triggerAtMs > items[0].triggerAtMs)
+        assertEquals(items[1].triggerAtMs, next[1].triggerAtMs)
+        assertEquals(1, RegularFightSchedule.buildItems(cfg.copy(regularSchedule2Enabled = false), 0).size)
+    }
+
+    @Test fun `priority queue drains recruit then infrastructure then fight before rogue`() {
+        val nodes = listOf(TaskChainNode(name = "肉鸽", config = RoguelikeConfig()),
+            TaskChainNode(name = "作战", config = FightConfig()), TaskChainNode(name = "唤醒", config = WakeUpConfig()),
+            TaskChainNode(name = "基建", config = InfrastConfig()), TaskChainNode(name = "公招", config = RecruitConfig()))
+        assertEquals(listOf("唤醒", "公招", "基建", "作战", "肉鸽"),
+            RegularPriorityPolicy.sortRegularChainByPriority(nodes).map { it.name })
+        val due = listOf(RegularCountdownModule.FIGHT, RegularCountdownModule.INFRAST, RegularCountdownModule.RECRUIT)
+            .mapIndexed { i, module -> RegularCountdownItem("$i", module, i, triggerAtMs = i.toLong(), recordedAtMs = 0) }
+        assertEquals(RegularCountdownModule.RECRUIT, RegularPriorityPolicy.nextDue(due, 3)?.module)
+        assertNull(RegularPriorityPolicy.nextDue(due, -1))
+        RegularCountdownModule.entries.forEach { module ->
+            assertTrue(RegularPriorityPolicy.canPreemptRoguelike(true, module))
+            assertFalse(RegularPriorityPolicy.canPreemptRoguelike(false, module))
+        }
+    }
+
+    @Test fun `restart keeps newly checked tasks and skips modules already tracked`() {
+        val nodes = listOf(TaskChainNode(name = "肉鸽", config = RoguelikeConfig()),
+            TaskChainNode(name = "作战", config = FightConfig()), TaskChainNode(name = "唤醒", config = WakeUpConfig()),
+            TaskChainNode(name = "基建", config = InfrastConfig()), TaskChainNode(name = "奖励", config = AwardConfig()))
+        val active = listOf(RegularCountdownItem("fight", RegularCountdownModule.FIGHT, 1, triggerAtMs = 1, recordedAtMs = 0),
+            RegularCountdownItem("infrast", RegularCountdownModule.INFRAST, 1, triggerAtMs = 2, recordedAtMs = 0))
+        val filtered = RegularPriorityPolicy.filterNodesForRestartFlow(nodes, active)
+        assertEquals(listOf("唤醒", "奖励", "肉鸽"), RegularPriorityPolicy.sortRegularChainByPriority(filtered).map { it.name })
+    }
+}

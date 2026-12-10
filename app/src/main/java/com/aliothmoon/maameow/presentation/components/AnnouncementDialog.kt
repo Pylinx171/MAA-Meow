@@ -70,6 +70,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.announcement.AnnouncementSectionParser
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -88,6 +89,7 @@ fun AnnouncementDialog(
     onDismiss: (dontShowAgain: Boolean) -> Unit,
     onStubbornUnlock: () -> Unit,
 ) {
+    if (PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) return
     // 是否已滚动至底部
     var scrolledToBottom by remember { mutableStateOf(false) }
     // 已停留秒数

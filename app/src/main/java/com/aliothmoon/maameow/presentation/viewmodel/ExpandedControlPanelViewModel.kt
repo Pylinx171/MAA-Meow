@@ -11,6 +11,7 @@ import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.domain.launch.PlanSideTaskRunner
 import com.aliothmoon.maameow.domain.service.AchievementReporter
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
 import com.aliothmoon.maameow.domain.usecase.PrepareTaskStartUseCase
@@ -22,6 +23,7 @@ import com.aliothmoon.maameow.presentation.state.UiEffect
 import com.aliothmoon.maameow.presentation.view.panel.FloatingPanelState
 import com.aliothmoon.maameow.presentation.view.panel.PanelDialogConfirmAction
 import com.aliothmoon.maameow.presentation.view.panel.PanelDialogUiState
+import com.aliothmoon.maameow.presentation.view.panel.TaskPageRunLock
 import com.aliothmoon.maameow.presentation.view.panel.PanelTab
 import com.aliothmoon.maameow.utils.i18n.resolve
 import kotlinx.coroutines.channels.Channel
@@ -36,6 +38,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 
+/** 悬浮任务页的编辑与启动后端，和应用任务页遵守同一互斥锁。 */
 class ExpandedControlPanelViewModel(
     val chainState: TaskChainState,
     private val application: Context,
@@ -51,6 +54,9 @@ class ExpandedControlPanelViewModel(
     private val _state = MutableStateFlow(FloatingPanelState())
     val state: StateFlow<FloatingPanelState> = _state.asStateFlow()
     val runtimeLogs: StateFlow<List<LogItem>> = sessionLogger.logs
+    val oneClickLogs: StateFlow<List<LogItem>> = sessionLogger.oneClickLogs
+    val regularLogs: StateFlow<List<LogItem>> = sessionLogger.regularLogs
+    val activeLogChannel: StateFlow<LogChannel> = sessionLogger.activeLogChannel
 
     private val _effects = Channel<UiEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
@@ -58,6 +64,7 @@ class ExpandedControlPanelViewModel(
     private var pendingStartContext: TaskStartContext? = null
 
     init {
+        viewModelScope.launch { TaskPageRunLock.observe(compositionService.state) }
         viewModelScope.launch {
             overlayController.signal.collect { endState ->
                 Timber.d("Overlay result received: $endState")
@@ -239,6 +246,7 @@ class ExpandedControlPanelViewModel(
     }
 
     fun onTabChange(tab: PanelTab) {
+        if (TaskPageRunLock.blocked(tab)) return
         _state.update { it.copy(currentTab = tab) }
         Timber.d("Selected tab: %s", tab.name)
     }
@@ -248,6 +256,9 @@ class ExpandedControlPanelViewModel(
     }
 
     fun onDialogDismiss() {
+        if (compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE ||
+            compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR)
+            TaskPageRunLock.release(PanelTab.TASKS)
         pendingStartContext = null
         _state.update { it.copy(dialog = null) }
     }
@@ -263,7 +274,7 @@ class ExpandedControlPanelViewModel(
                 _state.update { it.copy(dialog = null) }
                 pendingStartContext = null
                 if (pending != null) {
-                    launchManualStart(pending)
+                    launchManualStart(pending, continuation = true)
                 }
             }
 
@@ -284,8 +295,16 @@ class ExpandedControlPanelViewModel(
         }
     }
 
-    fun onClearLogs() {
-        sessionLogger.clearRuntimeLogs()
+    fun onClearLogs(channel: LogChannel? = null) {
+        when (channel) {
+            LogChannel.ONE_CLICK -> sessionLogger.clearOneClickLogs()
+            LogChannel.REGULAR -> sessionLogger.clearRegularLogs()
+            null -> sessionLogger.clearRuntimeLogs()
+        }
+    }
+
+    fun onRefreshRegularLogDay() {
+        sessionLogger.refreshRegularDayIfNeeded()
     }
 
     fun onStartTasks() {
@@ -296,79 +315,75 @@ class ExpandedControlPanelViewModel(
         launchManualStart(TaskStartContext(mode = TaskStartMode.MANUAL, fromNodeId = nodeId))
     }
 
-    private fun launchManualStart(context: TaskStartContext) {
+    /** 先取得页签所有权，预检失败和取消确认时释放。 */
+    private fun launchManualStart(context: TaskStartContext, continuation: Boolean = false) {
+        if (!TaskPageRunLock.claim(PanelTab.TASKS, continuation)) return
         viewModelScope.launch {
-            // 与链同时取，准备期间切换配置不串
-            val runProfileId = context.profileId ?: chainState.profileId.value
-            val profileRunDurationLimit = chainState.activeRunDurationLimitMinutes
-            val plan = when (
-                val decision = prepareTaskStart(
-                    chain = chainState.chain.value,
-                    context = context.copy(profileId = runProfileId),
-                )
-            ) {
-                is TaskStartDecision.Ready -> {
-                    pendingStartContext = null
-                    decision.plan
-                }
+            try {
+                // 与链同时取，准备期间切换配置不串
+                val runProfileId = context.profileId ?: chainState.profileId.value
+                val profileRunDurationLimit = chainState.activeRunDurationLimitMinutes
+                val plan = preparePlan(context.copy(profileId = runProfileId)) ?: return@launch
 
-                is TaskStartDecision.Blocked -> {
-                    pendingStartContext = null
-                    val message = decision.message
-                    Timber.w("Validation failed: %s", message.resolve(application))
-                    showDialog(application.createStartBlockedDialog(message))
+                if (plan.params.isEmpty()) {
+                    // 只有旁路任务，不起 Core；界面上没运行态，靠 Toast 报开始与结果
+                    // 旁路任务跑完才返回，先切页才能边跑边看日志
+                    onTabChange(PanelTab.LOG)
+                    sideTaskRunner.runWithoutCore(plan.sideTasks) { _effects.send(UiEffect.toast(it)) }
                     return@launch
                 }
 
-                is TaskStartDecision.RequiresConfirmation -> {
-                    pendingStartContext = context.acknowledged(decision.acknowledgement)
-                    showDialog(
-                        application.createStartWarningDialog(decision.acknowledgement, decision.message)
+                val result = compositionService.start(
+                    tasks = plan.params,
+                    clientType = plan.clientType,
+                    profileRunDurationLimitMinutes = profileRunDurationLimit,
+                    preflightLogs = plan.logs,
+                    fallbacks = plan.fallbacks,
+                    profileId = plan.profileId,
+                )
+                val message = application.formatStartResult(result)
+                if (result is MaaCompositionService.StartResult.Success) {
+                    // 晚于 startSession 发出，拉取日志才有会话接住
+                    sideTaskRunner.launch(plan.sideTasks)
+                    achievementReporter.reportTaskStarted(
+                        taskCount = plan.params.size,
+                        launchesGame = plan.launchesGame,
+                        gameAliveBeforeStart = plan.gameAliveBeforeStart,
                     )
-                    return@launch
+                    // 成功时用 Toast 简短提示
+                    _effects.send(UiEffect.toast(message))
+                    onTabChange(PanelTab.LOG)
+                } else {
+                    // 失败时通过 StateFlow 通知 UI 展示 OverlayDialog
+                    Timber.w("Start failed: %s", message.resolve(application))
+                    showDialog(application.createStartFailedDialog(message))
                 }
-            }
-
-            if (plan.params.isEmpty()) {
-                // 只有旁路任务，不起 Core；界面上没运行态，靠 Toast 报开始与结果
-                // 旁路任务跑完才返回，先切页才能边跑边看日志
-                onTabChange(PanelTab.LOG)
-                sideTaskRunner.runWithoutCore(plan.sideTasks) { _effects.send(UiEffect.toast(it)) }
-                return@launch
-            }
-
-            Timber.i("=== Task JSON List (%d tasks) ===", plan.params.size)
-            plan.params.forEachIndexed { index, params ->
-                Timber.i("[%d] Type: %s", index, params.type.value)
-                Timber.i("    Params: %s", params.params)
-            }
-            Timber.i("=== End Task JSON List ===")
-
-            val result = compositionService.start(
-                tasks = plan.params,
-                clientType = plan.clientType,
-                profileRunDurationLimitMinutes = profileRunDurationLimit,
-                preflightLogs = plan.logs,
-                fallbacks = plan.fallbacks,
-                profileId = plan.profileId,
-            )
-            val message = application.formatStartResult(result)
-            if (result is MaaCompositionService.StartResult.Success) {
-                // 晚于 startSession 发出，拉取日志才有会话接住
-                sideTaskRunner.launch(plan.sideTasks)
-                achievementReporter.reportTaskStarted(
-                    taskCount = plan.params.size,
-                    launchesGame = plan.launchesGame,
-                    gameAliveBeforeStart = plan.gameAliveBeforeStart,
-                )
-                // 成功时用 Toast 简短提示
-                _effects.send(UiEffect.toast(message))
-                onTabChange(PanelTab.LOG)
-            } else {
-                // 失败时通过 StateFlow 通知 UI 展示 OverlayDialog
-                Timber.w("Start failed: %s", message.resolve(application))
-                showDialog(application.createStartFailedDialog(message))
+            } finally {
+                val idle = compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE ||
+                    compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR
+                if (idle && pendingStartContext == null) TaskPageRunLock.release(PanelTab.TASKS)
             }
         }
     }
+
+    /** 保留原页面的校验、确认与阻止启动语义。 */
+    private suspend fun preparePlan(context: TaskStartContext): com.aliothmoon.maameow.domain.usecase.TaskChainPlan? {
+        return when (val decision = prepareTaskStart(chainState.chain.value, context)) {
+            is TaskStartDecision.Ready -> {
+                pendingStartContext = null
+                decision.plan
+            }
+            is TaskStartDecision.Blocked -> {
+                pendingStartContext = null
+                showDialog(application.createStartBlockedDialog(decision.message))
+                null
+            }
+            is TaskStartDecision.RequiresConfirmation -> {
+                pendingStartContext = context.acknowledged(decision.acknowledgement)
+                showDialog(application.createStartWarningDialog(decision.acknowledgement, decision.message))
+                null
+            }
+        }
+    }
+
 }

@@ -29,6 +29,7 @@ import com.aliothmoon.maameow.utils.i18n.UiText
 import com.aliothmoon.maameow.utils.i18n.uiTextOf
 import kotlinx.coroutines.flow.first
 
+/** 将传入页面的任务链编成执行计划，客户端与配置档均取自该链所属页面。 */
 class AnalyzeTaskChainUseCase(
     private val taskChainState: TaskChainState,
     private val resourceDataManager: ResourceDataManager,
@@ -41,6 +42,7 @@ class AnalyzeTaskChainUseCase(
     private val metadataGate: GameMetadataGate,
     private val relocatePath: (String) -> String = { it },
     private val awaitHotUpdate: suspend (clientType: String) -> Unit = {},
+    private val infrastTeamRepository: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository? = null,
 ) {
     /**
      * 先等 depot/operBox 分片装载；config 的 toTaskParams 仍是非 suspend
@@ -56,6 +58,7 @@ class AnalyzeTaskChainUseCase(
         val runProfileId = profileId?.takeIf { it.isNotEmpty() } ?: taskChainState.profileId.value
         depotRepository.isLoaded.first { it }
         operBoxRepository.isLoaded.first { it }
+        infrastTeamRepository?.isLoaded?.first { it }
 
         // 链级前提看 chainNodes，本轮实际下发的任务看 runNodes
         val chainNodes = chain.filter { it.enabled }.sortedBy { it.order }
@@ -74,7 +77,8 @@ class AnalyzeTaskChainUseCase(
         }
 
 
-        val clientType = taskChainState.clientType
+        val clientType = list.firstOrNull()
+            ?: TaskChainState.ownerOfProfile(runProfileId)?.clientType ?: taskChainState.clientType
         // 关卡开放、干员名都要等元数据，超时按缺数据降级
         awaitHotUpdate(clientType)
         metadataGate.awaitCurrent()
@@ -116,8 +120,9 @@ class AnalyzeTaskChainUseCase(
                 operBoxUseYituliuApi = appSettingsManager.operBoxUseYituliuApi.value,
                 relocatePath = relocatePath,
                 profileId = runProfileId,
+                infrastTeamRepository = infrastTeamRepository,
             )
-            val expandedNode = node.config.toTaskParams(ctx).mapIndexed { index, task ->
+            val expandedNode = pageTaskParams(ctx).mapIndexed { index, task ->
                 task.copy(slot = TaskSlot(node.id, index))
             }
             ctx.fallbacks.forEach { (index, candidates) ->
@@ -153,6 +158,23 @@ class AnalyzeTaskChainUseCase(
                 profileId = runProfileId,
             )
         )
+    }
+
+    /** 四项定期任务走独立复制的实现；原任务链继续使用原配置类。 */
+    private fun pageTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
+        val config = ctx.node.config
+        if (TaskChainState.ownerOfProfile(ctx.profileId.orEmpty())?.isRegularWeeding != true)
+            return config.toTaskParams(ctx)
+        return when (config) {
+            is WakeUpConfig -> com.aliothmoon.maameow.extension.regular.RegularWakeUpTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.RecruitConfig ->
+                com.aliothmoon.maameow.extension.regular.RegularRecruitTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.FightConfig ->
+                com.aliothmoon.maameow.extension.regular.RegularFightTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.InfrastConfig ->
+                com.aliothmoon.maameow.extension.regular.RegularInfrastTask(config).toTaskParams(ctx)
+            else -> config.toTaskParams(ctx)
+        }
     }
 
     /** 去掉相邻重复 DEPOT；中间有其它任务则保留（库存可能已变）。 */
