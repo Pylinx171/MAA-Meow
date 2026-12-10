@@ -29,6 +29,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+/** 运行日志渠道：一键割草 vs 定期除草 */
+enum class LogChannel { ONE_CLICK, REGULAR }
+
 class MaaSessionLogger(private val pathConfig: MaaPathConfig) {
 
     private companion object {
@@ -123,6 +126,30 @@ class MaaSessionLogger(private val pathConfig: MaaPathConfig) {
     private val _logs = MutableStateFlow<List<LogItem>>(emptyList())
     val logs: StateFlow<List<LogItem>> = _logs.asStateFlow()
 
+    /** 一键割草实时日志（每次启动非定期会话时清空） */
+    private val _oneClickLogs = MutableStateFlow<List<LogItem>>(emptyList())
+    val oneClickLogs: StateFlow<List<LogItem>> = _oneClickLogs.asStateFlow()
+
+    /** 定期除草当日日志（按 04:00 游戏日累计保留，支持重启恢复） */
+    private val _regularLogs = MutableStateFlow<List<LogItem>>(emptyList())
+    val regularLogs: StateFlow<List<LogItem>> = _regularLogs.asStateFlow()
+
+    /** 最近一次启动的任务日志渠道，供 UI 默认跟随显示 */
+    private val _activeLogChannel = MutableStateFlow(LogChannel.ONE_CLICK)
+    val activeLogChannel: StateFlow<LogChannel> = _activeLogChannel.asStateFlow()
+
+    private val regularDailyStore by lazy { RegularDailyLogStore(logDir) }
+    private var currentRegularGameDay: String = RegularDailyLogStore.gameDayOf(System.currentTimeMillis())
+    private var currentSessionChannel: LogChannel = LogChannel.ONE_CLICK
+
+    init {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            currentRegularGameDay = RegularDailyLogStore.gameDayOf(now)
+            _regularLogs.value = regularDailyStore.loadToday(now)
+        }
+    }
+
     /**
      * 待落盘缓冲。用无锁队列而非 ArrayDeque + 协程投递：
      * [append] 位于 MaaCore 回调热路径上，为了往队列里塞一个元素而启动一个协程
@@ -149,12 +176,22 @@ class MaaSessionLogger(private val pathConfig: MaaPathConfig) {
 
     // ========== 会话生命周期 ==========
 
-    suspend fun startSession(taskNames: List<String>): Boolean = withContext(dispatcher) {
+    suspend fun startSession(
+        taskNames: List<String>,
+        channel: LogChannel = LogChannel.ONE_CLICK,
+    ): Boolean = withContext(dispatcher) {
         try {
             sessionRef.getAndSet(null)?.close()
             pendingLogs.clear()
+            currentSessionChannel = channel
+            _activeLogChannel.value = channel
             _logs.value = emptyList()
             val startTime = System.currentTimeMillis()
+            if (channel == LogChannel.REGULAR) {
+                ensureRegularDayLocked(startTime)
+            } else {
+                _oneClickLogs.value = emptyList()
+            }
             _sessionStartTimeMillis.set(startTime)
             val fileName = "${LOG_PREFIX}${
                 Instant.ofEpochMilli(startTime).atZone(ZoneId.systemDefault())
@@ -232,9 +269,40 @@ class MaaSessionLogger(private val pathConfig: MaaPathConfig) {
 
 
     fun clearRuntimeLogs() {
+        if (_activeLogChannel.value == LogChannel.REGULAR) {
+            clearRegularLogs()
+        } else {
+            clearOneClickLogs()
+        }
+    }
+
+    /** 清空一键割草运行时日志 */
+    fun clearOneClickLogs() {
         scope.launch {
             sessionRef.get()?.let { flushPending(it) }
-            _logs.value = emptyList()
+            _oneClickLogs.value = emptyList()
+            if (currentSessionChannel == LogChannel.ONE_CLICK) {
+                _logs.value = emptyList()
+            }
+        }
+    }
+
+    /** 清空定期除草当日日志（含内存与当日持久化文件） */
+    fun clearRegularLogs() {
+        scope.launch {
+            sessionRef.get()?.let { flushPending(it) }
+            _regularLogs.value = emptyList()
+            regularDailyStore.clear()
+            if (currentSessionChannel == LogChannel.REGULAR) {
+                _logs.value = emptyList()
+            }
+        }
+    }
+
+    /** 检查是否已跨过每日 04:00，若是则立即清空定期除草昨日日志 */
+    fun refreshRegularDayIfNeeded() {
+        scope.launch {
+            ensureRegularDayLocked(System.currentTimeMillis())
         }
     }
 
@@ -335,16 +403,26 @@ class MaaSessionLogger(private val pathConfig: MaaPathConfig) {
     }
 
     /**
-     * 批量合并到 _logs StateFlow。
+     * 批量合并到 _logs 及对应渠道 StateFlow。
      * 超限时按最终长度一次性构建，避免「先拼接再截断」在稳态下每个 flush 周期
      * 都要拷贝两遍上限条引用。
      */
     private fun emitToUI(batch: List<LogItem>) {
         if (batch.isEmpty()) return
-        val max = LogConfig.MAX_RUNTIME_LOG_COUNT
-        val current = _logs.value
+        _logs.value = appendCapped(_logs.value, batch, LogConfig.MAX_RUNTIME_LOG_COUNT)
+        if (currentSessionChannel == LogChannel.REGULAR) {
+            val now = System.currentTimeMillis()
+            ensureRegularDayLocked(now)
+            _regularLogs.value = appendCapped(_regularLogs.value, batch, LogConfig.MAX_REGULAR_DAILY_LOG_COUNT)
+            regularDailyStore.append(batch, now)
+        } else {
+            _oneClickLogs.value = appendCapped(_oneClickLogs.value, batch, LogConfig.MAX_RUNTIME_LOG_COUNT)
+        }
+    }
+
+    private fun appendCapped(current: List<LogItem>, batch: List<LogItem>, max: Int): List<LogItem> {
         val total = current.size + batch.size
-        _logs.value = when {
+        return when {
             total <= max -> if (current.isEmpty()) batch.toList() else current + batch
             // 单批就超上限：只保留这批最新的，旧的全丢
             batch.size >= max -> batch.subList(batch.size - max, batch.size).toList()
@@ -353,6 +431,15 @@ class MaaSessionLogger(private val pathConfig: MaaPathConfig) {
                 addAll(batch)
             }
         }
+    }
+
+    /** 若当前时间已进入新的 04:00 游戏日，则清空定期除草旧日志。仅在 [dispatcher] 调用。 */
+    private fun ensureRegularDayLocked(nowMillis: Long) {
+        val today = RegularDailyLogStore.gameDayOf(nowMillis)
+        if (today == currentRegularGameDay) return
+        currentRegularGameDay = today
+        _regularLogs.value = emptyList()
+        regularDailyStore.clear()
     }
 
     /** 直接追加单条到 UI + 文件，绕过 pending 缓冲 */

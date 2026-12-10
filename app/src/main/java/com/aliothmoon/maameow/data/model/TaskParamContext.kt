@@ -33,6 +33,8 @@ class TaskParamContext(
     val relocatePath: (String) -> String = { it },
     /** 启动时捕获的配置档 ID，预检读库存与运行时保持同一档 */
     val profileId: String? = null,
+    /** 基建队伍与宿舍空位仓库（用于更新数据 · 队伍识别到期校验） */
+    val infrastTeamRepository: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository? = null,
 ) {
     private val _fallbacks = mutableMapOf<Int, TaskFallbackChain>()
 

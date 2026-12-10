@@ -24,6 +24,7 @@ import com.aliothmoon.maameow.domain.service.AchievementReporter
 import com.aliothmoon.maameow.domain.service.AppAliveChecker
 import com.aliothmoon.maameow.domain.service.GameFpsWatcher
 import com.aliothmoon.maameow.domain.service.GameMuteCoordinator
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
 import com.aliothmoon.maameow.domain.service.ScreenPowerController
@@ -42,6 +43,7 @@ import com.aliothmoon.maameow.presentation.state.UiEffect
 import com.aliothmoon.maameow.remote.AppAliveStatus
 import com.aliothmoon.maameow.presentation.view.panel.PanelDialogConfirmAction
 import com.aliothmoon.maameow.presentation.view.panel.PanelDialogUiState
+import com.aliothmoon.maameow.presentation.view.panel.TaskPageRunLock
 import com.aliothmoon.maameow.presentation.view.panel.PanelTab
 import com.aliothmoon.maameow.schedule.model.CountdownState
 import com.aliothmoon.maameow.utils.i18n.UiText
@@ -127,6 +129,9 @@ class BackgroundTaskViewModel(
     private val _state = MutableStateFlow(BackgroundTaskState())
     val state: StateFlow<BackgroundTaskState> = _state.asStateFlow()
     val logs: StateFlow<List<LogItem>> = sessionLogger.logs
+    val oneClickLogs: StateFlow<List<LogItem>> = sessionLogger.oneClickLogs
+    val regularLogs: StateFlow<List<LogItem>> = sessionLogger.regularLogs
+    val activeLogChannel: StateFlow<LogChannel> = sessionLogger.activeLogChannel
 
     private val previewSurface = PreviewSurfaceHandover()
     val previewSurfaceEpoch: StateFlow<Int> = previewSurface.surfaceEpoch
@@ -193,6 +198,7 @@ class BackgroundTaskViewModel(
     )
 
     init {
+        viewModelScope.launch { TaskPageRunLock.observe(compositionService.state) }
         Timber.i("BackgroundTaskViewModel inited")
         observeServiceState()
         observeTaskEnd()
@@ -639,6 +645,7 @@ class BackgroundTaskViewModel(
     }
 
     fun onTabChange(tab: PanelTab) {
+        if (TaskPageRunLock.blocked(tab)) return
         _state.update { it.copy(current = tab) }
     }
 
@@ -652,14 +659,23 @@ class BackgroundTaskViewModel(
         launchManualStart(TaskStartContext(mode = TaskStartMode.MANUAL, fromNodeId = nodeId))
     }
 
-    private fun launchManualStart(context: TaskStartContext) {
+    /** 在异步预检之前取得页签所有权，拒绝重复点击与另一页的启动。 */
+    private fun launchManualStart(context: TaskStartContext, continuation: Boolean = false) {
+        if (!TaskPageRunLock.claim(PanelTab.TASKS, continuation)) return
         viewModelScope.launch {
-            val message = startTasksInternal(context = context)
-            if (message != null && state.value.dialog == null) {
-                showStartFailedDialog(message)
+            try {
+                val message = startTasksInternal(context = context)
+                if (message != null && state.value.dialog == null) {
+                    showStartFailedDialog(message)
+                }
+            } finally {
+                val idle = compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE ||
+                    compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR
+                if (idle && pendingStart == null) TaskPageRunLock.release(PanelTab.TASKS)
             }
         }
     }
+
 
     /** 手动启动（定时走 [LaunchPipeline] + [StartTaskChainUseCase]）。 */
     private suspend fun startTasksInternal(
@@ -746,8 +762,16 @@ class BackgroundTaskViewModel(
         }
     }
 
-    fun onClearLogs() {
-        sessionLogger.clearRuntimeLogs()
+    fun onClearLogs(channel: LogChannel? = null) {
+        when (channel) {
+            LogChannel.ONE_CLICK -> sessionLogger.clearOneClickLogs()
+            LogChannel.REGULAR -> sessionLogger.clearRegularLogs()
+            null -> sessionLogger.clearRuntimeLogs()
+        }
+    }
+
+    fun onRefreshRegularLogDay() {
+        sessionLogger.refreshRegularDayIfNeeded()
     }
 
     fun onToggleGameSound() {
@@ -792,6 +816,9 @@ class BackgroundTaskViewModel(
     }
 
     fun onDialogDismiss() {
+        if (compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE ||
+            compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR)
+            TaskPageRunLock.release(PanelTab.TASKS)
         pendingStart = null
         _state.update { it.copy(dialog = null) }
     }
@@ -807,7 +834,7 @@ class BackgroundTaskViewModel(
                 _state.update { it.copy(dialog = null) }
                 pendingStart = null
                 if (pending != null) {
-                    launchManualStart(pending.context)
+                    launchManualStart(pending.context, continuation = true)
                 }
             }
 

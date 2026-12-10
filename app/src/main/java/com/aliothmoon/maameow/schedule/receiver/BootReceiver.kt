@@ -54,6 +54,12 @@ class BootReceiver : BroadcastReceiver() {
                     alarmManager.rescheduleAll(strategies)
                     Timber.i("Schedule restore complete: %d strategies", strategies.size)
                 }
+                // 同步恢复定期除草倒计时闹钟与双向互斥状态
+                runCatching {
+                    GlobalContext.get()
+                        .get<com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler>()
+                        .syncAsync()
+                }.onFailure { Timber.w(it, "Regular countdown restore failed") }
             } catch (e: Exception) {
                 Timber.e(e, "Schedule restore failed")
                 runCatching { alarmManager.scheduleResync() }

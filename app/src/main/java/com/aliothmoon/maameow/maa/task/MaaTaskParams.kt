@@ -8,4 +8,6 @@ data class MaaTaskParams(
     val params: String,
     val slot: TaskSlot? = null,
     val logName: UiText? = null,
+    /** 仓库识别完成后、基建启动前，按同一配置档的新库存重算安全参数。 */
+    val afterDepotParams: (() -> String)? = null,
 )

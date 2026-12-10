@@ -1,0 +1,326 @@
+package com.aliothmoon.maameow.extension.regular
+
+import com.aliothmoon.maameow.data.model.*
+import com.aliothmoon.maameow.data.resource.MaaCoreVersion
+import com.aliothmoon.maameow.domain.enums.InfrastMode
+import com.aliothmoon.maameow.domain.enums.InfrastRoomType
+import com.aliothmoon.maameow.domain.enums.UiUsageConstants
+import com.aliothmoon.maameow.maa.task.MaaTaskParams
+import com.aliothmoon.maameow.maa.task.MaaTaskType
+import com.aliothmoon.maameow.utils.JsonUtils
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import timber.log.Timber
+import java.io.File
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+
+
+/** 定期除草基建逻辑：根据倒计时触发类型下发一键收菜或定时换班（换下/换回）参数。 */
+class RegularInfrastTask(private val config: InfrastConfig) {
+    /** 下发定期除草基建参数；未开启任何可执行子动作时返回空。 */
+    fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
+        val trigger = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<RegularCountdownStore>()?.activeInfrastTrigger
+        if (trigger?.module == RegularCountdownModule.INFRAST &&
+            (trigger.actionType == "SHIFT_OUT" ||
+                trigger.actionType == "SHIFT_BACK" ||
+                trigger.actionType == "SHIFT_BACK_RESCAN")
+        ) {
+            return buildScheduledShiftParams(ctx, trigger)
+        }
+        if (trigger?.module == RegularCountdownModule.INFRAST && trigger.actionType == "FIAMMETTA_SWAP") {
+            return buildFiammettaSwapParams(ctx)
+        }
+        if (trigger?.module == RegularCountdownModule.INFRAST && trigger.actionType == "SECONDARY_SHIFT") {
+            return buildSecondaryShiftParams(ctx)
+        }
+        if (trigger?.module == RegularCountdownModule.INFRAST &&
+            (trigger.actionType == "CLUE_POLL" || trigger.actionType == "CLUE_EXCHANGE")
+        ) {
+            return buildClueReciprocityParams(ctx, allowUnlock = trigger.actionType == "CLUE_EXCHANGE")
+        }
+        return buildList {
+            if (config.regularHarvestEnabled || config.regularDroneEnabled) {
+                val rooms = ctx.infrastTeamRepository?.snapshotOf(ctx.profileId)?.rooms.orEmpty()
+                val refresh = RegularDronePlanner.needsDailyDepotRefresh(config, rooms,
+                    ctx.depotRepository.snapshotOf(ctx.profileId),
+                    com.aliothmoon.maameow.data.resource.ServerTimezone.getYjDate(ctx.clientType),
+                    com.aliothmoon.maameow.data.resource.ServerTimezone.getServerZone(ctx.clientType))
+                if (refresh) add(MaaTaskParams(MaaTaskType.DEPOT, "{}"))
+                val harvest = buildHarvestWithOptionalDroneParams(ctx)
+                add(if (refresh) harvest.copy(afterDepotParams = { buildHarvestWithOptionalDroneParams(ctx).params }) else harvest)
+            }
+            if (trigger == null && config.regularClueReciprocityEnabled) {
+                addAll(buildClueReciprocityParams(ctx, allowUnlock = false))
+            }
+        }
+    }
+
+    /** 构造定期除草一键收菜参数；开启「无人机加速」时附带目标房间与主力一队核对参数。 */
+    private fun buildHarvestWithOptionalDroneParams(ctx: TaskParamContext): MaaTaskParams {
+        val snap = ctx.infrastTeamRepository?.snapshotOf(ctx.profileId)
+        val depot = ctx.depotRepository.snapshotOf(ctx.profileId)
+        val decision = RegularDronePlanner.decide(config, snap?.rooms.orEmpty(), depot,
+            com.aliothmoon.maameow.data.resource.ServerTimezone.getYjDate(ctx.clientType),
+            com.aliothmoon.maameow.data.resource.ServerTimezone.getServerZone(ctx.clientType))
+        val droneTarget = decision.roomKey?.let { key ->
+            RegularInfrastShiftPlanner.resolveDroneTarget(key, snap?.rooms.orEmpty(),
+                snap?.selections.orEmpty(), config.regularDronePrimaryOnly)
+        }
+        android.util.Log.i(
+            "RegularWeeding",
+            "build Infrast harvest_only profile=${ctx.profileId} intervalMin=${config.regularHarvestIntervalMinutes} drone=${droneTarget?.facility}#${droneTarget?.index}",
+        )
+        val paramsJson = buildJsonObject {
+            put("harvest_only", true)
+            put("facility", buildJsonArray { })
+            if (droneTarget != null) {
+                put("drone_assist", buildJsonObject {
+                    put("facility", droneTarget.facility)
+                    put("index", droneTarget.index)
+                    put("primary_only", config.regularDronePrimaryOnly)
+                    if (droneTarget.primaryOps.isNotEmpty()) {
+                        put("primary_ops", buildJsonArray {
+                            droneTarget.primaryOps.forEach { add(JsonPrimitive(it)) }
+                        })
+                    }
+                })
+            }
+        }
+        return MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString())
+    }
+
+    /** 构造「二队换班」参数：仅下发未勾选主力一队且拥有 >=2 支预设队列的房间。 */
+    private fun buildSecondaryShiftParams(ctx: TaskParamContext): List<MaaTaskParams> {
+        val repo = ctx.infrastTeamRepository ?: return emptyList()
+        val snap = repo.snapshotOf(ctx.profileId)
+        val rooms = RegularInfrastShiftPlanner.collectSecondaryShiftRooms(snap.rooms, snap.selections)
+        if (rooms.isEmpty()) return emptyList()
+        val paramsJson = buildJsonObject {
+            put("scheduled_shift_mode", "secondary_shift")
+            put("dorm_count", snap.dormCount.coerceIn(1, 4))
+            put("wait_bell_seconds", 15)
+            put("facility", buildJsonArray { })
+            put("targets", buildJsonArray {
+                rooms.forEach { room ->
+                    add(buildJsonObject {
+                        put("room_key", room.roomKey)
+                        put("display_name", room.displayName)
+                        put("team_count", room.teams.size)
+                        put("swap_any_active", true)
+                    })
+                }
+            })
+        }
+        android.util.Log.i("RegularWeeding", "build Infrast secondary_shift rooms=${rooms.size}")
+        return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
+    }
+
+    /** 构造定期除草独立「礼尚往来」任务参数；轮询期禁止自动解锁交流，仅设定时刻放行。 */
+    private fun buildClueReciprocityParams(
+        ctx: TaskParamContext,
+        allowUnlock: Boolean,
+    ): List<MaaTaskParams> {
+        val profileId = ctx.profileId?.takeIf { it.isNotBlank() } ?: return emptyList()
+        if (!com.aliothmoon.maameow.extension.ClueReciprocity.supportsClient(ctx.clientType)) return emptyList()
+        val context = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<android.content.Context>() ?: return emptyList()
+        if (!com.aliothmoon.maameow.extension.ClueReciprocity.isAvailable(context)) return emptyList()
+        val ledgerKey = com.aliothmoon.maameow.extension.ClueReciprocity.ledgerKey(profileId, ctx.clientType)
+        val resetEpoch = com.aliothmoon.maameow.extension.ClueReciprocity.getResetEpoch(context)
+        val paramsJson = buildJsonObject {
+            put("scheduled_shift_mode", "clue_reciprocity")
+            put("clue_reciprocity_allow_unlock", allowUnlock)
+            put("reception_clue_reciprocity", ledgerKey)
+            put("reception_clue_reciprocity_client", ctx.clientType)
+            put("reception_clue_reciprocity_epoch", resetEpoch)
+            put("facility", buildJsonArray { })
+        }
+        android.util.Log.i("RegularWeeding", "build Infrast clue_reciprocity allowUnlock=$allowUnlock profile=$profileId")
+        return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
+    }
+
+    /** 构造定时换班任务参数（shift_out 按宿舍容量分批；shift_back 按到期 roomKeys 换回）。 */
+    private fun buildScheduledShiftParams(
+        ctx: TaskParamContext,
+        trigger: RegularCountdownItem,
+    ): List<MaaTaskParams> {
+        val repo = ctx.infrastTeamRepository ?: return emptyList()
+        val snap = repo.snapshotOf(ctx.profileId)
+        val targets = if (trigger.actionType == "SHIFT_OUT") {
+            val onlyKeys = trigger.roomKeys.takeIf { it.isNotEmpty() }?.toSet()
+            val plan = RegularInfrastShiftPlanner.planShiftOutBatches(
+                rooms = snap.rooms,
+                selections = snap.selections,
+                dormCapacity = snap.dormCapacity,
+                onlyRoomKeys = onlyKeys,
+                selectionOrder = snap.selectionOrder,
+            )
+            repo.updatePendingShiftOutRooms(plan.pendingRoomKeys, ctx.profileId)
+            plan.batchTargets
+        } else {
+            val backKeys = trigger.roomKeys.toSet()
+            snap.rooms.mapNotNull { room ->
+                if (room.roomKey !in backKeys) return@mapNotNull null
+                val sel = snap.selections[room.roomKey]
+                val primary = sel?.primaryQueueIndex?.takeIf { it > 0 }
+                    ?: if (room.teams.size >= 2) 1 else return@mapNotNull null
+                val sec = RegularInfrastShiftPlanner.resolveSecondaryQueue(
+                    room,
+                    sel ?: InfrastRoomSelection(primaryQueueIndex = primary),
+                )
+                ShiftTarget(room.roomKey, room.displayName, primary, sec)
+            }
+        }
+        if (targets.isEmpty()) return emptyList()
+
+        val mode = when (trigger.actionType) {
+            "SHIFT_OUT" -> "shift_out"
+            "SHIFT_BACK_RESCAN" -> "shift_back_rescan"
+            else -> "shift_back"
+        }
+        val paramsJson = buildShiftParamsJson(mode, snap, targets)
+        android.util.Log.i("RegularWeeding", "build Infrast shift mode=$mode targets=${targets.size}")
+        return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
+    }
+
+    /** 构造定期除草「菲亚换心情」下发给 MaaCore 的 JSON 参数。 */
+    private fun buildFiammettaSwapParams(ctx: TaskParamContext): List<MaaTaskParams> {
+        val repo = ctx.infrastTeamRepository ?: return emptyList()
+        val snap = repo.snapshotOf(ctx.profileId)
+        val picked = RegularFiammettaPlanner.pickNextTarget(config, snap.fiammettaNextIndex) ?: return emptyList()
+        val targetRoom = RegularFiammettaPlanner.resolveTargetRoomAndQueue(picked.first, snap)
+        val paramsJson = buildJsonObject {
+            put("scheduled_shift_mode", "fiammetta_swap")
+            put("dorm_count", snap.dormCount.coerceIn(1, 4))
+            put("target_operator", picked.first)
+            put("facility", buildJsonArray { })
+            if (targetRoom != null) {
+                put("target_room", buildJsonObject {
+                    put("room_key", targetRoom.roomKey)
+                    put("display_name", targetRoom.displayName)
+                    put("primary_queue", targetRoom.primaryQueue)
+                    put("secondary_queue", targetRoom.secondaryQueue)
+                })
+            }
+        }
+        android.util.Log.i("RegularWeeding", "build Infrast fiammetta_swap target=${picked.first}")
+        return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
+    }
+
+    /** 构造定时换班下发给 MaaCore 的 JSON 参数。 */
+    private fun buildShiftParamsJson(
+        mode: String,
+        snap: InfrastTeamSnapshot,
+        targets: List<ShiftTarget>,
+    ) = buildJsonObject {
+        val rooms = snap.rooms
+        val roomByKey = rooms.associateBy { it.roomKey }
+        put("scheduled_shift_mode", mode)
+        put("dorm_count", snap.dormCount.coerceIn(1, 4))
+        put("wait_bell_seconds", 30)
+        put("facility", buildJsonArray { })
+        if (mode == "shift_back") {
+            put("candidate_targets", buildJsonArray {
+                snap.pendingShiftOutRooms.distinct().forEach { key ->
+                    val room = roomByKey[key] ?: return@forEach
+                    val sel = snap.selections[key] ?: return@forEach
+                    if (sel.primaryQueueIndex <= 0 || key in snap.pendingShiftBackRooms) return@forEach
+                    val secondary = RegularInfrastShiftPlanner.resolveSecondaryQueue(room, sel)
+                    if (secondary <= 0) return@forEach
+                    add(buildJsonObject {
+                        put("room_key", key)
+                        put("display_name", room.displayName)
+                        put("primary_queue", sel.primaryQueueIndex)
+                        put("secondary_queue", secondary)
+                        put("op_count", RegularInfrastShiftPlanner.removeIntersectionOperators(
+                            room, sel.primaryQueueIndex, rooms,
+                        ).map(RegularInfrastShiftPlanner::cleanName).filter { it.isNotEmpty() }.distinct().size)
+                    })
+                }
+            })
+        }
+        put("targets", buildJsonArray {
+            targets.forEach { t ->
+                val ops = roomByKey[t.roomKey]?.let {
+                    RegularInfrastShiftPlanner.removeIntersectionOperators(it, t.primaryQueue, rooms)
+                }.orEmpty().map { RegularInfrastShiftPlanner.cleanName(it) }.filter { it.isNotEmpty() }
+                add(buildJsonObject {
+                    put("room_key", t.roomKey)
+                    put("display_name", t.displayName)
+                    put("primary_queue", t.primaryQueue)
+                    put("secondary_queue", t.secondaryQueue)
+                    if (ops.isNotEmpty()) {
+                        put("primary_ops", buildJsonArray { ops.forEach { add(JsonPrimitive(it)) } })
+                    }
+                })
+            }
+        })
+    }
+
+    /** 独立复制原基建的设施补全逻辑。 */
+    fun normalizedFacilities(): List<Pair<InfrastRoomType, Boolean>> {
+        return with(config) {
+            val known = facilities.distinctBy { it.first }
+            val missing = InfrastRoomType.values.filterNot { room ->
+                known.any { it.first == room }
+            }
+            return if (missing.isEmpty()) known else known + missing.map { it to false }
+        }
+    }
+
+    /** 独立复制原基建的版本过滤逻辑。 */
+    fun availableFacilities(coreVersion: String = MaaCoreVersion.current): List<Pair<InfrastRoomType, Boolean>> =
+        normalizedFacilities().filter { MaaCoreVersion.meetsMinimumRequired(it.first.minCoreVersion, coreVersion) }
+
+    /** 独立复制原基建的时间轮换选择逻辑。 */
+    private fun resolveCustomPlanIndex(file: String): Int {
+        return with(config) {
+            if (customInfrastPlanSelect >= 0) return customInfrastPlanSelect
+
+            // customPlanPeriods 由 UI 面板解析后填充, 但它是 @Transient 不持久化。
+            // 定时冷启动等未经过配置面板的场景下它为空, 此时直接读文件兜底,
+            // 否则时间轮换会恒定回退到班次 0。
+            val effectivePeriods = customPlanPeriods.ifEmpty { this@RegularInfrastTask.loadPeriodsFromFile(file) }
+            if (effectivePeriods.isEmpty()) return 0
+
+            val now = LocalTime.now()
+            val formatter = DateTimeFormatter.ofPattern("H:mm")
+
+            for ((index, periods) in effectivePeriods.withIndex()) {
+                for (period in periods) {
+                    if (period.size < 2) continue
+                    val start =
+                        runCatching { LocalTime.parse(period[0], formatter) }.getOrNull() ?: continue
+                    val end =
+                        runCatching { LocalTime.parse(period[1], formatter) }.getOrNull() ?: continue
+                    if (start <= end) {
+                        if (now in start..end) return index
+                    } else {
+                        // 跨午夜时间段，如 21:00 - 04:59
+                        if (now >= start || now <= end) return index
+                    }
+                }
+            }
+            return 0
+        }
+    }
+
+    /** 独立复制原基建的计划文件读取逻辑。 */
+    private fun loadPeriodsFromFile(file: String): List<List<List<String>>> {
+        return with(config) {
+            if (file.isBlank()) return emptyList()
+            return runCatching {
+                JsonUtils.common
+                    .decodeFromString<CustomInfrastConfig>(File(file).readText())
+                    .plans.map { it.period }
+            }.getOrElse {
+                Timber.w(it, "读取自定义基建时间段失败: %s", file)
+                emptyList()
+            }
+        }
+    }
+}

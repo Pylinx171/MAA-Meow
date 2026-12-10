@@ -10,16 +10,17 @@ import com.aliothmoon.maameow.maa.task.MaaTaskType
 import com.aliothmoon.maameow.utils.i18n.uiTextOf
 import kotlinx.serialization.Serializable
 
-/** 更新数据：按间隔展开为 0~2 个识别任务。 */
+/** 更新数据：按间隔展开为 0~3 个识别任务（干员 / 仓库 / 基建队伍）。 */
 @Serializable
 data class UserDataUpdateConfig(
     val updateOperBox: Boolean = true,
     val updateDepot: Boolean = true,
+    val updateInfrastTeams: Boolean = false,
     val triggerInterval: UserDataUpdateTriggerInterval = UserDataUpdateTriggerInterval.EVERY_TIME,
 ) : TaskParamProvider {
 
     override fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
-        if (!updateOperBox && !updateDepot) {
+        if (!updateOperBox && !updateDepot && !updateInfrastTeams) {
             return emptyList()
         }
 
@@ -37,7 +38,13 @@ data class UserDataUpdateConfig(
             yjToday = yjToday,
             yjZone = yjZone,
         )
-        if (!operDue && !depotDue) {
+        val infrastTeamsDue = updateInfrastTeams && isUserDataUpdateDue(
+            lastSyncMillis = ctx.infrastTeamRepository?.snapshotOf(ctx.profileId)?.syncTimeMillis ?: 0L,
+            interval = triggerInterval,
+            yjToday = yjToday,
+            yjZone = yjZone,
+        )
+        if (!operDue && !depotDue && !infrastTeamsDue) {
             return emptyList()
         }
 
@@ -61,6 +68,17 @@ data class UserDataUpdateConfig(
                     MaaTaskType.DEPOT,
                     "{}",
                     logName = uiTextOf(R.string.runlog_task_with_detail, ctx.node.name, uiTextOf(R.string.maa_depot)),
+                )
+            )
+            if (infrastTeamsDue) add(
+                MaaTaskParams(
+                    MaaTaskType.INFRAST,
+                    """{"scan_teams":true,"facility":[]}""",
+                    logName = uiTextOf(
+                        R.string.runlog_task_with_detail,
+                        ctx.node.name,
+                        uiTextOf(R.string.panel_userdata_update_infrast_teams),
+                    ),
                 )
             )
         }

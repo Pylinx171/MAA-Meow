@@ -123,11 +123,20 @@ fun MainScreen(
 
     // 子页面的「回到主界面并切 Tab」请求
     val mainTabNavigator: MainTabNavigator = koinInject()
+    val regularCountdownStore: com.aliothmoon.maameow.extension.regular.RegularCountdownStore = koinInject()
+    val scheduleLocked by regularCountdownStore.hasActiveCountdowns.collectAsStateWithLifecycle()
     val mainTabRequest by mainTabNavigator.request.collectAsStateWithLifecycle()
     LaunchedEffect(mainTabRequest) {
         mainTabRequest?.let { request ->
-            surfaceToTab(request.tab, request.animate)
+            if (!(scheduleLocked && request.tab == BottomNavTab.SCHEDULE)) {
+                surfaceToTab(request.tab, request.animate)
+            }
             mainTabNavigator.consume()
+        }
+    }
+    LaunchedEffect(scheduleLocked, pagerState.settledPage) {
+        if (scheduleLocked && BottomNavTab.all[pagerState.settledPage] == BottomNavTab.SCHEDULE) {
+            goToPage(BottomNavTab.all.indexOf(BottomNavTab.BACKGROUND), animate = false)
         }
     }
 
@@ -138,7 +147,12 @@ fun MainScreen(
                 if (visible && !chromeHidden) {
                     AppBottomNavigation(
                         currentRoute = BottomNavTab.all[pagerState.targetPage].route,
-                        onTabSelected = { tab -> goToPage(BottomNavTab.all.indexOf(tab)) },
+                        onTabSelected = { tab ->
+                            if (!(scheduleLocked && tab == BottomNavTab.SCHEDULE)) {
+                                goToPage(BottomNavTab.all.indexOf(tab))
+                            }
+                        },
+                        disabledTabs = if (scheduleLocked) setOf(BottomNavTab.SCHEDULE) else emptySet(),
                     )
                 }
             },
@@ -174,13 +188,18 @@ fun MainScreen(
                                     isActivePage = { mainVisible.value && pagerState.targetPage == page },
                                 )
 
-                                BottomNavTab.SCHEDULE -> ScheduleListView(
-                                    navController = navController,
-                                    isActivePage = {
-                                        mainVisible.value && !pagerState.isScrollInProgress &&
-                                                pagerState.settledPage == page
-                                    },
-                                )
+                                BottomNavTab.SCHEDULE -> Box(Modifier.fillMaxSize()) {
+                                    ScheduleListView(
+                                        navController = navController,
+                                        isActivePage = {
+                                            !scheduleLocked && mainVisible.value && !pagerState.isScrollInProgress &&
+                                                    pagerState.settledPage == page
+                                        },
+                                    )
+                                    com.aliothmoon.maameow.presentation.view.panel.RegularScheduleLockOverlay(
+                                        locked = scheduleLocked,
+                                    )
+                                }
                                 BottomNavTab.SETTINGS -> SettingsView(
                                     navController = navController,
                                     onViewAnnouncement = onViewAnnouncement,

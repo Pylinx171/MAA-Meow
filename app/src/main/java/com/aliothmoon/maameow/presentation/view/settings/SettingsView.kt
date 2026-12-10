@@ -134,6 +134,7 @@ import com.aliothmoon.maameow.domain.models.VirtualDisplayBackend
 import com.aliothmoon.maameow.domain.service.AchievementReporter
 import com.aliothmoon.maameow.domain.service.ResourceInitService
 import com.aliothmoon.maameow.domain.state.ResourceInitState
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.manager.ShizukuInstallHelper
 import com.aliothmoon.maameow.presentation.StaySober
 import com.aliothmoon.maameow.presentation.components.AdaptiveTaskPromptDialog
@@ -165,7 +166,10 @@ import com.aliothmoon.maameow.presentation.search.SettingsSections
 import com.aliothmoon.maameow.presentation.viewmodel.AchievementEffect
 import com.aliothmoon.maameow.presentation.viewmodel.AchievementEvent
 import com.aliothmoon.maameow.presentation.viewmodel.AchievementViewModel
+import com.aliothmoon.maameow.presentation.viewmodel.HomeViewModel
 import com.aliothmoon.maameow.presentation.viewmodel.SettingsViewModel
+import com.aliothmoon.maameow.presentation.viewmodel.UpdateViewModel
+import com.aliothmoon.maameow.manager.PermissionManager
 import com.aliothmoon.maameow.theme.LocalReduceMotion
 import com.aliothmoon.maameow.theme.MaaAnimatedVisibility
 import com.aliothmoon.maameow.theme.MaaDesignTokens
@@ -178,8 +182,8 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 
-// 第 0 项是搜索框
-private fun sectionItemIndex(sectionKey: String): Int = SettingsSections.ORDER.indexOf(sectionKey) + 1
+// 第 0 项是搜索框，第 1 项是迁移自原首页的设备与服务设置区
+private fun sectionItemIndex(sectionKey: String): Int = SettingsSections.ORDER.indexOf(sectionKey) + 2
 private val ONBOARDING_TARGET_SECTIONS = mapOf(
     OnboardingTarget.RUNTIME_BACKEND to SettingsSections.RUNTIME,
     OnboardingTarget.ABOUT_HELP to SettingsSections.ABOUT,
@@ -192,6 +196,10 @@ fun SettingsView(
     onViewOnboarding: () -> Unit = {},
     viewModel: SettingsViewModel = koinViewModel(),
     achievementViewModel: AchievementViewModel = koinViewModel(),
+    homeViewModel: HomeViewModel = koinViewModel(),
+    updateViewModel: UpdateViewModel = koinViewModel(),
+    permissionManager: PermissionManager = koinInject(),
+    appSettingsManager: AppSettingsManager = koinInject(),
     resourceInitService: ResourceInitService = koinInject(),
     achievementReporter: AchievementReporter = koinInject(),
 ) {
@@ -371,7 +379,7 @@ fun SettingsView(
         )
     }
 
-    if (showChangelog) {
+    if (showChangelog && !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) {
         ChangelogDialog(
             content = currentChangelog?.markdown
                 ?: stringResource(R.string.settings_about_changelog_empty),
@@ -470,6 +478,16 @@ fun SettingsView(
                         SettingSearchResults(query = searchQuery, onClick = ::openSearchResult)
                     }
                     return@LazyColumn
+                }
+
+                // 原首页迁移的设备信息、运行模式、检查更新与权限管理
+                item {
+                    HomeDeviceSettingsSection(
+                        viewModel = homeViewModel,
+                        updateViewModel = updateViewModel,
+                        permissionManager = permissionManager,
+                        appSettingsManager = appSettingsManager,
+                    )
                 }
 
                 // 更新管理
@@ -1158,28 +1176,30 @@ fun SettingsView(
                                 Misc.openUriSafely(context, "https://join.maameow.com/")
                             }
                         }
-                        SettingsSegment {
-                            SettingClickItem(
-                                title = stringResource(R.string.settings_about_changelog),
-                                icon = Icons.Rounded.NewReleases,
-                            ) {
-                                viewModel.onShowChangelog()
+                        if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) {
+                            SettingsSegment {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_about_changelog),
+                                    icon = Icons.Rounded.NewReleases,
+                                ) {
+                                    viewModel.onShowChangelog()
+                                }
                             }
-                        }
-                        SettingsSegment {
-                            SettingClickItem(
-                                title = stringResource(R.string.settings_about_announcement),
-                                icon = Icons.Rounded.Campaign,
-                            ) {
-                                onViewAnnouncement()
+                            SettingsSegment {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_about_announcement),
+                                    icon = Icons.Rounded.Campaign,
+                                ) {
+                                    onViewAnnouncement()
+                                }
                             }
-                        }
-                        SettingsSegment {
-                            SettingClickItem(
-                                title = stringResource(R.string.settings_about_onboarding),
-                                icon = Icons.Rounded.School,
-                            ) {
-                                onViewOnboarding()
+                            SettingsSegment {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_about_onboarding),
+                                    icon = Icons.Rounded.School,
+                                ) {
+                                    onViewOnboarding()
+                                }
                             }
                         }
                         SettingsSegment {

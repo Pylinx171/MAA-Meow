@@ -36,7 +36,8 @@ class ScheduleTriggerLogger(
         private const val LOG_DIR = "schedule"
         private const val LOG_PREFIX = "trigger_"
         private const val LOG_EXTENSION = ".log"
-        private const val MAX_LOG_FILES = 100
+        // 原值 100，临时延长至 300 以便 14 天长线排查定期除草日志
+        private const val MAX_LOG_FILES = 300
         private val FILE_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS")
     }
 

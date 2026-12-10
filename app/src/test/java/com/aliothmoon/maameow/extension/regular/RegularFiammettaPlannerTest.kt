@@ -1,0 +1,279 @@
+package com.aliothmoon.maameow.extension.regular
+
+import com.aliothmoon.maameow.data.model.InfrastConfig
+import com.aliothmoon.maameow.data.model.toolbox.OperBoxOperator
+import com.aliothmoon.maameow.data.repository.OperBoxSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+/**
+ * 定期除草「菲亚换心情」纯逻辑单元测试：
+ * 覆盖持有判定、OCR 前缀清洗、A→B 交替、设施回岗定位与次日换班 10 分钟避让窗。
+ */
+class RegularFiammettaPlannerTest {
+    private fun op(id: String, name: String) = OperBoxOperator(
+        id = id,
+        name = name,
+        rarity = 6,
+        elite = 2,
+        level = 60,
+        potential = 1,
+        own = true,
+    )
+
+    private val operBoxWithFiammetta = OperBoxSnapshot(
+        owned = listOf(
+            op("char_300_phenxi", "菲亚梅塔"),
+            op("char_102_texas", "德克萨斯"),
+            op("char_4019_ncdeer", "九色鹿"),
+            op("char_4066_highmo", "海沫"),
+        ),
+        syncTimeMillis = 1_000L,
+    )
+
+    private val teamSnap = InfrastTeamSnapshot(
+        dormCount = 4,
+        dormCapacity = 20,
+        rooms = listOf(
+            InfrastRoomTeams(
+                roomKey = "贸易站#1",
+                displayName = "贸易站 1",
+                teams = listOf(
+                    InfrastTeamRecord(1, listOf("C德克萨斯", "但书")),
+                    InfrastTeamRecord(2, listOf("海沫")),
+                ),
+            ),
+            InfrastRoomTeams(
+                roomKey = "加工站#1",
+                displayName = "加工站",
+                teams = listOf(
+                    InfrastTeamRecord(1, listOf("菲亚梅塔", "J九色鹿")),
+                ),
+            ),
+        ),
+        selections = mapOf(
+            "贸易站#1" to InfrastRoomSelection(primaryQueueIndex = 1),
+        ),
+    )
+
+    @Test
+    fun `hasFiammetta detects ownership from OperBox`() {
+        assertTrue(RegularFiammettaPlanner.hasFiammetta(operBoxWithFiammetta))
+        assertFalse(RegularFiammettaPlanner.hasFiammetta(OperBoxSnapshot()))
+    }
+
+    @Test
+    fun `extractBaseOperators cleans OCR prefix noise and excludes Fiammetta`() {
+        val ops = RegularFiammettaPlanner.extractBaseOperators(teamSnap, operBoxWithFiammetta)
+        assertTrue("德克萨斯" in ops)
+        assertTrue("九色鹿" in ops)
+        assertTrue("海沫" in ops)
+        assertFalse("菲亚梅塔" in ops)
+    }
+
+    @Test
+    fun `pickNextTarget alternates A and B and resolves target room`() {
+        val cfg = InfrastConfig(
+            regularFiammettaEnabled = true,
+            regularFiammettaTarget1 = "德克萨斯",
+            regularFiammettaTarget2 = "九色鹿",
+        )
+        val first = RegularFiammettaPlanner.pickNextTarget(cfg, 0)!!
+        assertEquals("德克萨斯", first.first)
+        assertEquals(1, first.second)
+        val second = RegularFiammettaPlanner.pickNextTarget(cfg, first.second)!!
+        assertEquals("九色鹿", second.first)
+        assertEquals(0, second.second)
+
+        val room = RegularFiammettaPlanner.resolveTargetRoomAndQueue("德克萨斯", teamSnap)!!
+        assertEquals("贸易站#1", room.roomKey)
+        assertEquals(1, room.primaryQueue)
+    }
+
+    @Test
+    fun `computeNextFiammettaTriggerMs avoids next shift within 10 minutes`() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val now = LocalDateTime.of(2026, 12, 8, 12, 0).atZone(zone).toInstant().toEpochMilli()
+        val cfg = InfrastConfig(
+            regularShiftEnabled = true,
+            regularShiftHour = 15,
+            regularShiftMinute = 0,
+        )
+        // 2h 后恢复 = 14:02（含2m缓冲），早于 14:50，允许触发
+        val okTrigger = RegularFiammettaPlanner.computeNextFiammettaTriggerMs(now, 2 * 3600, cfg, zone)
+        assertEquals(now + 2 * 3600_000L + RegularWaitPolicy.BUFFER_MS, okTrigger)
+
+        // 2h55m 后恢复 = 14:57，落入 15:00 前 10 分钟避让窗，挂起等换回后
+        val deferred = RegularFiammettaPlanner.computeNextFiammettaTriggerMs(now, 2 * 3600 + 55 * 60, cfg, zone)
+        assertNull(deferred)
+
+        // 未开启定时换班时独立循环不受避让窗限制
+        val standalone = RegularFiammettaPlanner.computeNextFiammettaTriggerMs(
+            now,
+            2 * 3600 + 55 * 60,
+            cfg.copy(regularShiftEnabled = false),
+            zone,
+        )
+        assertEquals(now + (2 * 3600 + 55 * 60) * 1000L + RegularWaitPolicy.BUFFER_MS, standalone)
+    }
+
+    @Test
+    fun `hasShiftedOutToday resets at 04_00 game day boundary`() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val shiftAt1500 = LocalDateTime.of(2026, 12, 8, 15, 0).atZone(zone).toInstant().toEpochMilli()
+        val snap = InfrastTeamSnapshot(
+            lastShiftOutGameDay = RegularInfrastShiftPlanner.currentGameDay(shiftAt1500, zone),
+        )
+        val at0359NextDay = LocalDateTime.of(2026, 12, 9, 3, 59).atZone(zone).toInstant().toEpochMilli()
+        val at0400NextDay = LocalDateTime.of(2026, 12, 9, 4, 0).atZone(zone).toInstant().toEpochMilli()
+        assertTrue(snap.hasShiftedOutToday(at0359NextDay, zone))
+        assertFalse(snap.hasShiftedOutToday(at0400NextDay, zone))
+    }
+
+    @Test
+    fun `computeFallbackAfterShiftMs uses 3_5h window when shifted out today`() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val cfg = InfrastConfig(regularShiftEnabled = true, regularShiftHour = 15, regularShiftMinute = 0)
+        val at0030 = LocalDateTime.of(2026, 12, 9, 0, 30).atZone(zone).toInstant().toEpochMilli()
+        val at1455 = LocalDateTime.of(2026, 12, 8, 14, 55).atZone(zone).toInstant().toEpochMilli()
+        val at1600 = LocalDateTime.of(2026, 12, 8, 16, 0).atZone(zone).toInstant().toEpochMilli()
+        val at1830 = LocalDateTime.of(2026, 12, 8, 18, 30).atZone(zone).toInstant().toEpochMilli()
+        val at1900 = LocalDateTime.of(2026, 12, 8, 19, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(at0030 + 60_000L, RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, false, at0030, zone))
+        assertEquals(at0030 + 60_000L, RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, true, at0030, zone))
+        assertEquals(at1830, RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, false, at1455, zone))
+        assertEquals(at1830, RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, true, at1600, zone))
+        assertEquals(at1600 + 60_000L, RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, false, at1600, zone))
+        assertEquals(at1900 + 60_000L, RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, true, at1900, zone))
+    }
+
+    @Test
+    fun `collectPendingShiftBackRooms merges swapped existing and resting rooms`() {
+        val rooms = listOf(
+            InfrastRoomTeams("控制中枢#1", "控制中枢", listOf(InfrastTeamRecord(1, listOf("阿米娅")), InfrastTeamRecord(2, listOf("凯尔希")))),
+            InfrastRoomTeams("贸易站#1", "贸易站 1", listOf(InfrastTeamRecord(1, listOf("德克萨斯")), InfrastTeamRecord(2, listOf("海沫")))),
+            InfrastRoomTeams("会客室#1", "会客室", listOf(InfrastTeamRecord(1, listOf("陈")), InfrastTeamRecord(2, listOf("红")))),
+        )
+        val selections = mapOf(
+            "控制中枢#1" to InfrastRoomSelection(1, 2),
+            "贸易站#1" to InfrastRoomSelection(1, 2),
+        )
+        val merged = RegularInfrastShiftPlanner.collectPendingShiftBackRooms(
+            swappedRoomKeys = listOf("会客室#1"),
+            existingPending = listOf("控制中枢#1"),
+            rooms = rooms,
+            selections = selections,
+            dormRestSeconds = mapOf("德克萨斯" to 1200),
+        )
+        assertEquals(listOf("会客室#1", "控制中枢#1", "贸易站#1"), merged)
+    }
+
+    @Test
+    fun `collectSecondaryShiftRooms excludes primary and single-team rooms`() {
+        val rooms = listOf(
+            InfrastRoomTeams("控制中枢#1", "控制中枢", listOf(InfrastTeamRecord(1, listOf("阿米娅")), InfrastTeamRecord(2, listOf("凯尔希")))),
+            InfrastRoomTeams("制造站#1", "制造站 1", listOf(InfrastTeamRecord(1, listOf("白面鸮")), InfrastTeamRecord(2, listOf("清流")))),
+            InfrastRoomTeams("制造站#2", "制造站 2", listOf(InfrastTeamRecord(1, listOf("红云")))),
+        )
+        val selections = mapOf("控制中枢#1" to InfrastRoomSelection(1, 2))
+        val secondary = RegularInfrastShiftPlanner.collectSecondaryShiftRooms(rooms, selections)
+        assertEquals(listOf("制造站#1"), secondary.map { it.roomKey })
+    }
+
+    @Test
+    fun `resolveDroneTarget parses facility index and primary ops`() {
+        val rooms = listOf(
+            InfrastRoomTeams("贸易站#2", "贸易站 2", listOf(InfrastTeamRecord(1, listOf("但 书", "龙舌兰", "巫恋")))),
+        )
+        val selections = mapOf("贸易站#2" to InfrastRoomSelection(1, 0))
+        val primaryTarget = RegularInfrastShiftPlanner.resolveDroneTarget("贸易站#2", rooms, selections, true)
+        assertEquals(RegularInfrastShiftPlanner.DroneAssistTarget("Trade", 1, listOf("但书", "龙舌兰", "巫恋")), primaryTarget)
+        assertNull(RegularInfrastShiftPlanner.resolveDroneTarget("贸易站#2", rooms, emptyMap(), true))
+        assertEquals(
+            RegularInfrastShiftPlanner.DroneAssistTarget("Trade", 1, emptyList()),
+            RegularInfrastShiftPlanner.resolveDroneTarget("贸易站#2", rooms, emptyMap(), false),
+        )
+    }
+
+    @Test
+    fun `parseLedgerSummaryJson aggregates sent and received friend counts`() {
+        val json = """
+            {
+              "gifts": [
+                {"sender": "屋顶有猫#5706", "expires": 1},
+                {"sender": "白穹#4964", "expires": 2},
+                {"sender": "屋顶有猫#5706", "expires": 3}
+              ],
+              "sent_pending": [
+                {"recipient": "Louis#09189", "sent_date": "2026-12-08"},
+                {"recipient": "Louis#09189", "sent_date": "2026-12-09"}
+              ]
+            }
+        """.trimIndent()
+        val summary = com.aliothmoon.maameow.extension.ClueReciprocity.parseLedgerSummaryJson(json)
+        assertEquals(listOf(com.aliothmoon.maameow.extension.ClueReciprocity.ClueFriendCount("Louis#09189", 2)), summary.sentPending)
+        assertEquals(
+            listOf(
+                com.aliothmoon.maameow.extension.ClueReciprocity.ClueFriendCount("屋顶有猫#5706", 2),
+                com.aliothmoon.maameow.extension.ClueReciprocity.ClueFriendCount("白穹#4964", 1),
+            ),
+            summary.receivedUnreciprocated,
+        )
+    }
+
+    @Test
+    fun `isAnyRegularCountdownWithin checks 2-minute imminent window`() {
+        val now = 1_000_000L
+        val at1m59s = RegularCountdownItem("A", RegularCountdownModule.INFRAST, 0, triggerAtMs = now + 119_000L, recordedAtMs = now)
+        val at2m01s = RegularCountdownItem("B", RegularCountdownModule.RECRUIT, 1, triggerAtMs = now + 121_000L, recordedAtMs = now)
+        assertFalse(isAnyRegularCountdownWithin(emptyList(), 2 * 60_000L, now))
+        assertFalse(isAnyRegularCountdownWithin(listOf(at2m01s), 2 * 60_000L, now))
+        assertTrue(isAnyRegularCountdownWithin(listOf(at2m01s, at1m59s), 2 * 60_000L, now))
+    }
+
+    @Test
+    fun `buildClueExchangeItem schedules next day after trigger and ClueReciprocity ledgerKey hex encodes`() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val cfg = InfrastConfig(regularClueReciprocityEnabled = true, regularClueExchangeHour = 8, regularClueExchangeMinute = 0)
+        val at0800 = LocalDateTime.of(2026, 12, 8, 8, 0).atZone(zone).toInstant().toEpochMilli()
+        val item = RegularInfrastShiftPlanner.buildClueExchangeItem(cfg, at0800, baseNowMs = at0800 + 60_000L)
+        assertEquals("CLUE_EXCHANGE", item.actionType)
+        assertTrue(item.triggerAtMs > at0800)
+        assertEquals(
+            "70313a4f6666696369616c",
+            com.aliothmoon.maameow.extension.ClueReciprocity.ledgerKey("p1", "Official"),
+        )
+    }
+
+    @Test
+    fun `home dashboard filters upcoming 30m, recruit 4 slots, and infrast 5 groups`() {
+        val now = 10_000_000L
+        val duePaused = RegularCountdownItem("R0", RegularCountdownModule.RECRUIT, 0, starLevel = 4, triggerAtMs = now - 5_000L, recordedAtMs = now)
+        val in15m = RegularCountdownItem("H", RegularCountdownModule.INFRAST, 0, triggerAtMs = now + 15 * 60_000L, recordedAtMs = now, actionType = "HARVEST")
+        val in45m = RegularCountdownItem("R2", RegularCountdownModule.RECRUIT, 2, starLevel = 5, triggerAtMs = now + 45 * 60_000L, recordedAtMs = now)
+        val secondary = RegularCountdownItem("S2", RegularCountdownModule.INFRAST, 0, triggerAtMs = now + 25 * 60_000L, recordedAtMs = now, actionType = "SECONDARY_SHIFT")
+        val items = listOf(in45m, secondary, in15m, duePaused)
+
+        val upcoming = upcomingCountdownsWithin(items, now)
+        assertEquals(listOf("R0", "H", "S2"), upcoming.map { it.id })
+
+        val slots = mapRecruitSlotCountdowns(items)
+        assertEquals(4, slots.size)
+        assertEquals("R0", slots[0]?.id)
+        assertNull(slots[1])
+        assertEquals("R2", slots[2]?.id)
+        assertNull(slots[3])
+
+        val groups = groupInfrastCountdowns(items)
+        assertEquals(listOf("H"), groups.harvest.map { it.id })
+        assertEquals(listOf("S2"), groups.secondaryShift.map { it.id })
+        assertTrue(groups.clue.isEmpty())
+    }
+
+
+}

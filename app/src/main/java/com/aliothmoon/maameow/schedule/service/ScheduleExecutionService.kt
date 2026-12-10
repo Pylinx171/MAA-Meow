@@ -42,6 +42,7 @@ class ScheduleExecutionService : Service() {
     }
 
     private val triggerHandler: ScheduleTriggerHandler by inject()
+    private val regularExecutor: com.aliothmoon.maameow.extension.regular.RegularCountdownExecutor by inject()
     private val scheduleAlarmManager: ScheduleAlarmManager by inject()
     private val failureReporter: ScheduleFailureReporter by inject()
     private val launchPipeline: LaunchPipeline by inject()
@@ -63,6 +64,9 @@ class ScheduleExecutionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
+        if (intent?.action == com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.ACTION_REGULAR_COUNTDOWN_TRIGGER) {
+            return handleRegularCountdownStart(intent)
+        }
         val strategyId = intent?.getStringExtra(ScheduleAlarmManager.EXTRA_STRATEGY_ID)
         if (intent?.action != ScheduleAlarmManager.ACTION_SCHEDULE_TRIGGER
             || strategyId.isNullOrEmpty()
@@ -116,6 +120,47 @@ class ScheduleExecutionService : Service() {
                     }
                 }
                 Timber.e(e, "$TAG: trigger failed: %s", strategyId)
+            } finally {
+                wakeLocks.remove(wakeLock)
+                ScheduleWakeLock.release(wakeLock)
+                inFlight--
+                stopIfIdle()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    /** 定期除草倒计时闹钟入口：复用前台保活与唤醒锁，实际逻辑由独立执行器完成。 */
+    private fun handleRegularCountdownStart(intent: Intent): Int {
+        val moduleName = intent.getStringExtra(
+            com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.EXTRA_REGULAR_MODULE,
+        )
+        val module = moduleName?.let {
+            runCatching { com.aliothmoon.maameow.extension.regular.RegularCountdownModule.valueOf(it) }.getOrNull()
+        }
+        if (module == null) {
+            stopIfIdle()
+            return START_NOT_STICKY
+        }
+        val triggeredAt = intent.getLongExtra(
+            com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.EXTRA_REGULAR_TRIGGER_AT,
+            System.currentTimeMillis(),
+        )
+        ensureNotificationChannel()
+        startAsForeground(currentNotification())
+        val wakeLock = ScheduleWakeLock.acquire(this, STARTUP_WAKE_TIMEOUT_MS)
+        wakeLocks.add(wakeLock)
+        inFlight++
+        serviceScope.launch {
+            try {
+                withTimeout(STARTUP_WAKE_TIMEOUT_MS.milliseconds) {
+                    (application as MaaApplication).awaitReady()
+                }
+                observeSilentStart()
+                withContext(Dispatchers.IO) { regularExecutor.execute(module, triggeredAt) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Timber.e(e, "$TAG: regular countdown trigger failed: %s", module)
             } finally {
                 wakeLocks.remove(wakeLock)
                 ScheduleWakeLock.release(wakeLock)

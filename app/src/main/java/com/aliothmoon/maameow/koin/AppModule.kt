@@ -55,6 +55,7 @@ import com.aliothmoon.maameow.data.preferences.UnlockGestureStore
 import com.aliothmoon.maameow.data.repository.CopilotRepository
 import com.aliothmoon.maameow.data.repository.DepotRepository
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
+import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.data.repository.YituliuTokenRepository
 import com.aliothmoon.maameow.data.resource.ActivityManager
 import com.aliothmoon.maameow.data.resource.BackgroundImageStore
@@ -298,7 +299,42 @@ val appModule = module {
         )
     }
     singleOf(::AppTerminator)
-    singleOf(::TaskChainState)
+    single { TaskChainState(get(), get(), get()) }
+    single(org.koin.core.qualifier.named("regularWeeding"), createdAtStart = true) {
+        TaskChainState(get(), get(), get(), "regular_weeding_")
+    }
+    single(createdAtStart = true) {
+        com.aliothmoon.maameow.extension.regular.RegularCountdownStore(get())
+    }
+    single(createdAtStart = true) {
+        com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler(get(), get(), get(), get())
+    }
+    single {
+        val appContext: Context = get()
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        com.aliothmoon.maameow.extension.regular.RegularCountdownExecutor(
+            regularChainState = get(org.koin.core.qualifier.named("regularWeeding")),
+            store = get(),
+            scheduler = get(),
+            startTaskChain = get(),
+            compositionService = get(),
+            appSettings = get(),
+            screenSaver = get(),
+            screenPower = get(),
+            wakeUnlockEngine = get(),
+            wakeCredentials = get(),
+            launchMainIntent = {
+                android.content.Intent(appContext, com.aliothmoon.maameow.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+            },
+            screenInteractive = { pm.isInteractive },
+            keyguardLocked = { km.isKeyguardLocked },
+            terminateApp = { sleep -> get<AppTerminator>().exit(sleep) },
+        )
+    }
     singleOf(::ConfigBackupManager)
     singleOf(::MaaPathConfig)
     singleOf(::CoreDataPusher)
@@ -364,6 +400,7 @@ val appModule = module {
     // 仓库 / 干员箱持久化（按配置档分片）
     single { DepotRepository.create(get(), get()) }
     single { OperBoxRepository.create(get(), get()) }
+    single { InfrastTeamRepository.create(get(), get()) }
     single { YituliuTokenRepository.create(get(), get(), get()) }
 
     // 回调处理链

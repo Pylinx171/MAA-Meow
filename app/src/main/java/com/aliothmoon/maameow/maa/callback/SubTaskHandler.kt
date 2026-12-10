@@ -48,12 +48,17 @@ class SubTaskHandler(
     private val resourceDataManager: ResourceDataManager,
     private val toolboxResultCollector: ToolboxResultCollector,
     private val notificationCenter: MaaNotificationCenter,
-    private val chainState: TaskChainState,
+    chainState: TaskChainState,
     private val activityManager: ActivityManager,
     private val achievementRepository: AchievementRepository,
     private val depotRepository: DepotRepository,
     private val statusTracker: TaskChainStatusTracker,
 ) {
+    private val originalChainState = chainState
+    // 绑定到实际启动的页面；浏览其他页签不切换本轮回调目标。
+    private val chainState: TaskChainState
+        get() = TaskChainState.executionState ?: originalChainState
+
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val resources = applicationContext.resources
     private val packageName = applicationContext.packageName
@@ -75,6 +80,20 @@ class SubTaskHandler(
     )
 
     private var pendingFight = PendingFightState()
+    // 每轮会话清理，仓库成功写回才修改尚未执行的无人机任务。
+    private val droneRefresh = ConcurrentHashMap<Int, () -> String>()
+
+    fun registerDroneRefresh(taskId: Int, params: () -> String) { droneRefresh[taskId] = params }
+
+    private fun refreshDroneAfterDepot() {
+        val maa = com.aliothmoon.maameow.manager.RemoteServiceManager.getInstanceOrNull()?.maaCoreService ?: return
+        droneRefresh.toMap().forEach { (id, params) ->
+            val json = params()
+            val applied = runCatching { maa.SetTaskParams(id, json) }.getOrDefault(false)
+            sessionLogger.appendToFileOnly("[RegularDrone] afterDepot task=$id applied=$applied params=$json")
+            droneRefresh.remove(id)
+        }
+    }
     private val themeTargets = ConcurrentHashMap<Int, String>()
 
     // 最近一条设施行的 facility#序号，同房间的原因提示据此省掉重复的设施行
@@ -106,6 +125,7 @@ class SubTaskHandler(
 
     /** 每次新 session 开始时调用，重置跨任务状态 */
     fun resetSessionState() {
+        droneRefresh.clear()
         pendingFight = PendingFightState()
         themeTargets.clear()
         medicineUsedTotal = 0
@@ -123,6 +143,7 @@ class SubTaskHandler(
      * [onTaskChainStart] 的懒采集兜底不走预检的入口
      */
     fun beginSession(profileId: String) {
+        TaskChainState.selectExecution(profileId)
         if (runProfileId == null && profileId.isNotEmpty()) runProfileId = profileId
     }
 
@@ -608,7 +629,10 @@ class SubTaskHandler(
         val subDetails = details.getJSONObject("details")
         when (taskchain) {
             "Depot" -> {
-                toolboxResultCollector.onDepotResult(subDetails, runProfileId)?.delta()?.let(::appendDepotDelta)
+                toolboxResultCollector.onDepotResult(subDetails, runProfileId)?.let { result ->
+                    result.delta()?.let(::appendDepotDelta)
+                    refreshDroneAfterDepot()
+                }
                 return
             }
 
@@ -1008,10 +1032,426 @@ class SubTaskHandler(
                 }
             }
 
+            "RegularRecruitCountdowns" -> handleRegularRecruitCountdowns(subDetails)
+
+            "RegularInfrastHarvestDone" -> handleRegularInfrastHarvestDone()
+
+            "RegularHarvestQueueRotated" -> {
+                append(resources.getString(R.string.regular_harvest_queue_rotated_log), LogLevel.INFO)
+            }
+
+            "ClueReciprocitySent" -> handleClueReciprocitySent(subDetails)
+
+            "ProductOfFacility" -> {
+                val facility = when (subDetails?.getString("facility")) {
+                    "Trade" -> "贸易站"
+                    "Mfg" -> "制造站"
+                    else -> return
+                }
+                val index = subDetails.getIntValue("index", -1)
+                val product = subDetails.getString("product").orEmpty()
+                if (index < 0 || product.isBlank()) return
+                org.koin.core.context.GlobalContext.get().get<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>()
+                    .updateRoomProduct("$facility#${index + 1}", product, runProfileId)
+                sessionLogger.appendToFileOnly("[RegularDrone] product $facility#${index + 1}=$product")
+            }
+            "RegularInfrastTeamsScanned" -> handleRegularInfrastTeamsScanned(subDetails)
+
+            "RegularInfrastShiftResult" -> handleRegularInfrastShiftResult(subDetails)
+
+            "RegularFiammettaSwapResult" -> handleRegularFiammettaSwapResult(subDetails)
+
+            "RegularClueReciprocityDone" -> handleRegularClueReciprocityDone(subDetails)
+
+            "RegularSecondaryShiftDone" -> handleRegularSecondaryShiftDone(subDetails)
+
             else -> {
                 Timber.d("SubTaskExtraInfo unhandled what=$what")
             }
         }
+    }
+
+    /** 接收礼尚往来单条线索赠送结果，在 UI 日志中标明赠送对象与模式。 */
+    private fun handleClueReciprocitySent(subDetails: JSONObject?) {
+        val recipient = subDetails?.getString("recipient")?.trim().orEmpty()
+        if (recipient.isEmpty()) return
+        val clue = subDetails?.getIntValue("clue") ?: 0
+        val mode = subDetails?.getString("mode").orEmpty()
+        val modeLabel = resources.getString(
+            if (mode == "reciprocate") R.string.clue_reciprocity_mode_reciprocate
+            else R.string.clue_reciprocity_mode_fallback
+        )
+        val message = if (clue in 1..7) {
+            resources.getString(R.string.clue_reciprocity_sent_with_clue_log, clue, recipient, modeLabel)
+        } else {
+            resources.getString(R.string.clue_reciprocity_sent_log, recipient, modeLabel)
+        }
+        append(message, LogLevel.INFO)
+    }
+
+    /** 接收定期除草公招 4 栏位倒计时回调（附加 2 分钟缓冲），玩家手动招募栏位统一归入 3 星。 */
+    private fun handleRegularRecruitCountdowns(subDetails: JSONObject?) {
+        if (TaskChainState.executionState?.isRegularWeeding != true) return
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        val slots = subDetails?.getJSONArray("slots") ?: return
+        val now = System.currentTimeMillis()
+        val parsed = buildList {
+            for (i in 0 until slots.size) {
+                val obj = slots.getJSONObject(i) ?: continue
+                val slot = obj.getIntValue("slot")
+                val remainingSec = obj.getIntValue("remaining_sec")
+                if (slot !in 0..3 || remainingSec <= 0) continue
+                val rawStar = obj.getIntValue("star")
+                val star = if (rawStar in 3..5) rawStar else 3
+                add(
+                    com.aliothmoon.maameow.extension.regular.RegularCountdownItem(
+                        id = "RECRUIT_$slot",
+                        module = com.aliothmoon.maameow.extension.regular.RegularCountdownModule.RECRUIT,
+                        slotIndex = slot,
+                        starLevel = star,
+                        triggerAtMs = com.aliothmoon.maameow.extension.regular.RegularWaitPolicy
+                            .computeTriggerAtMs(now, remainingSec),
+                        recordedAtMs = now,
+                    )
+                )
+            }
+        }
+        ioScope.launch {
+            store.replaceModuleItems(
+                com.aliothmoon.maameow.extension.regular.RegularCountdownModule.RECRUIT,
+                parsed,
+            )
+        }
+    }
+
+    /** 接收定期除草基建一键收菜完成回调，按设定轮询间隔写入下一次基建倒计时。 */
+    private fun handleRegularInfrastHarvestDone() {
+        if (TaskChainState.executionState?.isRegularWeeding != true) return
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        val cfg = chainState.chain.value
+            .firstOrNull { it.config is com.aliothmoon.maameow.data.model.InfrastConfig }
+            ?.config as? com.aliothmoon.maameow.data.model.InfrastConfig ?: return
+        if (!cfg.regularHarvestEnabled && !cfg.regularDroneEnabled) return
+        val intervalMinutes = cfg.regularHarvestIntervalMinutes.coerceAtLeast(10)
+        val now = System.currentTimeMillis()
+        val label = if (cfg.regularHarvestEnabled) "一键收菜" else "无人机加速"
+        val item = com.aliothmoon.maameow.extension.regular.RegularCountdownItem(
+            id = "INFRAST_HARVEST",
+            module = com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST,
+            slotIndex = 0,
+            triggerAtMs = now + intervalMinutes * 60_000L,
+            recordedAtMs = now,
+            actionType = "HARVEST",
+            label = label,
+        )
+        ioScope.launch {
+            store.upsertItems(listOf(item))
+        }
+    }
+
+    /** 接收「更新数据 · 队伍识别」回调，将工作区各队干员名单与宿舍空位落盘至对应 Profile。 */
+    private fun handleRegularInfrastTeamsScanned(subDetails: JSONObject?) {
+        val repo = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>() ?: return
+        val dormCount = subDetails?.getIntValue("dorm_count") ?: 0
+        val dormCapacity = subDetails?.getIntValue("dorm_capacity") ?: (dormCount * 5)
+        val dormNames = subDetails?.getJSONArray("dorm_names")
+            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+        val roomsArr = subDetails?.getJSONArray("rooms") ?: return
+        val rooms = buildList {
+            for (i in 0 until roomsArr.size) {
+                val roomObj = roomsArr.getJSONObject(i) ?: continue
+                val key = roomObj.getString("room_key") ?: continue
+                val name = roomObj.getString("display_name") ?: key
+                val teamsArr = roomObj.getJSONArray("teams") ?: continue
+                val teams = (0 until teamsArr.size).mapNotNull { j ->
+                    val tObj = teamsArr.getJSONObject(j) ?: return@mapNotNull null
+                    val ops = tObj.getJSONArray("operators")
+                        ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+                    com.aliothmoon.maameow.extension.regular.InfrastTeamRecord(tObj.getIntValue("queue_index"), ops)
+                }
+                add(com.aliothmoon.maameow.extension.regular.InfrastRoomTeams(key, name, teams))
+            }
+        }
+        repo.setScanResult(dormCount, dormCapacity, dormNames, rooms, runProfileId)
+        append("基建队伍识别完成：${rooms.size} 个设施，${dormCount} 个宿舍（${dormCapacity} 空位）", LogLevel.INFO)
+    }
+
+    /** 接收定时换班执行结果，分派 shift_out 算休息时间或 shift_back 顺延/次日调度。 */
+    private fun handleRegularInfrastShiftResult(subDetails: JSONObject?) {
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        val repo = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>() ?: return
+        val mode = subDetails?.getString("mode") ?: return
+        val snap = repo.snapshotOf(runProfileId)
+        val now = System.currentTimeMillis()
+        if (mode == "shift_out") {
+            scheduleShiftBackFromResult(subDetails, snap, repo, store, now)
+        } else {
+            handleShiftBackOrRescanResult(mode, subDetails, snap, repo, store, now)
+        }
+    }
+
+    /** 根据 shift_out 扫到的宿舍剩余休息时间，合并历史待换回设施并注册倒计时。 */
+    private fun scheduleShiftBackFromResult(
+        subDetails: JSONObject,
+        snap: com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot,
+        repo: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository,
+        store: com.aliothmoon.maameow.extension.regular.RegularCountdownStore,
+        now: Long,
+    ) {
+        val swapped = subDetails.getJSONArray("swapped_rooms")
+            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
+        if (swapped.isNotEmpty()) repo.markShiftedOutToday(now, runProfileId)
+        val restMap = subDetails.getJSONObject("dorm_rest_times")
+            ?.entries?.associate { it.key to ((it.value as? Number)?.toInt() ?: 0) } ?: emptyMap()
+        val mergedPending = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
+            .collectPendingShiftBackRooms(swapped, snap.pendingShiftBackRooms, snap.rooms, snap.selections, restMap)
+        repo.updatePendingShiftBackRooms(mergedPending, runProfileId)
+        val items = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
+            .computeShiftBackSchedule(mergedPending, snap.rooms, snap.selections, restMap, now)
+        ioScope.launch {
+            store.replaceModuleActionItems(com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST, "SHIFT_BACK_RESCAN", emptyList())
+            store.replaceModuleActionItems(com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST, "SHIFT_BACK", items)
+            armFiammettaAfterShiftOutIfNeeded(store, now)
+        }
+        append("基建换下一队完成：本次 ${swapped.size} 间，待换回 ${mergedPending.size} 间，生成 ${items.size} 条倒计时", LogLevel.INFO)
+    }
+
+    /** 处理换回或重扫回调：移除已换回设施，仍有未恢复设施时重排倒计时，否则安排次日换班。 */
+    private fun handleShiftBackOrRescanResult(
+        mode: String,
+        subDetails: JSONObject?,
+        snap: com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot,
+        repo: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository,
+        store: com.aliothmoon.maameow.extension.regular.RegularCountdownStore,
+        now: Long,
+    ) {
+        val swapped = subDetails?.getJSONArray("swapped_rooms")
+            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }?.toSet() ?: emptySet()
+        val candidateSwapped = subDetails?.getJSONArray("candidate_swapped_rooms")
+            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }.orEmpty()
+        val restMap = subDetails?.getJSONObject("dorm_rest_times")
+            ?.entries?.associate { it.key to ((it.value as? Number)?.toInt() ?: 0) } ?: emptyMap()
+        val baseRemaining = snap.pendingShiftBackRooms.filterNot { it in swapped }
+        val candidateKeys = candidateSwapped.filter { it in snap.pendingShiftOutRooms }.distinct()
+        val pendingOut = snap.pendingShiftOutRooms.filterNot { it in candidateKeys }
+        repo.updatePendingShiftOutRooms(pendingOut, runProfileId)
+        val candidateItems = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
+            .computeShiftBackSchedule(candidateKeys, snap.rooms, snap.selections, restMap, now,
+                idPrefix = "INFRAST_SHIFT_BACK_CANDIDATE_${now}")
+            .map { it.copy(label = it.label.replace("换回一队", "换回候选主队")) }
+        if (candidateItems.isNotEmpty()) ioScope.launch { store.upsertItems(candidateItems) }
+        val remaining = (baseRemaining + candidateKeys).distinct()
+        repo.updatePendingShiftBackRooms(remaining, runProfileId)
+        if (mode == "shift_back_rescan" && remaining.isNotEmpty()) {
+            val items = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
+                .computeShiftBackSchedule(remaining, snap.rooms, snap.selections, restMap, now)
+            ioScope.launch {
+                store.replaceModuleActionItems(com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST, "SHIFT_BACK_RESCAN", emptyList())
+                store.replaceModuleActionItems(com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST, "SHIFT_BACK", items)
+            }
+            append("重扫宿舍完成：已换回 ${swapped.size} 间，剩余 ${remaining.size} 间继续休息", LogLevel.INFO)
+            return
+        }
+        if (remaining.isEmpty()) {
+            scheduleNextShiftOutAfterBack(snap.copy(pendingShiftOutRooms = pendingOut), repo, store, now)
+        }
+    }
+
+    /** 若开启菲亚换心情且暂无更早菲亚倒计时，在换下一队后按 3.5h 窗口预约检查宿舍空位。 */
+    private suspend fun armFiammettaAfterShiftOutIfNeeded(
+        store: com.aliothmoon.maameow.extension.regular.RegularCountdownStore,
+        now: Long,
+    ) {
+        val cfg = chainState.chain.value
+            .firstOrNull { it.config is com.aliothmoon.maameow.data.model.InfrastConfig }
+            ?.config as? com.aliothmoon.maameow.data.model.InfrastConfig ?: return
+        if (!cfg.regularFiammettaEnabled) return
+        val operBoxRepo = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.data.repository.OperBoxRepository>() ?: return
+        if (!com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner.hasFiammetta(operBoxRepo.snapshotOf(runProfileId))) return
+        val repo = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>() ?: return
+        val snap = repo.snapshotOf(runProfileId)
+        val picked = com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner.pickNextTarget(cfg, snap.fiammettaNextIndex) ?: return
+        val triggerAt = com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, true, now)
+        store.upsertItems(listOf(com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner.buildCountdownItem(triggerAt, now, picked.first)))
+    }
+
+    /** 换回一队后若有超容量顺延批次则 2 分钟后顺延换下，否则按 24h 设定注册次日换班。 */
+    private fun scheduleNextShiftOutAfterBack(
+        snap: com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot,
+        repo: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository,
+        store: com.aliothmoon.maameow.extension.regular.RegularCountdownStore,
+        now: Long,
+    ) {
+        val pending = snap.pendingShiftOutRooms
+        if (pending.isNotEmpty()) {
+            repo.updatePendingShiftOutRooms(emptyList(), runProfileId)
+            val nextBatch = com.aliothmoon.maameow.extension.regular.RegularCountdownItem(
+                id = "INFRAST_SHIFT_OUT",
+                module = com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST,
+                slotIndex = 0,
+                triggerAtMs = now + 2 * 60_000L,
+                recordedAtMs = now,
+                actionType = "SHIFT_OUT",
+                label = "顺延换下一队",
+                roomKeys = pending,
+            )
+            ioScope.launch { store.upsertItems(listOf(nextBatch)) }
+            append("基建换回一队完成，2 分钟后顺延换下剩余 ${pending.size} 个设施", LogLevel.INFO)
+            return
+        }
+        val cfg = chainState.chain.value
+            .firstOrNull { it.config is com.aliothmoon.maameow.data.model.InfrastConfig }
+            ?.config as? com.aliothmoon.maameow.data.model.InfrastConfig ?: return
+        val toUpsert = mutableListOf<com.aliothmoon.maameow.extension.regular.RegularCountdownItem>()
+        if (cfg.regularShiftEnabled) {
+            val nextDaily = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
+                .computeNextDailyTriggerMs(cfg.regularShiftHour, cfg.regularShiftMinute, now)
+            toUpsert += com.aliothmoon.maameow.extension.regular.RegularCountdownItem(
+                id = "INFRAST_SHIFT_OUT",
+                module = com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST,
+                slotIndex = 0,
+                triggerAtMs = nextDaily,
+                recordedAtMs = now,
+                actionType = "SHIFT_OUT",
+                label = "定时换班(换下)",
+            )
+        }
+        // 当天所有一队换回完成后，2 分钟后自动触发首轮菲亚换心情
+        if (cfg.regularFiammettaEnabled) {
+            val operBoxRepo = org.koin.core.context.GlobalContext.getOrNull()
+                ?.getOrNull<com.aliothmoon.maameow.data.repository.OperBoxRepository>()
+            if (operBoxRepo != null &&
+                com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
+                    .hasFiammetta(operBoxRepo.snapshotOf(runProfileId))
+            ) {
+                com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
+                    .pickNextTarget(cfg, snap.fiammettaNextIndex)?.let { (targetName, _) ->
+                        repo.updateFiammettaStatus(snap.fiammettaRecoverAtMs, false, runProfileId)
+                        toUpsert += com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
+                            .buildCountdownItem(now + 2 * 60_000L, now, targetName)
+                    }
+            }
+        }
+        if (toUpsert.isNotEmpty()) ioScope.launch { store.upsertItems(toUpsert) }
+    }
+
+    /** 接收定期除草「礼尚往来」完成回调，写入下次轮询并按需重排次日线索交流时间。 */
+    private fun handleRegularClueReciprocityDone(subDetails: JSONObject?) {
+        if (TaskChainState.executionState?.isRegularWeeding != true) return
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        val cfg = chainState.chain.value
+            .firstOrNull { it.config is com.aliothmoon.maameow.data.model.InfrastConfig }
+            ?.config as? com.aliothmoon.maameow.data.model.InfrastConfig ?: return
+        if (!cfg.regularClueReciprocityEnabled) return
+
+        val allowUnlock = subDetails?.getBooleanValue("allow_unlock") == true
+        val intervalMin = cfg.regularCluePollIntervalMinutes.coerceAtLeast(10)
+        val now = System.currentTimeMillis()
+        val items = mutableListOf(
+            com.aliothmoon.maameow.extension.regular.RegularCountdownItem(
+                id = "INFRAST_CLUE_POLL",
+                module = com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST,
+                slotIndex = 2,
+                triggerAtMs = now + intervalMin * 60_000L,
+                recordedAtMs = now,
+                actionType = "CLUE_POLL",
+                label = "礼尚往来",
+            )
+        )
+        val hasExchange = store.items.value.any {
+            it.module == com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST &&
+                it.actionType == "CLUE_EXCHANGE"
+        }
+        if (allowUnlock || !hasExchange) {
+            items += com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner.buildClueExchangeItem(
+                cfg = cfg,
+                nowMs = now,
+                baseNowMs = if (allowUnlock) now + 60_000L else now,
+            )
+        }
+        ioScope.launch { store.upsertItems(items) }
+        com.aliothmoon.maameow.extension.ClueReciprocity.notifyLedgerChanged()
+    }
+
+    /** 接收「二队换班」完成回调，滚动预约次日同一时刻。 */
+    private fun handleRegularSecondaryShiftDone(subDetails: JSONObject?) {
+        if (TaskChainState.executionState?.isRegularWeeding != true) return
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        val cfg = chainState.chain.value
+            .firstOrNull { it.config is com.aliothmoon.maameow.data.model.InfrastConfig }
+            ?.config as? com.aliothmoon.maameow.data.model.InfrastConfig ?: return
+        if (!cfg.regularSecondaryShiftEnabled) return
+        val swapped = subDetails?.getJSONArray("swapped_rooms")?.size ?: 0
+        val now = System.currentTimeMillis()
+        val triggeredId = store.activeInfrastTrigger?.id
+            ?: store.items.value.filter { it.actionType == "SECONDARY_SHIFT" && it.triggerAtMs <= now }
+                .minByOrNull { it.triggerAtMs }?.id
+            ?: return
+        val next = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
+            .buildSecondaryShiftItems(cfg, now, now + 60_000L)
+            .firstOrNull { it.id == triggeredId || (triggeredId == "INFRAST_SECONDARY_SHIFT" && it.slotIndex == 4) }
+            ?: return
+        ioScope.launch { store.upsertItems(listOf(next)) }
+        append("二队换班完成：已轮换 $swapped 个非主力基建", LogLevel.INFO)
+    }
+
+    /** 处理菲亚换心情回调：成功则推进 A↔B 轮换并按恢复时间避开次日换班，未满心情则顺延。 */
+    private fun handleRegularFiammettaSwapResult(subDetails: JSONObject?) {
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        val repo = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>() ?: return
+        val cfg = chainState.chain.value
+            .firstOrNull { it.config is com.aliothmoon.maameow.data.model.InfrastConfig }
+            ?.config as? com.aliothmoon.maameow.data.model.InfrastConfig ?: return
+        if (!cfg.regularFiammettaEnabled) return
+
+        val status = subDetails?.getString("status") ?: return
+        val targetOp = subDetails.getString("target_operator").orEmpty()
+        val restSec = subDetails.getIntValue("fiammetta_rest_seconds")
+        val snap = repo.snapshotOf(runProfileId)
+        val now = System.currentTimeMillis()
+        var nextIndex = snap.fiammettaNextIndex
+        if (status == "swapped") {
+            nextIndex = com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
+                .pickNextTarget(cfg, snap.fiammettaNextIndex)?.second ?: snap.fiammettaNextIndex
+            repo.updateFiammettaNextIndex(nextIndex, runProfileId)
+        }
+        val nextTargetName = com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
+            .pickNextTarget(cfg, nextIndex)?.first ?: targetOp
+        val nextTrigger = com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
+            .computeNextFiammettaTriggerMs(now, if (status == "not_found" || status == "dorm_full") 1800 else restSec, cfg)
+        val recoverAtMs = if (restSec > 0) now + restSec * 1000L else 0L
+        repo.updateFiammettaStatus(recoverAtMs, deferred = nextTrigger == null, profileId = runProfileId)
+        val items = nextTrigger?.let {
+            listOf(com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner.buildCountdownItem(it, now, nextTargetName))
+        } ?: emptyList()
+        ioScope.launch {
+            store.replaceModuleActionItems(
+                com.aliothmoon.maameow.extension.regular.RegularCountdownModule.INFRAST,
+                "FIAMMETTA_SWAP",
+                items,
+            )
+        }
+        val msg = when {
+            status == "swapped" && nextTrigger != null -> "菲亚换心情完成（$targetOp），已预约下一轮：$nextTargetName"
+            status == "swapped" -> "菲亚换心情完成（$targetOp），恢复时间临近次日换班，已延后至换回后"
+            status == "dorm_full" && nextTrigger != null -> "宿舍全员休息中暂无空位，已预约 30 分钟后重试"
+            status == "dorm_full" -> "宿舍全员休息且恢复临近次日换班，已延后至换回后"
+            status == "resting" && nextTrigger != null -> "菲亚梅塔仍在宿舍休息，已顺延至恢复后继续换心情"
+            status == "resting" -> "菲亚梅塔仍在宿舍休息且恢复临近次日换班，已延后至换回后"
+            else -> "未找到菲亚梅塔或目标干员（$targetOp），已预约稍后重试"
+        }
+        append(msg, LogLevel.INFO)
     }
 
     // ==================== 辅助格式化方法 ====================

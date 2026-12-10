@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsPaused
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Screenshot
@@ -82,6 +83,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,6 +92,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -107,9 +110,12 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.constant.DefaultDisplayConfig
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.domain.models.RunMode
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.UnifiedStateDispatcher
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
+import com.aliothmoon.maameow.extension.FullscreenPinchExitTracker
+import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
 import com.aliothmoon.maameow.manager.PermissionManager
 import com.aliothmoon.maameow.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maameow.presentation.LocalInputFocusManager
@@ -145,7 +151,11 @@ import com.aliothmoon.maameow.presentation.view.panel.AutoBattlePanel
 import com.aliothmoon.maameow.presentation.view.panel.LocalToolboxFileExporter
 import com.aliothmoon.maameow.presentation.view.panel.LogPanel
 import com.aliothmoon.maameow.presentation.view.panel.PanelHeader
+import com.aliothmoon.maameow.presentation.view.panel.TaskPageRunLock
 import com.aliothmoon.maameow.presentation.view.panel.PanelTab
+import com.aliothmoon.maameow.presentation.view.panel.RegularCancelCountdownDialog
+import com.aliothmoon.maameow.presentation.view.panel.RegularWeedingPanel
+import com.aliothmoon.maameow.presentation.viewmodel.RegularWeedingViewModel
 import com.aliothmoon.maameow.presentation.view.panel.TaskListDetailLayout
 import com.aliothmoon.maameow.presentation.view.panel.ToolboxPanel
 import com.aliothmoon.maameow.presentation.view.panel.rememberSafToolboxFileExporter
@@ -176,6 +186,7 @@ private fun StartBarProgress(visible: Boolean, color: Color) {
     }
 }
 
+/** 任务主页面承载预览和各任务页签；定期除草使用独立后端，执行服务保持单实例。 */
 @Composable
 fun BackgroundTaskView(
     viewModel: BackgroundTaskViewModel,
@@ -190,14 +201,30 @@ fun BackgroundTaskView(
     permissionManager: PermissionManager = koinInject(),
 ) {
 
+    val regularWeeding: RegularWeedingViewModel = koinInject()
+    val regularCountdownStore: RegularCountdownStore = koinInject()
+    val hasRegularCountdowns by regularCountdownStore.hasActiveCountdowns.collectAsStateWithLifecycle()
+    val isRegularPaused by regularCountdownStore.isPaused.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
     // 不记忆，每次进来都展开
     val previewCollapse = remember { PreviewCollapseState(coroutineScope) }
     var fullscreenControlsDock by remember { mutableStateOf(FloatingDock()) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val maaState by compositionService.state.collectAsStateWithLifecycle()
+    val runOwner by TaskPageRunLock.owner.collectAsStateWithLifecycle()
+    // 定期除草存在活跃倒计时时同步锁定「一键长草」，避免两条自动化链路冲突
+    val regularLocksTasks = hasRegularCountdowns && state.current == PanelTab.TASKS
+    val pageRunBlocked = TaskPageRunLock.blocked(state.current, runOwner) || regularLocksTasks
     val gameOnDisplay by viewModel.gameOnDisplay.collectAsStateWithLifecycle()
     val isTaskActive = maaState != MaaExecutionState.IDLE && maaState != MaaExecutionState.ERROR
+    val canStartNow = !isTaskActive && runOwner == null
+    var showCancelRegularConfirm by remember { mutableStateOf(false) }
+    var showLaunchGameImminentConfirm by remember { mutableStateOf(false) }
+    LaunchedEffect(hasRegularCountdowns, state.current) {
+        if (hasRegularCountdowns && state.current == PanelTab.TASKS) {
+            viewModel.onTabChange(PanelTab.REGULAR_WEEDING)
+        }
+    }
     val runMode by appSettingsManager.runMode.collectAsStateWithLifecycle()
     val permissionState by permissionManager.state.collectAsStateWithLifecycle()
     val markers by viewModel.markers.collectAsStateWithLifecycle()
@@ -504,6 +531,9 @@ fun BackgroundTaskView(
                     selectedTab = state.current,
                     onTabSelected = { tab -> viewModel.onTabChange(tab) },
                     showActions = false,
+                    isTabEnabled = { tab ->
+                        !TaskPageRunLock.blocked(tab, runOwner) && !(hasRegularCountdowns && tab == PanelTab.TASKS)
+                    },
                     pagePosition = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
                     modifier = Modifier.onboardingTarget(OnboardingTarget.BG_PANEL_TABS),
                 )
@@ -597,7 +627,7 @@ fun BackgroundTaskView(
                                                             toolboxViewModel.onStartGacha(once = true)
                                                         }
                                                     },
-                                                    enabled = !isTaskActive,
+                                                    enabled = !isTaskActive && !pageRunBlocked && runOwner == null,
                                                     colors = if (startBlocked) {
                                                         ButtonDefaults.buttonColors(
                                                             containerColor = MaterialTheme.colorScheme.onSurface.copy(
@@ -628,7 +658,7 @@ fun BackgroundTaskView(
                                                             toolboxViewModel.onStartGacha(once = false)
                                                         }
                                                     },
-                                                    enabled = !isTaskActive,
+                                                    enabled = !isTaskActive && !pageRunBlocked && runOwner == null,
                                                     modifier = Modifier.weight(1f),
                                                     shape = RoundedCornerShape(8.dp),
                                                 ) {
@@ -644,10 +674,11 @@ fun BackgroundTaskView(
                                                 maaState == MaaExecutionState.RUNNING ||
                                                         maaState == MaaExecutionState.STOPPING
                                             // 日志页没有启动目标，常驻停止
-                                            if (taskRunning || state.current == PanelTab.LOG) {
+                                            if ((taskRunning && !pageRunBlocked) || state.current == PanelTab.LOG) {
                                                 OutlinedButton(
                                                     onClick = {
                                                         when (state.current) {
+                                                            PanelTab.REGULAR_WEEDING -> regularWeeding.onStopTasks()
                                                             PanelTab.TASKS, PanelTab.LOG -> viewModel.onStopTasks()
                                                             PanelTab.AUTO_BATTLE -> copilotViewModel.onStop()
                                                             PanelTab.TOOLS -> toolboxViewModel.onStop()
@@ -669,11 +700,77 @@ fun BackgroundTaskView(
                                                         )
                                                     }
                                                 }
+                                            } else if (state.current == PanelTab.REGULAR_WEEDING && hasRegularCountdowns && maaState != MaaExecutionState.STARTING) {
+                                                // 定期除草激活态：左侧蓝色「启动游戏」，右侧红色「定期执行...」带旋转图标
+                                                val tabReady = pagerState.currentPage == state.current.ordinal && !pagerState.isScrollInProgress
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Button(
+                                                        onClick = {
+                                                            if (!tabReady) return@Button
+                                                            if (regularCountdownStore.hasTaskStartingWithin()) {
+                                                                showLaunchGameImminentConfirm = true
+                                                            } else {
+                                                                guardedStart { regularWeeding.onLaunchGameOnly() }
+                                                            }
+                                                        },
+                                                        enabled = canStartNow && !pageRunBlocked && tabReady,
+                                                        modifier = Modifier.weight(1f),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.regular_btn_launch_game),
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                    Button(
+                                                        onClick = { showCancelRegularConfirm = true },
+                                                        enabled = tabReady,
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = MaterialTheme.colorScheme.error,
+                                                            contentColor = MaterialTheme.colorScheme.onError,
+                                                        ),
+                                                        modifier = Modifier.weight(1f),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.Center,
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.regular_btn_scheduled_active),
+                                                                maxLines = 1,
+                                                            )
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            if (isRegularPaused) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Pause,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(16.dp),
+                                                                    tint = MaterialTheme.colorScheme.onError,
+                                                                )
+                                                            } else {
+                                                                androidx.compose.material3.CircularProgressIndicator(
+                                                                    modifier = Modifier.size(14.dp),
+                                                                    color = MaterialTheme.colorScheme.onError,
+                                                                    strokeWidth = 2.dp,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             } else {
                                                 Button(
                                                     onClick = {
+                                                        // 避免滑页动画尚未稳定时误触发另一页的启动入口
+                                                        if (pagerState.currentPage != state.current.ordinal || pagerState.isScrollInProgress) return@Button
                                                         guardedStart {
                                                             when (state.current) {
+                                                                PanelTab.REGULAR_WEEDING -> regularWeeding.onStartTasks()
                                                                 PanelTab.TASKS -> viewModel.onStartTasks()
                                                                 PanelTab.AUTO_BATTLE -> copilotViewModel.onStart()
                                                                 PanelTab.TOOLS -> toolboxViewModel.onStart()
@@ -681,7 +778,8 @@ fun BackgroundTaskView(
                                                             }
                                                         }
                                                     },
-                                                    enabled = !isTaskActive,
+                                                    enabled = canStartNow && !pageRunBlocked &&
+                                                        pagerState.currentPage == state.current.ordinal && !pagerState.isScrollInProgress,
                                                     colors = if (startBlocked) {
                                                         ButtonDefaults.buttonColors(
                                                             containerColor = MaterialTheme.colorScheme.onSurface.copy(
@@ -756,7 +854,7 @@ fun BackgroundTaskView(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .holdHeightWhilePreviewMoves(previewCollapse),
-                                userScrollEnabled = true,
+                                userScrollEnabled = runOwner == null && !hasRegularCountdowns,
                                 flingBehavior = rememberMaaPagerFling(pagerState),
                                 pageSpacing = PagerPageSpacing,
                                 beyondViewportPageCount = retainedPages
@@ -764,8 +862,14 @@ fun BackgroundTaskView(
                                 CompositionLocalProvider(LocalPageVisible provides rememberPageVisible(pagerState, page)) {
                                     val reserveBar = !hidesBar(PanelTab.entries[page])
                                     Box(Modifier.padding(bottom = if (reserveBar) actionBarHeight else 0.dp)) {
-                                        when (page) {
-                                            0 -> {
+                                        when (PanelTab.entries[page]) {
+                                            PanelTab.REGULAR_WEEDING -> RegularWeedingPanel(
+                                                canRun = canStartNow, blocked = startBlocked,
+                                                guardedStart = { action -> guardedStart(action) },
+                                                onShowLogs = { viewModel.onTabChange(PanelTab.LOG) },
+                                                wrapDetailInCard = true,
+                                            )
+                                            PanelTab.TASKS -> {
                                                 TaskListDetailLayout(
                                                     nodes = nodes,
                                                     selectedNode = selectedNode,
@@ -794,7 +898,7 @@ fun BackgroundTaskView(
                                                     onRunFromNode = { nodeId ->
                                                         guardedStart { viewModel.onStartTasksFrom(nodeId) }
                                                     },
-                                                    canRunFromNode = !isTaskActive,
+                                                    canRunFromNode = canStartNow,
                                                     onSwitchProfile = viewModel::onSwitchProfile,
                                                     onRenameProfile = viewModel::onRenameProfile,
                                                     onDuplicateProfile = viewModel::onDuplicateProfile,
@@ -809,23 +913,32 @@ fun BackgroundTaskView(
                                                 )
                                             }
 
-                                            1 -> AutoBattlePanel(
+                                            PanelTab.AUTO_BATTLE -> AutoBattlePanel(
                                                 modifier = Modifier.fillMaxSize(),
                                                 onSearchOpenChange = { autoBattleSearchOpen = it },
                                             )
-                                            2 -> CompositionLocalProvider(
+                                            PanelTab.TOOLS -> CompositionLocalProvider(
                                                 LocalToolboxFileExporter provides rememberSafToolboxFileExporter()
                                             ) {
                                                 ToolboxPanel(modifier = Modifier.fillMaxSize())
                                             }
 
-                                            3 -> {
-                                                val runtimeLogs by viewModel.logs.collectWhilePageVisible()
+                                            PanelTab.LOG -> {
+                                                val activeChannel by viewModel.activeLogChannel.collectWhilePageVisible()
+                                                var selectedChannel by remember { mutableStateOf(activeChannel) }
+                                                LaunchedEffect(activeChannel) { selectedChannel = activeChannel }
+                                                LaunchedEffect(selectedChannel) {
+                                                    if (selectedChannel == LogChannel.REGULAR) viewModel.onRefreshRegularLogDay()
+                                                }
+                                                val regularLogs by viewModel.regularLogs.collectWhilePageVisible()
+                                                val oneClickLogs by viewModel.oneClickLogs.collectWhilePageVisible()
                                                 LogPanel(
-                                                    logs = runtimeLogs,
-                                                    running = isTaskActive,
-                                                    onClearLogs = { viewModel.onClearLogs() },
+                                                    logs = if (selectedChannel == LogChannel.REGULAR) regularLogs else oneClickLogs,
+                                                    running = isTaskActive && selectedChannel == activeChannel,
+                                                    onClearLogs = { viewModel.onClearLogs(selectedChannel) },
                                                     onExportLogs = { showLogExportSheet = true },
+                                                    selectedChannel = selectedChannel,
+                                                    onSelectChannel = { selectedChannel = it },
                                                 )
                                             }
                                         }
@@ -924,6 +1037,7 @@ fun BackgroundTaskView(
 
             var fullscreenContainerSize by remember { mutableStateOf(IntSize.Zero) }
             val cutoutInsets = currentCutoutSafeInsetsPx()
+            val hapticFeedback = LocalHapticFeedback.current
 
             Box(
                 modifier = Modifier
@@ -938,10 +1052,33 @@ fun BackgroundTaskView(
                         .fillMaxSize()
                         .pointerInput(Unit) {
                             val slots = PreviewPointerSlots()
+                            val pinchExit = FullscreenPinchExitTracker.create(this)
                             try {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent()
+                                        when (val pinch = pinchExit.onPointerChanges(event.changes)) {
+                                            is FullscreenPinchExitTracker.UpdateResult.Triggered -> {
+                                                Timber.i(
+                                                    "FullscreenPinchExit: triggered span=%.1f->%.1f scale=%.2f",
+                                                    pinch.initialSpanPx,
+                                                    pinch.currentSpanPx,
+                                                    pinch.scale,
+                                                )
+                                                viewModel.onTouchCancel()
+                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                event.changes.forEach { it.consume() }
+                                                viewModel.onExitFullscreenMonitor()
+                                                continue
+                                            }
+
+                                            FullscreenPinchExitTracker.UpdateResult.Suppressed -> {
+                                                event.changes.forEach { it.consume() }
+                                                continue
+                                            }
+
+                                            FullscreenPinchExitTracker.UpdateResult.PassThrough -> Unit
+                                        }
                                         for (change in event.changes) {
                                             val pointerId = change.id.value
                                             val down = change.changedToDownIgnoreConsumed()
@@ -1040,6 +1177,45 @@ fun BackgroundTaskView(
                 icon = Icons.Filled.Warning,
                 iconTint = MaterialTheme.colorScheme.error,
                 confirmColor = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        RegularCancelCountdownDialog(
+            visible = showCancelRegularConfirm,
+            isPaused = isRegularPaused,
+            onDismiss = { showCancelRegularConfirm = false },
+            onTogglePause = {
+                showCancelRegularConfirm = false
+                regularCountdownStore.setPaused(!isRegularPaused)
+            },
+            onRestartFlow = {
+                showCancelRegularConfirm = false
+                regularWeeding.onRestartRegularFlow()
+            },
+            onConfirm = {
+                showCancelRegularConfirm = false
+                regularCountdownStore.clearAll()
+            },
+        )
+
+        if (showLaunchGameImminentConfirm) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showLaunchGameImminentConfirm = false },
+                title = { Text(stringResource(R.string.regular_launch_game_imminent_title)) },
+                text = { Text(stringResource(R.string.regular_launch_game_imminent_message)) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            showLaunchGameImminentConfirm = false
+                            regularWeeding.onLaunchGameOnly()
+                        },
+                    ) { Text(stringResource(R.string.common_confirm)) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { showLaunchGameImminentConfirm = false },
+                    ) { Text(stringResource(R.string.common_cancel)) }
+                },
             )
         }
 
