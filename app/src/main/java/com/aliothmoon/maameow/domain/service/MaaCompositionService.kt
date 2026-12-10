@@ -818,6 +818,7 @@ class MaaCompositionService(
             val taskId = maa.AppendTask(t.type.value, t.params)
             if (taskId > 0) {
                 taskChainStatusTracker.register(taskId, t.type.value, t.slot, t.logName)
+                t.afterDepotParams?.let { subTaskHandler.registerDroneRefresh(taskId, it) }
                 telemetry.onTaskRegistered(taskId, t.params)
                 t.slot?.let { dropsRefresher.bind(it, taskId) }
                 return@forEach
@@ -935,7 +936,10 @@ class MaaCompositionService(
         if (kind == RunKind.AUX) dropsRefresher.clear()
         val mode = appSettings.runMode.value
         val displayBackend = appSettings.virtualDisplayBackend.value
-        sessionLogger.startSession(tasks.map { it.type.value })
+        val isRegularSession = TaskChainState.ownerOfProfile(profileId.orEmpty())?.isRegularWeeding == true ||
+            TaskChainState.executionState?.isRegularWeeding == true
+        val logChannel = if (isRegularSession) LogChannel.REGULAR else LogChannel.ONE_CLICK
+        sessionLogger.startSession(tasks.map { it.type.value }, logChannel)
         // 凭这行能从会话日志找到遥测里的那一轮
         telemetry.onRunStarted(kind, tasks, launchSource, coldWake)
             ?.let { sessionLogger.appendToFileOnly("[Telemetry] run_id=$it") }

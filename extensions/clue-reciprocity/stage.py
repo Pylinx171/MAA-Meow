@@ -21,12 +21,14 @@ def replace_once(text, old, new, path):
 
 
 def plan_app(root):
+    """分段接入应用设置与任务参数，使用启动时捕获的配置档。"""
     config_path = root / PACKAGE / "presentation/view/panel/ConfigurationPanel.kt"
     panel_path = root / PACKAGE / "presentation/view/panel/InfrastConfigPanel.kt"
     analyze_path = root / PACKAGE / "domain/usecase/AnalyzeTaskChainUseCase.kt"
     already_staged = (
         "reciprocityClientType = clientType" in config_path.read_text(),
-        "extension.ClueReciprocitySetting(" in panel_path.read_text(),
+        "extension.ClueReciprocitySetting(" in panel_path.read_text()
+        and "rememberClueReciprocityEnabled(" in panel_path.read_text(),
         "extension.ClueReciprocity.taskParams(" in analyze_path.read_text(),
     )
     if all(already_staged):
@@ -42,6 +44,23 @@ def plan_app(root):
                             reciprocityTaskId = selectedNode.id, reciprocityClientType = clientType""",
         config_path,
     )
+    panel = patch_reciprocity_setting(panel_path)
+    panel = patch_clue_exchange(panel, panel_path)
+    panel = patch_clue_send(panel, panel_path)
+    changes[panel_path] = panel
+    changes[analyze_path] = replace_once(
+        analyze_path.read_text(),
+        "task.copy(slot = TaskSlot(node.id, index))",
+        """com.aliothmoon.maameow.extension.ClueReciprocity.taskParams(
+                    node.config, node.id, runProfileId, clientType, task
+                ).copy(slot = TaskSlot(node.id, index))""",
+        analyze_path,
+    )
+    return changes
+
+
+def patch_reciprocity_setting(panel_path):
+    """注入礼尚往来开关及其响应式状态，不改原始源码树。"""
     panel = replace_once(
         panel_path.read_text(),
         "config: InfrastConfig, onConfigChange: (InfrastConfig) -> Unit, modifier: Modifier = Modifier",
@@ -49,26 +68,137 @@ def plan_app(root):
         '    reciprocityTaskId: String? = null, reciprocityClientType: String = ""',
         panel_path,
     )
-    anchor = "                            item {\n                                ReceptionSendClueSection(config, onConfigChange)\n                            }"
-    changes[panel_path] = replace_once(
-        panel, anchor, anchor + """
-                            if (reciprocityTaskId != null) {
-                                item {
-                                    com.aliothmoon.maameow.extension.ClueReciprocitySetting(
-                                        reciprocityTaskId, reciprocityClientType
-                                    )
-                                }
-                            }""", panel_path
+    panel = replace_once(
+        panel,
+        "        val coroutineScope = rememberCoroutineScope()",
+        "        val coroutineScope = rememberCoroutineScope()\n"
+        "        val reciprocityActive = com.aliothmoon.maameow.extension.rememberClueReciprocityEnabled(\n"
+        "            reciprocityTaskId, reciprocityClientType\n"
+        "        )",
+        panel_path,
     )
-    changes[analyze_path] = replace_once(
-        analyze_path.read_text(),
-        "task.copy(slot = TaskSlot(node.id, index))",
-        """com.aliothmoon.maameow.extension.ClueReciprocity.taskParams(
-                    node.config, node.id, taskChainState.profileId.value, clientType, task
-                ).copy(slot = TaskSlot(node.id, index))""",
-        analyze_path,
+    panel = replace_once(
+        panel,
+        "                            item {\n"
+        "                                ReceptionClueExchangeSection(config, onConfigChange)\n"
+        "                            }\n"
+        "                            item {\n"
+        "                                ReceptionSendClueSection(config, onConfigChange)\n"
+        "                            }",
+        "                            item {\n"
+        "                                ReceptionClueExchangeSection(config, onConfigChange, enabled = !reciprocityActive)\n"
+        "                            }\n"
+        "                            item {\n"
+        "                                ReceptionSendClueSection(config, onConfigChange, enabled = !reciprocityActive)\n"
+        "                            }\n"
+        "                            if (reciprocityTaskId != null) {\n"
+        "                                item {\n"
+        "                                    com.aliothmoon.maameow.extension.ClueReciprocitySetting(\n"
+        "                                        reciprocityTaskId, reciprocityClientType\n"
+        "                                    )\n"
+        "                                }\n"
+        "                            }",
+        panel_path,
     )
-    return changes
+    return panel
+
+
+def patch_clue_exchange(panel, panel_path):
+    """礼尚往来开启时禁用原有线索交流，避免两条流程同时运行。"""
+    panel = replace_once(
+        panel,
+        "private fun ReceptionClueExchangeSection(\n"
+        "    config: InfrastConfig, onConfigChange: (InfrastConfig) -> Unit\n"
+        ") {\n"
+        "    Row(\n"
+        "        modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top\n"
+        "    ) {\n"
+        "        Checkbox(\n"
+        "            checked = config.receptionClueExchange,\n"
+        "            onCheckedChange = { onConfigChange(config.copy(receptionClueExchange = it)) },\n"
+        "            modifier = Modifier.size(20.dp)\n"
+        "        )\n"
+        "        Spacer(modifier = Modifier.width(8.dp))\n"
+        "        Text(\n"
+        "            text = stringResource(R.string.panel_infrast_reception_clue_exchange),\n"
+        "            style = MaterialTheme.typography.bodyMedium,\n"
+        "            lineHeight = MaterialTheme.typography.bodyMedium.lineHeight\n"
+        "        )\n"
+        "    }\n"
+        "}",
+        "private fun ReceptionClueExchangeSection(\n"
+        "    config: InfrastConfig, onConfigChange: (InfrastConfig) -> Unit, enabled: Boolean = true\n"
+        ") {\n"
+        "    Row(\n"
+        "        modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top\n"
+        "    ) {\n"
+        "        Checkbox(\n"
+        "            checked = config.receptionClueExchange,\n"
+        "            onCheckedChange = { if (enabled) onConfigChange(config.copy(receptionClueExchange = it)) },\n"
+        "            enabled = enabled,\n"
+        "            modifier = Modifier.size(20.dp)\n"
+        "        )\n"
+        "        Spacer(modifier = Modifier.width(8.dp))\n"
+        "        Text(\n"
+        "            text = stringResource(R.string.panel_infrast_reception_clue_exchange),\n"
+        "            style = MaterialTheme.typography.bodyMedium,\n"
+        "            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),\n"
+        "            lineHeight = MaterialTheme.typography.bodyMedium.lineHeight\n"
+        "        )\n"
+        "    }\n"
+        "}",
+        panel_path,
+    )
+    return panel
+
+
+def patch_clue_send(panel, panel_path):
+    """礼尚往来开启时禁用原有赠送入口，保留收取信用。"""
+    panel = replace_once(
+        panel,
+        "private fun ReceptionSendClueSection(\n"
+        "    config: InfrastConfig, onConfigChange: (InfrastConfig) -> Unit\n"
+        ") {\n"
+        "    Row(\n"
+        "        modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top\n"
+        "    ) {\n"
+        "        Checkbox(\n"
+        "            checked = config.receptionSendClue,\n"
+        "            onCheckedChange = { onConfigChange(config.copy(receptionSendClue = it)) },\n"
+        "            modifier = Modifier.size(20.dp)\n"
+        "        )\n"
+        "        Spacer(modifier = Modifier.width(8.dp))\n"
+        "        Text(\n"
+        "            text = stringResource(R.string.panel_infrast_reception_send_clue),\n"
+        "            style = MaterialTheme.typography.bodyMedium,\n"
+        "            lineHeight = MaterialTheme.typography.bodyMedium.lineHeight\n"
+        "        )\n"
+        "    }\n"
+        "}",
+        "private fun ReceptionSendClueSection(\n"
+        "    config: InfrastConfig, onConfigChange: (InfrastConfig) -> Unit, enabled: Boolean = true\n"
+        ") {\n"
+        "    Row(\n"
+        "        modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top\n"
+        "    ) {\n"
+        "        Checkbox(\n"
+        "            checked = config.receptionSendClue,\n"
+        "            onCheckedChange = { if (enabled) onConfigChange(config.copy(receptionSendClue = it)) },\n"
+        "            enabled = enabled,\n"
+        "            modifier = Modifier.size(20.dp)\n"
+        "        )\n"
+        "        Spacer(modifier = Modifier.width(8.dp))\n"
+        "        Text(\n"
+        "            text = stringResource(R.string.panel_infrast_reception_send_clue),\n"
+        "            style = MaterialTheme.typography.bodyMedium,\n"
+        "            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),\n"
+        "            lineHeight = MaterialTheme.typography.bodyMedium.lineHeight\n"
+        "        )\n"
+        "    }\n"
+        "}",
+        panel_path,
+    )
+    return panel
 
 
 def plan_core(root):
@@ -77,8 +207,8 @@ def plan_core(root):
     interface = root / CORE_TASKS / "Interface/InfrastTask.cpp"
     already_staged = (
         '#include "Pylinx/ClueReciprocityTask.h"' in reception.read_text(),
-        "set_clue_reciprocity_key(" in header.read_text(),
-        "set_clue_reciprocity_key(" in interface.read_text(),
+        "set_clue_reciprocity_config(" in header.read_text(),
+        "set_clue_reciprocity_config(" in interface.read_text(),
     )
     if all(already_staged):
         return {}
@@ -93,7 +223,10 @@ def plan_core(root):
     stock_path = source[start:end].rstrip()
     native_hook = """    if (!m_clue_reciprocity_key.empty()) {
         const bool clue_steps_complete = clue_reciprocity::ClueReciprocityTask(*this).run(
-            m_clue_reciprocity_key, [this] { return get_self_clue(); });
+            m_clue_reciprocity_key,
+            m_clue_reciprocity_client,
+            m_clue_reciprocity_epoch,
+            [this] { return get_self_clue(); });
         if (need_exit()) {
             return false;
         }
@@ -110,19 +243,49 @@ def plan_core(root):
     }
     else {
 """ + "\n".join("    " + line if line else "" for line in stock_path.splitlines()) + "\n    }\n\n"
+    interface_src = replace_once(
+        interface.read_text(),
+        '#include "Task/Infrast/InfrastReceptionTask.h"',
+        '#include "Task/Infrast/InfrastReceptionTask.h"\n#include "Task/Infrast/Pylinx/ClueReciprocityPlayerStore.h"',
+        interface,
+    )
+    interface_src = replace_once(
+        interface_src,
+        "    m_infrast_begin_task_ptr->register_plugin<ScreenshotTaskPlugin>();",
+        "    m_infrast_begin_task_ptr->register_plugin<ScreenshotTaskPlugin>();\n"
+        "    m_infrast_begin_task_ptr->register_plugin<clue_reciprocity::PlayerIdCapturePlugin>();",
+        interface,
+    )
+    interface_src = replace_once(
+        interface_src,
+        "    m_reception_task_ptr->set_send_clue(reception_send_clue);",
+        "    m_reception_task_ptr->set_send_clue(reception_send_clue);\n"
+        "    m_reception_task_ptr->set_clue_reciprocity_config(\n"
+        '        params.get("reception_clue_reciprocity", std::string {}),\n'
+        '        params.get("reception_clue_reciprocity_client", std::string {}),\n'
+        '        params.get("reception_clue_reciprocity_epoch", 0LL));',
+        interface,
+    )
     return {
         reception: source[:start] + native_hook + source[end:],
         header: replace_once(
             header.read_text(), "protected:\n",
-            "    void set_clue_reciprocity_key(std::string key) { m_clue_reciprocity_key = key; }\n\n"
+            "    void set_clue_reciprocity_config(std::string key, std::string client, long long epoch)\n"
+            "    {\n"
+            "        m_clue_reciprocity_key = std::move(key);\n"
+            "        m_clue_reciprocity_client = std::move(client);\n"
+            "        m_clue_reciprocity_epoch = epoch;\n"
+            "    }\n\n"
             "protected:\n", header,
-        ).replace("    bool m_receive_message_board", "    std::string m_clue_reciprocity_key;\n    bool m_receive_message_board", 1),
-        interface: replace_once(
-            interface.read_text(), "    m_reception_task_ptr->set_send_clue(reception_send_clue);",
-            "    m_reception_task_ptr->set_send_clue(reception_send_clue);\n"
-            '    m_reception_task_ptr->set_clue_reciprocity_key(params.get("reception_clue_reciprocity", std::string {}));',
-            interface,
+        ).replace(
+            "    bool m_receive_message_board",
+            "    std::string m_clue_reciprocity_key;\n"
+            "    std::string m_clue_reciprocity_client;\n"
+            "    long long m_clue_reciprocity_epoch = 0;\n"
+            "    bool m_receive_message_board",
+            1,
         ),
+        interface: interface_src,
     }
 
 

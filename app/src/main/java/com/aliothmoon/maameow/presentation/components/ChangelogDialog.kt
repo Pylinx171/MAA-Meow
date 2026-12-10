@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maameow.R
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 
 @Composable
 fun ChangelogDialog(
@@ -18,6 +19,7 @@ fun ChangelogDialog(
     onDismiss: () -> Unit,
     title: String? = null,
 ) {
+    if (PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) return
     AdaptiveTaskPromptDialog(
         visible = true,
         title = title ?: stringResource(R.string.dialog_changelog_title),

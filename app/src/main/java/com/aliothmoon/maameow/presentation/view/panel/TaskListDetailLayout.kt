@@ -22,7 +22,11 @@ import com.aliothmoon.maameow.data.model.TaskChainNode
 import com.aliothmoon.maameow.data.model.TaskParamProvider
 import com.aliothmoon.maameow.data.model.TaskProfile
 import com.aliothmoon.maameow.data.model.TaskTypeInfo
+import com.aliothmoon.maameow.data.preferences.TaskChainState
+import androidx.compose.runtime.staticCompositionLocalOf
 
+/** 配置组件需要读取同一页面的任务链；空值时保留一键长草的默认依赖。 */
+val LocalTaskChainState = staticCompositionLocalOf<TaskChainState?> { null }
 
 @Composable
 fun TaskListDetailLayout(

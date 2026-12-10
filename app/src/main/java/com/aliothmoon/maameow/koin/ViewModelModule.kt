@@ -48,6 +48,12 @@ val viewModelModule = module {
 
 
 val floatingWindowModule = module {
+    single {
+        com.aliothmoon.maameow.presentation.viewmodel.RegularWeedingViewModel(
+            get(org.koin.core.qualifier.named("regularWeeding")),
+            get(), get(), get(), get(), get(), get(), get(), get(),
+        )
+    }
     singleOf(::ExpandedControlPanelViewModel)
     singleOf(::CopilotViewModel)
     singleOf(::CopilotSearchViewModel)

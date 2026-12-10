@@ -10,10 +10,43 @@ import com.aliothmoon.maameow.utils.i18n.UiText
  * 面板 Tab 类型
  */
 enum class PanelTab(@param:StringRes val labelRes: Int) {
+    REGULAR_WEEDING(R.string.panel_tab_regular_weeding),
     TASKS(R.string.panel_tab_tasks),
     AUTO_BATTLE(R.string.panel_tab_auto_battle),
     TOOLS(R.string.panel_tab_tools),
     LOG(R.string.panel_tab_log);
+}
+
+/** 两个除草页面共享启动所有权；覆盖预检、确认弹窗和实际执行，结束后释放。 */
+object TaskPageRunLock {
+    private val current = kotlinx.coroutines.flow.MutableStateFlow<PanelTab?>(null)
+    private var wasBusy = false
+    val owner: kotlinx.coroutines.flow.StateFlow<PanelTab?> = current
+
+    fun blocked(tab: PanelTab, owner: PanelTab? = current.value): Boolean =
+        owner != null && tab in listOf(PanelTab.TASKS, PanelTab.REGULAR_WEEDING) && tab != owner
+
+    fun claim(tab: PanelTab, continuation: Boolean = false): Boolean =
+        (continuation && current.value == tab) || current.compareAndSet(null, tab)
+
+    fun release(tab: PanelTab) { current.compareAndSet(tab, null) }
+
+    /** 由页面后端订阅真实执行状态，兼容定时启动和应用返回前台。 */
+    suspend fun observe(states: kotlinx.coroutines.flow.StateFlow<com.aliothmoon.maameow.domain.state.MaaExecutionState>) {
+        states.collect { state ->
+            // 多个页面后端可同时订阅，同一结束事件只释放一次，避免清掉下一轮的新锁。
+            synchronized(this) {
+                val busy = state != com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE &&
+                    state != com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR
+                if (busy && current.value == null) {
+                    current.compareAndSet(null, if (com.aliothmoon.maameow.data.preferences.TaskChainState.executionState
+                        ?.isRegularWeeding == true) PanelTab.REGULAR_WEEDING else PanelTab.TASKS)
+                }
+                if (wasBusy && !busy) current.value = null
+                wasBusy = busy
+            }
+        }
+    }
 }
 
 @Stable

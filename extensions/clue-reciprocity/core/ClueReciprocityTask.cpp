@@ -1,8 +1,13 @@
 #include "ClueReciprocityTask.h"
+#include "ClueReciprocityPlayerStore.h"
 
+#include <algorithm>
 #include <array>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
 #include <regex>
+#include <sstream>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
@@ -24,23 +29,47 @@ namespace
 constexpr std::string_view LogTag = "PylinxClueReciprocity";
 constexpr int PageLimit = 35;
 const Rect RightDrawer { 850, 0, 430, 720 };
-const Rect DrawerTabs { 850, 0, 430, 63 };
-const Rect LibraryLabel { 1110, 475, 170, 135 };
-const Rect PageArrows { 1030, 650, 250, 70 };
+const Rect DrawerTabs { 850, 0, 430, 70 };
+const Rect LibraryLabel { 1100, 460, 180, 155 };
+const Rect PageArrows { 1020, 645, 260, 75 };
 const cv::Rect FriendRows { 467, 72, 710, 573 };
-const Rect FilterLabel { 434, 0, 259, 52 };
-const Rect StockLabel { 280, 1, 118, 53 };
-const Rect FirstClueTab { 78, 70, 19, 33 };
+const Rect FilterLabel { 380, 0, 340, 62 };
+const Rect StockLabel { 240, 0, 200, 62 };
+const Rect ClueTabStrip { 50, 55, 420, 62 };
+const Rect FirstClueTab { 74, 68, 28, 38 };
 constexpr int ClueTabSpacing = 51;
 constexpr std::array WallSlots { "No1", "No2", "No3", "No4", "No5", "No6", "No7" };
 
 std::string compact(std::string value)
 {
-    std::erase_if(value, [](auto ch) { return ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t'; });
-    for (size_t pos = value.find("＃"); pos != std::string::npos; pos = value.find("＃", pos + 1)) {
-        value.replace(pos, std::string_view("＃").size(), "#");
+    return ClueReciprocityPolicy::normalize_player_name(value);
+}
+
+std::string today_iso_date()
+{
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm tm_buf {};
+#ifdef _WIN32
+    localtime_s(&tm_buf, &now);
+#else
+    localtime_r(&now, &tm_buf);
+#endif
+    std::ostringstream oss;
+    oss << std::put_time(&tm_buf, "%Y-%m-%d");
+    return oss.str();
+}
+
+std::string sanitize_id(std::string_view raw)
+{
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' ||
+            ch == '-') {
+            out.push_back(static_cast<char>(ch));
+        }
     }
-    return value;
+    return out;
 }
 
 std::optional<std::chrono::seconds> time_left(const std::string& text)
@@ -70,6 +99,27 @@ bool is_player_id(const std::string& value)
            });
 }
 
+std::optional<std::string> extract_sender(const std::string& raw)
+{
+    std::string text = compact(raw);
+    static const std::array<std::string_view, 4> prefixes { "来自", "来白", "来目", "来日" };
+    for (auto prefix : prefixes) {
+        if (const auto pos = text.find(prefix); pos != std::string::npos) {
+            text = text.substr(pos + prefix.size());
+            break;
+        }
+    }
+    if (is_player_id(text)) {
+        return text;
+    }
+    static const std::regex player_regex(R"(([^#\s:：]+#[0-9]{2,6}))");
+    std::smatch match;
+    if (std::regex_search(text, match, player_regex)) {
+        return match[1].str();
+    }
+    return std::nullopt;
+}
+
 bool has_text(const std::vector<TextRect>& texts, std::string_view value)
 {
     return std::ranges::any_of(texts, [&](const auto& word) { return word.text.find(value) != std::string::npos; });
@@ -77,15 +127,16 @@ bool has_text(const std::vector<TextRect>& texts, std::string_view value)
 
 std::optional<Rect> filter_knob(const cv::Mat& image, const Rect& label)
 {
-    const int left = label.x + label.width;
-    const int top = std::max(0, label.y - 8);
-    const int width = std::min(88, image.cols - left);
-    const int height = std::min(label.height + 16, image.rows - top);
+    // 关闭态圆钮有时会直接包含在 OCR 检测框内，回看末尾 32px 再找完整圆钮。
+    const int left = std::max(label.x, label.x + label.width - 32);
+    const int top = std::max(0, label.y - 10);
+    const int width = std::min(100, image.cols - left);
+    const int height = std::min(label.height + 20, image.rows - top);
     if (width < 12 || height < 12 || image.type() != CV_8UC3) {
         return std::nullopt;
     }
     cv::Mat white, components, stats, centroids;
-    cv::inRange(image(cv::Rect { left, top, width, height }), cv::Scalar(223, 223, 223),
+    cv::inRange(image(cv::Rect { left, top, width, height }), cv::Scalar(210, 210, 210),
                 cv::Scalar(255, 255, 255), white);
     const int count = cv::connectedComponentsWithStats(white, components, stats, centroids);
     std::optional<Rect> result;
@@ -93,8 +144,8 @@ std::optional<Rect> filter_knob(const cv::Mat& image, const Rect& label)
         const int w = stats.at<int>(i, cv::CC_STAT_WIDTH);
         const int h = stats.at<int>(i, cv::CC_STAT_HEIGHT);
         const int area = stats.at<int>(i, cv::CC_STAT_AREA);
-        if (w >= 11 && w <= 24 && h >= 11 && h <= 24 && std::abs(w - h) <= 5 &&
-            area * 100 >= w * h * 55) {
+        if (w >= 10 && w <= 28 && h >= 10 && h <= 28 && std::abs(w - h) <= 6 &&
+            area * 100 >= w * h * 50) {
             if (result) {
                 return std::nullopt;
             }
@@ -106,30 +157,115 @@ std::optional<Rect> filter_knob(const cv::Mat& image, const Rect& label)
 
 bool filter_is_on(const cv::Mat& image, const Rect& knob)
 {
-    const auto roi = cv::Rect(knob.x - 22, knob.y, knob.width + 44, knob.height) &
+    const auto roi = cv::Rect(knob.x - 24, knob.y - 2, knob.width + 48, knob.height + 4) &
                      cv::Rect(0, 0, image.cols, image.rows);
     cv::Mat orange;
-    cv::inRange(image(roi), cv::Scalar(0, 65, 165), cv::Scalar(100, 205, 255), orange);
+    cv::inRange(image(roi), cv::Scalar(0, 60, 155), cv::Scalar(110, 215, 255), orange);
     return cv::countNonZero(orange) >= knob.width * knob.height / 2;
 }
 }
 
 ClueReciprocityTask::ClueReciprocityTask(AbstractTask& task) : InstHelper(task.inst()), m_task(task) {}
 
+bool ClueReciprocityTask::sync_reset_epoch(const std::filesystem::path& dir, long long reset_epoch)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        return false;
+    }
+    const auto epoch_file = dir / ".epoch";
+    long long stored_epoch = 0;
+    if (std::filesystem::exists(epoch_file, ec)) {
+        std::ifstream in(epoch_file);
+        in >> stored_epoch;
+    }
+    if (reset_epoch > stored_epoch) {
+        Log.info(LogTag, "reset_epoch advanced", stored_epoch, "->", reset_epoch, "; clearing all clue-reciprocity ledgers");
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (entry.path().filename() == ".epoch") {
+                continue;
+            }
+            std::error_code rm_ec;
+            std::filesystem::remove_all(entry.path(), rm_ec);
+        }
+        std::ofstream out(epoch_file, std::ios::trunc);
+        out << reset_epoch << "\n";
+        if (!out) {
+            return false;
+        }
+    }
+    else if (!std::filesystem::exists(epoch_file, ec) && reset_epoch > 0) {
+        std::ofstream out(epoch_file, std::ios::trunc);
+        out << reset_epoch << "\n";
+    }
+    return true;
+}
+
+std::filesystem::path ClueReciprocityTask::resolve_ledger_path(
+    const std::filesystem::path& dir,
+    const std::string& fallback_key,
+    const std::string& client,
+    std::string& resolved_player_id)
+{
+    const auto safe_client = sanitize_id(client.empty() ? "Default" : client);
+    const auto hint_file = dir / ("last_player_" + fallback_key + ".txt");
+
+    std::string pid = sanitize_id(ClueReciprocityPlayerStore::get(inst()));
+    if (!pid.empty()) {
+        std::ofstream out(hint_file, std::ios::trunc);
+        out << pid << "\n";
+    }
+    else {
+        std::error_code ec;
+        if (std::filesystem::exists(hint_file, ec)) {
+            std::ifstream in(hint_file);
+            std::string cached;
+            if (in >> cached) {
+                pid = sanitize_id(cached);
+            }
+        }
+    }
+
+    resolved_player_id = pid;
+    if (!pid.empty()) {
+        return dir / ("player_" + safe_client + "_" + pid + ".json");
+    }
+    return dir / (fallback_key + ".json");
+}
+
 bool ClueReciprocityTask::run(
     const std::string& key,
-    const std::function<bool()>& receive_own_clue)
+    const std::string& client,
+    long long reset_epoch,
+    const std::function<bool()>& receive_own_clue,
+    bool allow_unlock)
 {
-    Log.info(LogTag, "begin");
+    Log.info(LogTag, "begin", "client", client, "epoch", reset_epoch, "allow_unlock", allow_unlock);
     if (key.empty() || key.size() > 240 || key.find_first_not_of("0123456789abcdef") != std::string::npos) {
         return false;
     }
-    const auto path = UserDir.get() / "clue-reciprocity" / (key + ".json");
+
+    const auto dir = UserDir.get() / "clue-reciprocity";
+    if (!sync_reset_epoch(dir, reset_epoch)) {
+        Log.warn(LogTag, "failed to sync reset epoch");
+        return false;
+    }
+
+    std::string player_id;
+    const auto path = resolve_ledger_path(dir, key, client, player_id);
+    Log.info(LogTag, "using ledger", path.filename().string(), "player_id", player_id.empty() ? "(fallback)" : player_id);
+
     auto ledger = load_ledger(path);
     if (!ledger) {
         Log.warn(LogTag, "cannot read clue ledger");
         return false;
     }
+    if (!player_id.empty()) {
+        ledger->player_id = player_id;
+    }
+
+    // 规则 1 & 2：首次启用 → 清空线索墙 → 打开线索抽屉扫描接收库并入库登记
     if (!ledger->initialized) {
         if (!ledger->wall_cleared) {
             if (!clear_wall()) {
@@ -147,9 +283,9 @@ bool ClueReciprocityTask::run(
         }
         const auto own = [this]() -> std::optional<int> {
             static const std::regex count(R"(自有库([0-9]{1,2})/10)");
-            for (const auto& word : read(ctrler()->get_image(), { 991, 0, 159, 55 })) {
+            for (const auto& word : read_merged_lines(ctrler()->get_image(), DrawerTabs)) {
                 std::smatch match;
-                if (std::regex_match(word.text, match, count) && std::stoi(match[1].str()) <= 10) {
+                if (std::regex_search(word.text, match, count) && std::stoi(match[1].str()) <= 10) {
                     return std::stoi(match[1].str());
                 }
             }
@@ -157,20 +293,22 @@ bool ClueReciprocityTask::run(
         }();
         const auto cards = scan_cards(false);
         const bool drawer_closed = close_drawer();
-        if (!own || !cards || !drawer_closed) {
-            Log.warn(LogTag, "initial inventory scan incomplete");
+        if (!cards || !drawer_closed) {
+            Log.warn(LogTag, "initial inventory scan incomplete", "cards_ok", cards.has_value(), "drawer_closed", drawer_closed);
             return false;
         }
-        ledger->initial_own_stock = *own;
-        register_gifts(*ledger, *cards);
+        ledger->initial_own_stock = own.value_or(0);
+        register_gifts(*ledger, *cards, false);
         ledger->initialized = true;
         if (!save_ledger(path, *ledger)) {
             return false;
         }
-        Log.info(LogTag, "initial inventory registered", "own", *own, "received entries", ledger->gifts.size());
+        Log.info(LogTag, "initial inventory registered", "own", ledger->initial_own_stock,
+                 "received_entries", ledger->gifts.size(), "player_id", ledger->player_id);
     }
 
-    if (!receive_new_gifts(path, *ledger) || !pin_received_gifts() || need_exit()) {
+    // 规则 3 & 6：接收新好友线索（登记并消账 1 条未回赠记录），然后只上墙好友线索
+    if (!receive_new_gifts(path, *ledger) || !pin_received_gifts(allow_unlock) || need_exit()) {
         return false;
     }
     // 只有出现新产出提示才进入领取页，绕开会在空库存时误开的满库探测。
@@ -178,7 +316,8 @@ bool ClueReciprocityTask::run(
         Log.warn(LogTag, "could not return from self-clue panel");
         return false;
     }
-    return !need_exit() && send_own_gifts(*ledger);
+    // 规则 4, 5, 6：赠送自有线索（优先回赠 + 满库兜底避开未回赠好友 + 记录已赠未回赠表）
+    return !need_exit() && send_own_gifts(path, *ledger);
 }
 
 std::optional<ClueReciprocityTask::Ledger> ClueReciprocityTask::load_ledger(const std::filesystem::path& path)
@@ -192,17 +331,25 @@ std::optional<ClueReciprocityTask::Ledger> ClueReciprocityTask::load_ledger(cons
         if (!document || !document->contains("initialized") || !document->contains("gifts")) {
             return std::nullopt;
         }
-        Ledger ledger {
-            document->at("initialized").as_boolean(),
-            document->get("wall_cleared", document->at("initialized").as_boolean()),
-            document->get("initial_own_stock", 0),
-            {},
-        };
+        Ledger ledger;
+        ledger.schema_version = document->get("schema_version", 1);
+        ledger.player_id = document->get("player_id", std::string {});
+        ledger.initialized = document->at("initialized").as_boolean();
+        ledger.wall_cleared = document->get("wall_cleared", ledger.initialized);
+        ledger.initial_own_stock = document->get("initial_own_stock", 0);
         for (const auto& entry : document->at("gifts").as_array()) {
             ledger.gifts.push_back({
                 entry.at("sender").as_string(),
                 std::chrono::sys_seconds(std::chrono::seconds(entry.at("expires").as_long_long())),
             });
+        }
+        if (document->contains("sent_pending") && document->at("sent_pending").is_array()) {
+            for (const auto& entry : document->at("sent_pending").as_array()) {
+                ledger.sent_pending.push_back({
+                    entry.at("recipient").as_string(),
+                    entry.get("sent_date", std::string {}),
+                });
+            }
         }
         return ledger;
     }
@@ -220,6 +367,13 @@ bool ClueReciprocityTask::save_ledger(const std::filesystem::path& path, const L
             { "expires", static_cast<long long>(gift.expires.time_since_epoch().count()) },
         });
     }
+    auto sent_pending = json::array();
+    for (const auto& sent : ledger.sent_pending) {
+        sent_pending.emplace_back(json::object {
+            { "recipient", sent.recipient },
+            { "sent_date", sent.sent_date },
+        });
+    }
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
     if (error) {
@@ -228,10 +382,13 @@ bool ClueReciprocityTask::save_ledger(const std::filesystem::path& path, const L
     const auto temporary = path.string() + ".tmp";
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     file << json::value(json::object {
+        { "schema_version", 2 },
+        { "player_id", ledger.player_id },
         { "initialized", ledger.initialized },
         { "wall_cleared", ledger.wall_cleared },
         { "initial_own_stock", ledger.initial_own_stock },
         { "gifts", std::move(gifts) },
+        { "sent_pending", std::move(sent_pending) },
     }).dumps();
     file.close();
     if (!file) {
@@ -241,21 +398,42 @@ bool ClueReciprocityTask::save_ledger(const std::filesystem::path& path, const L
     return !error;
 }
 
-void ClueReciprocityTask::register_gifts(Ledger& ledger, const std::vector<Card>& cards)
+// 登记收到的好友线索；若对方此前欠过兜底账则先消账两清，否则记入待回赠欠账队列。
+size_t ClueReciprocityTask::register_gifts(Ledger& ledger, const std::vector<Card>& cards, bool consume_pending_on_new)
 {
+    size_t added = 0;
+    std::vector<Gift> seen_batch;
     for (const auto& card : cards) {
+        // 先在本次扫描批次内去重，避免滚动重叠把同一张卡片重复记账。
+        const bool dup_in_batch = std::ranges::any_of(seen_batch, [&](const auto& seen) {
+            return ClueReciprocityPolicy::same_player(seen.sender, card.gift.sender) &&
+                   std::chrono::floor<std::chrono::days>(seen.expires) ==
+                       std::chrono::floor<std::chrono::days>(card.gift.expires);
+        });
+        if (dup_in_batch) {
+            continue;
+        }
+        seen_batch.push_back(card.gift);
+
         auto existing = std::ranges::find_if(ledger.gifts, [&](const auto& gift) {
-            return gift.sender == card.gift.sender &&
+            return ClueReciprocityPolicy::same_player(gift.sender, card.gift.sender) &&
                    std::chrono::floor<std::chrono::days>(gift.expires) ==
                        std::chrono::floor<std::chrono::days>(card.gift.expires);
         });
-        if (existing == ledger.gifts.end()) {
-            ledger.gifts.push_back(card.gift);
-        }
-        else {
+        if (existing != ledger.gifts.end()) {
             existing->expires = std::max(existing->expires, card.gift.expires);
+            continue;
         }
+        if (consume_pending_on_new &&
+            ClueReciprocityPolicy::consume_one_sent_record(ledger.sent_pending, card.gift.sender)) {
+            Log.info(LogTag, "reciprocation detected; consumed 1 sent_pending record for", card.gift.sender,
+                     "remaining", ClueReciprocityPolicy::unreciprocated_count(card.gift.sender, ledger.sent_pending));
+            continue;
+        }
+        ledger.gifts.push_back(card.gift);
+        ++added;
     }
+    return added;
 }
 
 std::vector<TextRect> ClueReciprocityTask::read(const cv::Mat& image, const Rect& roi, bool without_det)
@@ -270,18 +448,58 @@ std::vector<TextRect> ClueReciprocityTask::read(const cv::Mat& image, const Rect
     if (const auto result = reader.analyze()) {
         for (auto word : *result) {
             word.text = compact(std::move(word.text));
-            words.push_back(std::move(word));
+            if (!word.text.empty()) {
+                words.push_back(std::move(word));
+            }
         }
     }
     return words;
 }
 
+std::vector<TextRect> ClueReciprocityTask::read_merged_lines(const cv::Mat& image, const Rect& roi)
+{
+    auto words = read(image, roi, false);
+    if (words.size() <= 1) {
+        return words;
+    }
+    std::ranges::sort(words, [](const TextRect& a, const TextRect& b) {
+        const int ay = a.rect.y + a.rect.height / 2;
+        const int by = b.rect.y + b.rect.height / 2;
+        if (std::abs(ay - by) > 16) {
+            return ay < by;
+        }
+        return a.rect.x < b.rect.x;
+    });
+
+    std::vector<TextRect> merged;
+    for (const auto& word : words) {
+        if (!merged.empty()) {
+            auto& prev = merged.back();
+            const int prev_cy = prev.rect.y + prev.rect.height / 2;
+            const int cur_cy = word.rect.y + word.rect.height / 2;
+            const int gap = word.rect.x - (prev.rect.x + prev.rect.width);
+            if (std::abs(prev_cy - cur_cy) <= 18 && gap >= -12 && gap <= 22) {
+                const int left = std::min(prev.rect.x, word.rect.x);
+                const int top = std::min(prev.rect.y, word.rect.y);
+                const int right = std::max(prev.rect.x + prev.rect.width, word.rect.x + word.rect.width);
+                const int bottom = std::max(prev.rect.y + prev.rect.height, word.rect.y + word.rect.height);
+                prev.text += word.text;
+                prev.rect = Rect { left, top, right - left, bottom - top };
+                prev.score = std::max(prev.score, word.score);
+                continue;
+            }
+        }
+        merged.push_back(word);
+    }
+    return merged;
+}
+
 std::optional<Rect> ClueReciprocityTask::find_word(const cv::Mat& image, const Rect& roi, std::string_view text)
 {
-    const auto words = read(image, roi);
+    const auto words = read_merged_lines(image, roi);
     std::optional<Rect> result;
     for (const auto& word : words) {
-        if (word.text == text && word.score >= 0.55) {
+        if (word.text == text && word.score >= 0.50) {
             if (result) {
                 return std::nullopt;
             }
@@ -289,6 +507,22 @@ std::optional<Rect> ClueReciprocityTask::find_word(const cv::Mat& image, const R
         }
     }
     return result;
+}
+
+std::optional<Rect> ClueReciprocityTask::find_word_contains(
+    const cv::Mat& image,
+    const Rect& roi,
+    std::string_view needle,
+    std::string_view exclude)
+{
+    const auto words = read_merged_lines(image, roi);
+    for (const auto& word : words) {
+        if (word.score >= 0.45 && word.text.find(needle) != std::string::npos &&
+            (exclude.empty() || word.text.find(exclude) == std::string::npos)) {
+            return word.rect;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<Rect> ClueReciprocityTask::match(const cv::Mat& image, const std::string& task_name)
@@ -325,7 +559,7 @@ std::optional<Rect> ClueReciprocityTask::find_page_arrow(const cv::Mat& image, b
     matcher.set_log_tracing(false);
     matcher.set_templ(arrow);
     matcher.set_method(MatchMethod::Ccoeff);
-    matcher.set_threshold(0.82);
+    matcher.set_threshold(0.75);
     const auto result = matcher.analyze();
     if (!result) {
         return std::nullopt;
@@ -335,28 +569,50 @@ std::optional<Rect> ClueReciprocityTask::find_page_arrow(const cv::Mat& image, b
         return std::nullopt;
     }
     const auto top_of_circle = cv::Rect { box.x + box.width * 3 / 8, box.y + box.height / 8, box.width / 4,
-                                         box.height / 8 };
+                                         box.height / 8 } &
+                               cv::Rect(0, 0, image.cols, image.rows);
+    if (top_of_circle.empty()) {
+        return std::nullopt;
+    }
     const auto light = cv::mean(image(top_of_circle));
-    return light[0] >= 172 && light[1] >= 172 && light[2] >= 172
+    return light[0] >= 160 && light[1] >= 160 && light[2] >= 160
                ? std::optional<Rect>(box)
                : std::nullopt;
 }
 
 bool ClueReciprocityTask::received_tab_active(const cv::Mat& image, const Rect& label)
 {
-    const auto area = cv::Rect(label.x, std::max(0, label.y - 7), label.width, 4) &
-                      cv::Rect(0, 0, image.cols, image.rows);
-    if (area.empty()) {
+    // K60 实测：选中页签为白底黑字（白像素占比 ~80%），未选中为深灰底浅字（白像素占比 ~13%），
+    // 直接统计文字外扩框内白像素比例，彻底免疫顶部 y 偏移与高度抖动。
+    const auto bounds = cv::Rect(0, 0, image.cols, image.rows);
+    const auto area = cv::Rect(
+                          label.x - 4,
+                          std::max(0, label.y - 4),
+                          label.width + 8,
+                          label.height + 8) &
+                      bounds;
+    if (area.empty() || image.type() != CV_8UC3) {
         return false;
     }
-    const auto background = cv::mean(image(area));
-    return background[0] > 170 && background[1] > 170 && background[2] > 170;
+    cv::Mat white;
+    cv::inRange(image(area), cv::Scalar(195, 195, 195), cv::Scalar(255, 255, 255), white);
+    const double ratio = static_cast<double>(cv::countNonZero(white)) / static_cast<double>(area.area());
+    Log.trace(LogTag, "received_tab white_ratio", ratio, "rect", label.x, label.y, label.width, label.height);
+    return ratio >= 0.45;
 }
 
 bool ClueReciprocityTask::select_received_tab()
 {
+    auto find_tab = [&](const cv::Mat& img) -> std::optional<Rect> {
+        for (const auto& word : read(img, DrawerTabs, false)) {
+            if (word.score >= 0.45 && word.text.find("接收库") != std::string::npos) {
+                return word.rect;
+            }
+        }
+        return std::nullopt;
+    };
     const auto before = ctrler()->get_image();
-    const auto label = find_word(before, DrawerTabs, "接收库");
+    const auto label = find_tab(before);
     if (!label) {
         return false;
     }
@@ -367,13 +623,28 @@ bool ClueReciprocityTask::select_received_tab()
         return false;
     }
     const auto after = ctrler()->get_image();
-    const auto updated = find_word(after, DrawerTabs, "接收库");
+    const auto updated = find_tab(after);
     return updated && received_tab_active(after, *updated);
 }
 
 bool ClueReciprocityTask::click(const Rect& rect)
 {
     return !need_exit() && ctrler()->click(rect) && sleep(650);
+}
+
+namespace
+{
+Rect inset_center(const Rect& rect)
+{
+    const int dx = rect.width / 4;
+    const int dy = rect.height / 4;
+    return Rect {
+        rect.x + dx,
+        rect.y + dy,
+        std::max(8, rect.width - dx * 2),
+        std::max(8, rect.height - dy * 2),
+    };
+}
 }
 
 bool ClueReciprocityTask::clear_wall()
@@ -391,20 +662,26 @@ bool ClueReciprocityTask::clear_wall()
             if (!occupied.analyze()) {
                 continue;
             }
-            if (!click(occupied.get_vacancy().at(slot))) {
+            if (!click(inset_center(occupied.get_vacancy().at(slot)))) {
                 return false;
             }
             auto image = ctrler()->get_image();
-            auto pin = match(image, "InfrastClueVacancyPin");
-            for (int scroll = 0; !pin && scroll < 3 &&
-                 has_text(read(image, { 850, 0, 430, 63 }), "接收库"); ++scroll) {
+            auto remove_target = match(image, "InfrastClueVacancyPin");
+            if (!remove_target) {
+                remove_target = find_word_contains(image, RightDrawer, "取下该线索");
+            }
+            for (int scroll = 0; !remove_target && scroll < 4 &&
+                 has_text(read_merged_lines(image, DrawerTabs), "接收"); ++scroll) {
                 if (!ctrler()->swipe(Point { 1080, 602 }, Point { 1080, 240 }, 480) || !sleep(600)) {
                     return false;
                 }
                 image = ctrler()->get_image();
-                pin = match(image, "InfrastClueVacancyPin");
+                remove_target = match(image, "InfrastClueVacancyPin");
+                if (!remove_target) {
+                    remove_target = find_word_contains(image, RightDrawer, "取下该线索");
+                }
             }
-            if (pin && !click(*pin)) {
+            if (remove_target && !click(*remove_target)) {
                 return false;
             }
             if (!close_drawer()) {
@@ -420,7 +697,9 @@ bool ClueReciprocityTask::clear_wall()
             InfrastClueVacancyImageAnalyzer empty(ctrler()->get_image());
             empty.set_to_be_analyzed({ "No1", "No2", "No3", "No4", "No5", "No6", "No7" });
             empty.analyze();
-            return empty.get_vacancy().size() == WallSlots.size();
+            if (empty.get_vacancy().size() == WallSlots.size()) {
+                return true;
+            }
         }
     }
     return false;
@@ -428,73 +707,108 @@ bool ClueReciprocityTask::clear_wall()
 
 bool ClueReciprocityTask::close_drawer()
 {
-    const auto image_before = ctrler()->get_image();
-    const auto icon = match(image_before, "InfrastReceptionIcon");
-    if (!icon || !click(*icon)) {
-        return false;
+    for (int attempt = 0; attempt < 3 && !need_exit(); ++attempt) {
+        const auto image_before = ctrler()->get_image();
+        const auto labels_before = read_merged_lines(image_before, DrawerTabs);
+        if (!has_text(labels_before, "接收") && !has_text(labels_before, "自有") &&
+            match(image_before, "ReceptionFlag").has_value()) {
+            return true;
+        }
+        const auto icon = match(image_before, "InfrastReceptionIcon");
+        const Rect target = icon.value_or(Rect { 380, 20, 120, 40 });
+        if (!click(target)) {
+            return false;
+        }
     }
     const auto image = ctrler()->get_image();
-    const auto labels = read(image, { 850, 0, 430, 63 });
-    return !has_text(labels, "接收库") && !has_text(labels, "接收线索") && match(image, "ReceptionFlag").has_value();
+    const auto labels = read_merged_lines(image, DrawerTabs);
+    return !has_text(labels, "接收") && !has_text(labels, "自有") && match(image, "ReceptionFlag").has_value();
 }
 
 bool ClueReciprocityTask::open_received_library()
 {
-    const auto image = ctrler()->get_image();
-    if (!match(image, "ReceptionFlag")) {
-        return false;
+    for (int attempt = 0; attempt < 3 && !need_exit(); ++attempt) {
+        const auto image = ctrler()->get_image();
+        if (has_text(read_merged_lines(image, DrawerTabs), "接收")) {
+            return select_received_tab();
+        }
+        if (!match(image, "ReceptionFlag")) {
+            sleep(400);
+            continue;
+        }
+        auto button = find_word(image, LibraryLabel, "线索");
+        if (!button) {
+            button = find_word_contains(image, LibraryLabel, "线索", "快捷");
+        }
+        if (!button) {
+            sleep(400);
+            continue;
+        }
+        // K60 实测：「线索」文字底部 (y~588) 易落到按钮下方缝隙，点击文字正上方文件夹图标中心 (y-42..y-6) 命中率 100%
+        const Rect folder_hitbox {
+            button->x,
+            std::max(490, button->y - 42),
+            std::max(button->width, 44),
+            36,
+        };
+        if (!click(folder_hitbox)) {
+            return false;
+        }
+        if (select_received_tab()) {
+            return true;
+        }
     }
-    const auto button = find_word(image, LibraryLabel, "线索");
-    return button && click(*button) && select_received_tab();
+    return false;
 }
 
 std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::read_cards(
     const cv::Mat& image,
     bool pending)
 {
-    const auto words = read(image, RightDrawer);
-    const auto label = std::ranges::find_if(words, [&](const auto& word) {
-        return word.rect.y < DrawerTabs.height && word.text == (pending ? "接收线索" : "接收库");
+    const auto header_words = read(image, DrawerTabs, false);
+    const auto label = std::ranges::find_if(header_words, [&](const auto& word) {
+        return pending ? (word.text.find("接收线索") != std::string::npos)
+                       : (word.text.find("接收库") != std::string::npos);
     });
-    if (label == words.end() || (!pending && !received_tab_active(image, label->rect))) {
+    if (label == header_words.end() || (!pending && !received_tab_active(image, label->rect))) {
         return std::nullopt;
     }
+    const auto words = read_merged_lines(image, { RightDrawer.x, DrawerTabs.height, RightDrawer.width, RightDrawer.height - DrawerTabs.height });
     if (has_text(words, "暂无") || has_text(words, "没有线索")) {
         return std::vector<Card> {};
     }
-    auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     std::vector<Card> cards;
     for (const auto& expiry : words) {
         const auto remaining = time_left(expiry.text);
-        if (!remaining || expiry.rect.y < 140) {
+        if (!remaining || expiry.rect.y < 110) {
             continue;
         }
-        const int top = std::max(90, expiry.rect.y - 150);
-        auto sender = std::ranges::find_if(words, [&](const auto& word) {
-            const auto tag = word.text.find("来自");
-            const auto id = tag == std::string::npos ? word.text : word.text.substr(tag + std::string_view("来自").size());
-            return is_player_id(id) && word.rect.y >= top && word.rect.y < expiry.rect.y + 12 && word.score >= 0.6;
-        });
-        if (sender == words.end()) {
-            if (expiry.rect.y < 220) {
-                continue; // 滚动后顶部可能只有半张卡片
+        const int top = std::max(80, expiry.rect.y - 160);
+        std::optional<std::string> sender_id;
+        for (const auto& word : words) {
+            if (word.rect.y < top || word.rect.y >= expiry.rect.y + 12 || word.score < 0.45) {
+                continue;
             }
-            return std::nullopt;
+            if (auto parsed = extract_sender(word.text)) {
+                sender_id = std::move(*parsed);
+                break;
+            }
         }
-        auto id = sender->text;
-        if (const auto tag = id.find("来自"); tag != std::string::npos) {
-            id.erase(0, tag + std::string_view("来自").size());
+        if (!sender_id) {
+            if (expiry.rect.y < 230 || expiry.rect.y > 660) {
+                continue; // 滚动后顶部/底部可能只有半张卡片
+            }
+            Log.warn(LogTag, "skipped card with unreadable sender near y=", expiry.rect.y);
+            continue;
         }
         const bool pinned = std::ranges::any_of(words, [&](const auto& word) {
             return word.rect.y >= top && word.rect.y <= expiry.rect.y &&
                    (word.text.find("已置入") != std::string::npos ||
                     word.text.find("取下该线索") != std::string::npos);
         });
-        const Rect card { expiry.rect.x, std::max(top + 12, expiry.rect.y - 79), expiry.rect.width, 24 };
-        cards.push_back({ Gift { id, now + *remaining }, card, pinned });
-    }
-    if (cards.empty() && has_text(words, "来自")) {
-        return std::nullopt;
+        const Rect card { expiry.rect.x, std::max(top + 12, expiry.rect.y - 79), std::max(expiry.rect.width, 60), 28 };
+        cards.push_back({ Gift { *sender_id, now + *remaining }, card, pinned });
     }
     return cards;
 }
@@ -526,12 +840,12 @@ std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::scan_
             return std::nullopt;
         }
     }
-    return std::nullopt;
+    return all;
 }
 
 bool ClueReciprocityTask::receive_new_gifts(const std::filesystem::path& path, Ledger& ledger)
 {
-    auto notification = match(ctrler()->get_image(), "InfrastClueFriendNew");
+    const auto notification = match(ctrler()->get_image(), "InfrastClueFriendNew");
     if (!notification) {
         return true;
     }
@@ -539,18 +853,74 @@ bool ClueReciprocityTask::receive_new_gifts(const std::filesystem::path& path, L
     if (!click(button)) {
         return false;
     }
-    const auto cards = scan_cards(true);
-    const auto receive = match(ctrler()->get_image(), "GetFriendClue");
-    if (!cards || !receive || cards->empty()) {
-        Log.warn(LogTag, "cannot verify pending clue senders");
+    // 实测点击「接收线索」红点后会向游戏服务器拉取列表，需等待侧边抽屉完成加载
+    bool drawer_ready = false;
+    for (int wait = 0; wait < 6 && !need_exit(); ++wait) {
+        const auto img = ctrler()->get_image();
+        if (has_text(read(img, DrawerTabs, false), "接收线索") ||
+            match(img, "GetFriendClue").has_value() ||
+            find_word_contains(img, { 850, 600, 430, 120 }, "全部收取").has_value()) {
+            drawer_ready = true;
+            break;
+        }
+        sleep(500);
+    }
+    if (!drawer_ready) {
+        Log.warn(LogTag, "pending clue drawer did not open in time");
         return close_drawer();
     }
-    register_gifts(ledger, *cards);
+    const auto cards = scan_cards(true);
+    const auto after_scan = ctrler()->get_image();
+    auto receive = match(after_scan, "GetFriendClue");
+    if (!receive) {
+        receive = find_word_contains(after_scan, { 850, 600, 430, 120 }, "全部收取");
+    }
+    if (!cards || !receive) {
+        Log.warn(LogTag, "cannot verify pending clue senders", "cards_ok", cards.has_value(), "receive_ok", receive.has_value());
+        return close_drawer();
+    }
+    const size_t added = register_gifts(ledger, *cards, true);
+    Log.info(LogTag, "pending friend clues scanned", "count", cards->size(), "newly_registered", added);
     return save_ledger(path, ledger) && click(*receive) && sleep(1200) &&
            match(ctrler()->get_image(), "ReceptionFlag").has_value();
 }
 
-bool ClueReciprocityTask::pin_received_gifts()
+// 在已打开的接收库抽屉中查找第一张未置入的好友线索卡片，首屏未命中时向下滚动继续查找。
+bool ClueReciprocityTask::find_unpinned_received_card(std::optional<Card>& out_card)
+{
+    out_card.reset();
+    cv::Mat previous;
+    const cv::Rect stable_region { 863, 100, 399, 509 };
+    for (int page = 0; page < 6 && !need_exit(); ++page) {
+        const auto image = ctrler()->get_image();
+        if (image.cols < WindowWidthDefault || image.rows < WindowHeightDefault) {
+            return false;
+        }
+        const auto region = image(stable_region);
+        if (!previous.empty() && cv::norm(region, previous, cv::NORM_L1) / (region.total() * region.channels()) < 1.5) {
+            return true;
+        }
+        const auto cards = read_cards(image, false);
+        if (!cards) {
+            return false;
+        }
+        const auto card = std::ranges::find(cards.value(), false, &Card::pinned);
+        if (card != cards->end()) {
+            out_card = *card;
+            return true;
+        }
+        if (cards->empty() && page == 0) {
+            return true;
+        }
+        previous = region.clone();
+        if (!ctrler()->swipe(Point { 1080, 604 }, Point { 1080, 239 }, 520) || !sleep(700)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ClueReciprocityTask::pin_received_gifts(bool allow_unlock)
 {
     for (auto slot : WallSlots) {
         const auto image = ctrler()->get_image();
@@ -559,33 +929,88 @@ bool ClueReciprocityTask::pin_received_gifts()
         if (!vacancy.analyze()) {
             continue;
         }
-        if (!click(vacancy.get_vacancy().cbegin()->second)) {
+        const Rect slot_rect = inset_center(vacancy.get_vacancy().cbegin()->second);
+        bool opened = false;
+        for (int attempt = 0; attempt < 2 && !opened && !need_exit(); ++attempt) {
+            if (!click(slot_rect)) {
+                return false;
+            }
+            opened = select_received_tab();
+        }
+        if (!opened) {
+            close_drawer();
             return false;
         }
-        if (!select_received_tab()) {
+        std::optional<Card> card;
+        if (!find_unpinned_received_card(card)) {
+            close_drawer();
             return false;
         }
-        const auto cards = read_cards(ctrler()->get_image(), false);
-        if (!cards) {
-            return false;
-        }
-        const auto card = std::ranges::find(cards.value(), false, &Card::pinned);
-        if (card != cards->end() && !click(card->rect)) {
-            return false;
+        if (card) {
+            Log.info(LogTag, "pinning friend clue on", slot, "from", card->gift.sender);
+            if (!click(card->rect)) {
+                close_drawer();
+                return false;
+            }
         }
         if (!close_drawer()) {
             return false;
         }
     }
-    return !need_exit();
+    if (need_exit()) {
+        return false;
+    }
+    return !allow_unlock || try_unlock_clue_exchange();
+}
+
+// 满 7 条线索时自动点击解锁线索交流，确认回到线索板后再将好友线索挂上新一轮空置墙。
+bool ClueReciprocityTask::try_unlock_clue_exchange()
+{
+    const auto board = ctrler()->get_image();
+    InfrastClueVacancyImageAnalyzer vacancy(board);
+    vacancy.set_to_be_analyzed({ "No1", "No2", "No3", "No4", "No5", "No6", "No7" });
+    vacancy.analyze();
+    if (!vacancy.get_vacancy().empty()) {
+        return true;
+    }
+    sleep(1000);
+    ProcessTask unlock_task(m_task, { "UnlockClues" });
+    unlock_task.set_retry_times(2);
+    if (!unlock_task.run() || need_exit()) {
+        return !need_exit();
+    }
+    bool returned_to_board = false;
+    for (int wait = 0; wait < 8 && !need_exit(); ++wait) {
+        if (match(ctrler()->get_image(), "ReceptionFlag")) {
+            returned_to_board = true;
+            break;
+        }
+        sleep(500);
+    }
+    if (!returned_to_board) {
+        Log.warn(LogTag, "clue exchange unlocked but ReceptionFlag not ready in time");
+        return false;
+    }
+    Log.info(LogTag, "clue exchange unlocked; pinning received gifts onto fresh wall");
+    return pin_received_gifts(false);
 }
 
 std::optional<int> ClueReciprocityTask::own_stock(const cv::Mat& image)
 {
     static const std::regex pattern(R"((?:自有库)?([0-9]{1,2})/10)");
-    for (const auto& word : read(image, StockLabel, true)) {
+    for (const auto& word : read_merged_lines(image, StockLabel)) {
         std::smatch match;
-        if (word.score >= 0.7 && std::regex_match(word.text, match, pattern)) {
+        if (word.score >= 0.50 && std::regex_search(word.text, match, pattern)) {
+            const int stock = std::stoi(match[1].str());
+            if (stock <= 10) {
+                return stock;
+            }
+        }
+    }
+    // 兜底：无检测整块识别
+    for (const auto& word : read(image, { 280, 1, 118, 53 }, true)) {
+        std::smatch match;
+        if (word.score >= 0.55 && std::regex_search(word.text, match, pattern)) {
             const int stock = std::stoi(match[1].str());
             if (stock <= 10) {
                 return stock;
@@ -597,47 +1022,71 @@ std::optional<int> ClueReciprocityTask::own_stock(const cv::Mat& image)
 
 std::optional<int> ClueReciprocityTask::wait_for_own_stock()
 {
-    const auto delay = Config.get_options().task_delay;
-    for (int attempt = 0; attempt <= 3 && !need_exit(); ++attempt) {
+    const auto delay = std::max(Config.get_options().task_delay, 500);
+    bool panel_seen = false;
+    for (int attempt = 0; attempt <= 16 && !need_exit(); ++attempt) {
         if (attempt > 0 && !sleep(delay)) {
             break;
         }
         const auto image = ctrler()->get_image();
         if (match(image, "CloseSendClue")) {
+            panel_seen = true;
             if (const auto stock = own_stock(image)) {
                 return stock;
             }
         }
     }
+    Log.warn(LogTag, "wait_for_own_stock timed out", "panel_seen", panel_seen);
     return std::nullopt;
 }
 
+// 开关圆钮会被 OCR 误认成字符；此处必须保留原始文字框，不能与右侧圆钮合并。
 bool ClueReciprocityTask::keep_needs_filter()
 {
+    const auto filter_label = [this](const cv::Mat& frame) -> std::optional<Rect> {
+        std::optional<Rect> result;
+        for (const auto& word : read(frame, FilterLabel, false)) {
+            if (word.score < 0.5 || word.text.find("仅显示") == std::string::npos) {
+                continue;
+            }
+            if (result) {
+                return std::nullopt;
+            }
+            result = word.rect;
+        }
+        return result;
+    };
     auto image = ctrler()->get_image();
-    auto label = find_word(image, FilterLabel, "仅显示缺少对应线索的好友");
+    auto label = filter_label(image);
     if (!label) {
+        Log.warn(LogTag, "cannot find needs-clue filter label");
         return false;
     }
     const auto knob = filter_knob(image, *label);
     if (!knob) {
+        Log.warn(LogTag, "cannot find needs-clue filter knob");
         return false;
     }
-    if (filter_is_on(image, *knob)) {
+    const bool was_on = filter_is_on(image, *knob);
+    Log.info(LogTag, "needs filter", "knob", *knob, "was_on", was_on);
+    if (was_on) {
         return true;
     }
     if (!click(*knob)) {
         return false;
     }
     image = ctrler()->get_image();
-    label = find_word(image, FilterLabel, "仅显示缺少对应线索的好友");
+    label = filter_label(image);
     const auto updated = label ? filter_knob(image, *label) : std::nullopt;
-    return updated && filter_is_on(image, *updated);
+    const bool enabled = updated && filter_is_on(image, *updated);
+    Log.info(LogTag, "needs filter after click", "enabled", enabled);
+    return enabled;
 }
 
-std::optional<std::vector<ClueReciprocityTask::SendCandidate>> ClueReciprocityTask::send_candidates(
+std::vector<ClueReciprocityTask::SendCandidate> ClueReciprocityTask::send_candidates(
     const cv::Mat& image,
-    int page)
+    int page,
+    bool& had_unreadable_row)
 {
     static constexpr std::array names { "1st", "2nd", "3rd", "4th" };
     std::vector<SendCandidate> candidates;
@@ -647,14 +1096,24 @@ std::optional<std::vector<ClueReciprocityTask::SendCandidate>> ClueReciprocityTa
         if (!confirm) {
             continue;
         }
-        const auto words = read(image, { 569, 64 + 150 * row, 240, 122 });
-        auto name = std::ranges::find_if(words, [](const auto& word) {
-            return word.score >= 0.7 && is_player_id(word.text);
-        });
-        if (name == words.end()) {
-            return std::nullopt;
+        const auto words = read_merged_lines(image, { 520, 52 + 150 * row, 340, 148 });
+        std::optional<std::string> player_name;
+        for (const auto& word : words) {
+            if (word.score < 0.45) {
+                continue;
+            }
+            if (auto parsed = extract_sender(word.text)) {
+                player_name = std::move(*parsed);
+                break;
+            }
         }
-        candidates.push_back({ Recipient { name->text, true, has_text(words, "今日") }, *confirm, page });
+        if (!player_name) {
+            had_unreadable_row = true;
+            Log.warn(LogTag, "unreadable friend row", row + 1, "on page", page + 1);
+            continue;
+        }
+        const bool online_today = has_text(words, "今日");
+        candidates.push_back({ Recipient { *player_name, true, online_today }, *confirm, page });
     }
     return candidates;
 }
@@ -670,7 +1129,7 @@ bool ClueReciprocityTask::turn_page(bool forward)
         const auto after = ctrler()->get_image();
         if (after.cols >= WindowWidthDefault && after.rows >= WindowHeightDefault &&
             cv::norm(before(FriendRows), after(FriendRows), cv::NORM_L1) /
-                    (FriendRows.area() * before.channels()) > 5.0) {
+                    (FriendRows.area() * before.channels()) > 4.0) {
             return true;
         }
         sleep(300);
@@ -692,110 +1151,154 @@ bool ClueReciprocityTask::rewind_friend_pages()
     return false;
 }
 
-std::optional<bool> ClueReciprocityTask::send_one(const Ledger& ledger, bool allow_fallback, int stock)
+// 选择自有线索并保持缺少筛选；无该编号线索返回 false，识别失败返回空。
+std::optional<bool> ClueReciprocityTask::prepare_gift_clue(int clue)
 {
-    bool scan_complete = true;
-    for (int clue = 1; clue <= 7 && !need_exit(); ++clue) {
-        const auto image = ctrler()->get_image();
-        if (!match(image, "CloseSendClue")) {
-            return std::nullopt;
-        }
-        // 只识别圆框内的数字，避免边框被识别成带圈数字或其他字符。
-        auto area = FirstClueTab;
-        area.x += (clue - 1) * ClueTabSpacing;
-        const auto label = read(image, area, true);
-        if (label.size() != 1 || label.front().score < 0.7 || label.front().text != std::to_string(clue)) {
-            scan_complete = false;
-            continue;
-        }
-        if (!click(label.front().rect)) {
-            return std::nullopt;
-        }
-        const auto first_clue = match(ctrler()->get_image(), "SelectClue");
-        if (!first_clue) {
-            continue;
-        }
-        if (!click(*first_clue) || !match(ctrler()->get_image(), "ClueSelected") || !keep_needs_filter()) {
-            return std::nullopt;
-        }
-
-        std::vector<SendCandidate> candidates;
-        int page = 0;
-        bool all_pages = false;
-        bool all_rows_read = true;
-        for (; page < PageLimit && !need_exit(); ++page) {
-            const auto image = ctrler()->get_image();
-            const auto rows = send_candidates(image, page);
-            if (rows) {
-                candidates.insert(candidates.end(), rows->begin(), rows->end());
-            }
-            else {
-                all_rows_read = false;
-            }
-            const bool has_next = find_page_arrow(image, true).has_value();
-            Log.info(LogTag, "friend page", page + 1, "clue", clue, "next enabled", has_next);
-            if (!has_next) {
-                all_pages = true;
-                break;
-            }
-            if (!turn_page(true)) {
-                return std::nullopt;
-            }
-        }
-        if (!all_pages) {
-            return std::nullopt;
-        }
-        std::vector<Recipient> recipients;
-        for (const auto& candidate : candidates) {
-            recipients.push_back(candidate.recipient);
-        }
-        const auto target = ClueReciprocityPolicy::recipient(
-            recipients, ledger.gifts, allow_fallback ? stock : 0, all_pages && all_rows_read);
-        if (!target) {
-            scan_complete &= all_rows_read;
-            if (!all_rows_read && !allow_fallback) {
-                Log.warn(LogTag, "friend name recognition incomplete on clue", clue);
-            }
-            for (int current = page; current > 0; --current) {
-                if (!turn_page(false)) {
-                    return std::nullopt;
-                }
-            }
-            if (allow_fallback && !all_rows_read) {
-                return std::nullopt;
-            }
-            continue;
-        }
-        const auto& selected = candidates.at(*target);
-        for (int current = page; current > selected.page; --current) {
-            if (!turn_page(false)) {
-                return std::nullopt;
-            }
-        }
-        const auto refreshed = send_candidates(ctrler()->get_image(), selected.page);
-        if (!refreshed) {
-            return std::nullopt;
-        }
-        const auto same = std::ranges::find_if(*refreshed, [&](const auto& candidate) {
-            return candidate.recipient.name == selected.recipient.name &&
-                   candidate.recipient.needs_clue &&
-                   (ClueReciprocityPolicy::sent_a_clue(candidate.recipient, ledger.gifts) ||
-                    candidate.recipient.online_today);
-        });
-        if (same == refreshed->end() || !click(same->button) || !sleep(800)) {
-            return std::nullopt;
-        }
-        for (int attempt = 0; attempt < 3 && !need_exit(); ++attempt) {
-            if (own_stock(ctrler()->get_image()) == stock - 1) {
-                Log.info(LogTag, "sent one self-owned clue");
-                return true;
-            }
-            sleep(550);
-        }
-        Log.warn(LogTag, "gift result uncertain; stopped sending in this run");
+    const auto image = ctrler()->get_image();
+    if (!match(image, "CloseSendClue")) {
         return std::nullopt;
     }
-    return scan_complete ? std::optional<bool>(false) : std::nullopt;
+    Rect tab_rect = FirstClueTab;
+    tab_rect.x += (clue - 1) * ClueTabSpacing;
+    // 优先用标签区 OCR 定位数字，若未命中则使用固定 1280x720 居中坐标兜底
+    for (const auto& word : read(image, ClueTabStrip, false)) {
+        if (word.text == std::to_string(clue) && std::abs(word.rect.x - tab_rect.x) <= 24) {
+            tab_rect = word.rect;
+            break;
+        }
+    }
+    if (!click(tab_rect)) {
+        return std::nullopt;
+    }
+    const auto first_clue = match(ctrler()->get_image(), "SelectClue");
+    if (!first_clue) {
+        return false;
+    }
+    if (!click(*first_clue) || !match(ctrler()->get_image(), "ClueSelected") || !keep_needs_filter()) {
+        return std::nullopt;
+    }
+
+    return true;
+}
+
+// 逐页扫描一类线索的好友列表；正常回赠模式当页命中未送过的欠账好友即刻返回，满库兜底模式扫完全页择优。
+std::optional<ClueReciprocityTask::PickedGift> ClueReciprocityTask::pick_gift_candidate(
+    int clue,
+    const Ledger& ledger,
+    bool allow_fallback,
+    int stock,
+    const std::vector<std::string>& exclude_reciprocate)
+{
+    std::vector<SendCandidate> candidates;
+    int page = 0;
+    bool all_pages = false;
+    bool had_unreadable = false;
+    for (; page < PageLimit && !need_exit(); ++page) {
+        const auto page_img = ctrler()->get_image();
+        auto rows = send_candidates(page_img, page, had_unreadable);
+        const bool has_next = find_page_arrow(page_img, true).has_value();
+        Log.info(LogTag, "friend page", page + 1, "clue", clue, "rows", rows.size(), "next", has_next);
+        if (!allow_fallback) {
+            std::vector<Recipient> page_recipients;
+            for (const auto& row : rows) page_recipients.push_back(row.recipient);
+            if (const auto hit = ClueReciprocityPolicy::choose_recipient(
+                    page_recipients, ledger.gifts, ledger.sent_pending, 0, false, exclude_reciprocate)) {
+                return PickedGift { rows.at(hit->index), hit->kind, page };
+            }
+        }
+        candidates.insert(candidates.end(), rows.begin(), rows.end());
+        if (!has_next) {
+            all_pages = true;
+            break;
+        }
+        if (!turn_page(true)) {
+            return std::nullopt;
+        }
+    }
+    if (!all_pages) {
+        return std::nullopt;
+    }
+    std::vector<Recipient> recipients;
+    for (const auto& candidate : candidates) recipients.push_back(candidate.recipient);
+    const auto decision = ClueReciprocityPolicy::choose_recipient(
+        recipients, ledger.gifts, ledger.sent_pending, allow_fallback ? stock : 0, true, exclude_reciprocate);
+    if (!decision) {
+        return PickedGift { std::nullopt, SendDecisionKind::None, page };
+    }
+    return PickedGift { candidates.at(decision->index), decision->kind, page };
+}
+
+// 赠送后仅等待库存下降，网络慢时不重复点击；确认成功后按模式消账或记录兜底账目。
+std::optional<bool> ClueReciprocityTask::confirm_gift(
+    const std::filesystem::path& path, Ledger& ledger, const Recipient& recipient,
+    SendDecisionKind kind, int stock)
+{
+    // 真机出现赠送已受理但库存延迟刷新；只延长读回确认，绝不再次点击赠送。
+    for (int attempt = 0; attempt < 16 && !need_exit(); ++attempt) {
+        const auto remaining = own_stock(ctrler()->get_image());
+        Log.trace(LogTag, "gift confirmation", "attempt", attempt + 1,
+                  "stock", remaining.value_or(-1), "expected", stock - 1);
+        if (remaining == stock - 1) {
+            Log.info(LogTag, "sent one self-owned clue to", recipient.name,
+                     "mode", kind == SendDecisionKind::Reciprocate ? "reciprocate" : "fallback_today");
+            if (kind == SendDecisionKind::Reciprocate) {
+                ClueReciprocityPolicy::consume_one_gift(ledger.gifts, recipient.name);
+                save_ledger(path, ledger);
+                Log.info(LogTag, "consumed 1 unreturned gift for", recipient.name,
+                         "remaining", ClueReciprocityPolicy::unreturned_gift_count(recipient.name, ledger.gifts));
+            }
+            else if (kind == SendDecisionKind::FallbackOnlineToday) {
+                const auto date = today_iso_date();
+                ledger.sent_pending.push_back({ recipient.name, date });
+                save_ledger(path, ledger);
+                Log.info(LogTag, "recorded unreciprocated sent clue", recipient.name, "date", date,
+                         "pending_total", ledger.sent_pending.size());
+            }
+            return true;
+        }
+        sleep(550);
+    }
+    Log.warn(LogTag, "gift result uncertain; stopped sending in this run");
+    return std::nullopt;
+}
+
+std::optional<bool> ClueReciprocityTask::send_one(
+    const std::filesystem::path& path,
+    Ledger& ledger,
+    bool allow_fallback,
+    int stock,
+    std::array<std::vector<std::string>, 8>& sent_this_run)
+{
+    for (int clue = 1; clue <= 7 && !need_exit(); ++clue) {
+        const auto ready = prepare_gift_clue(clue);
+        if (!ready) return std::nullopt;
+        if (!*ready) continue;
+        const auto picked = pick_gift_candidate(clue, ledger, allow_fallback, stock, sent_this_run[clue]);
+        if (!picked) return std::nullopt;
+        if (!picked->selected) {
+            for (int current = picked->current_page; current > 0; --current) {
+                if (!turn_page(false)) return std::nullopt;
+            }
+            continue;
+        }
+        const auto& selected = *picked->selected;
+        for (int current = picked->current_page; current > selected.page; --current) {
+            if (!turn_page(false)) return std::nullopt;
+        }
+        bool ignored = false;
+        const auto refreshed = send_candidates(ctrler()->get_image(), selected.page, ignored);
+        const auto same = std::ranges::find_if(refreshed, [&](const auto& candidate) {
+            return ClueReciprocityPolicy::same_player(candidate.recipient.name, selected.recipient.name) &&
+                   candidate.recipient.needs_clue;
+        });
+        if (same == refreshed.end() || !click(same->button) || !sleep(800)) return std::nullopt;
+        const auto ok = confirm_gift(path, ledger, selected.recipient, picked->kind, stock);
+        if (ok && *ok) {
+            sent_this_run[clue].push_back(selected.recipient.name);
+        }
+        return ok;
+    }
+    return false;
 }
 
 bool ClueReciprocityTask::run_send_step(const std::string& name, std::vector<std::string> next)
@@ -806,7 +1309,7 @@ bool ClueReciprocityTask::run_send_step(const std::string& name, std::vector<std
     return task.override_next(name, std::move(next)) && task.run() && !need_exit();
 }
 
-bool ClueReciprocityTask::send_own_gifts(const Ledger& ledger)
+bool ClueReciprocityTask::send_own_gifts(const std::filesystem::path& path, Ledger& ledger)
 {
     if (!match(ctrler()->get_image(), "SendClues")) {
         return true;
@@ -815,7 +1318,8 @@ bool ClueReciprocityTask::send_own_gifts(const Ledger& ledger)
         return false;
     }
 
-    for (int attempt = 0; attempt < 10 && !need_exit() && rewind_friend_pages(); ++attempt) {
+    std::array<std::vector<std::string>, 8> sent_this_run;
+    for (int attempt = 0; attempt < 10 && !need_exit(); ++attempt) {
         const auto stock = wait_for_own_stock();
         if (!stock) {
             LogWarn << LogTag << "cannot verify own clue stock";
@@ -825,9 +1329,13 @@ bool ClueReciprocityTask::send_own_gifts(const Ledger& ledger)
         if (*stock == 0) {
             break;
         }
-        auto result = send_one(ledger, false, *stock);
+        if (attempt > 0 && !rewind_friend_pages()) {
+            LogWarn << LogTag << "failed to rewind friend pages";
+            break;
+        }
+        auto result = send_one(path, ledger, false, *stock, sent_this_run);
         if (result && !*result && *stock >= ClueReciprocityPolicy::MinimumOwnStockForFallback) {
-            result = send_one(ledger, true, *stock);
+            result = send_one(path, ledger, true, *stock, sent_this_run);
         }
         if (!result) {
             LogWarn << LogTag << "gift scan incomplete";

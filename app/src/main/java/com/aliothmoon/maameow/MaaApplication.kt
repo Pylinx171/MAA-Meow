@@ -124,6 +124,7 @@ class MaaApplication : Application() {
         gameMuteCoordinator.startAutoRestore()
         depotRepository.start()
         operBoxRepository.start()
+        get<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>().start()
         get<YituliuTokenRepository>().start()
         cleanCachedUpdateApks()
         get<ShizukuDownMonitor>().start(applicationScope)

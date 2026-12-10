@@ -91,13 +91,22 @@ fun FightConfigPanel(
     itemHelper: ItemHelper = koinInject(),
     depotRepository: DepotRepository = koinInject()
 ) {
+    val isRegularSchedulePage = com.aliothmoon.maameow.presentation.view.panel.LocalTaskChainState.current?.isRegularWeeding == true
     // 资源收集
     val resourceCollectionInfo by activityManager.resourceCollection.collectAsStateWithLifecycle()
     val isResourceCollectionOpen = resourceCollectionInfo?.isOpen == true
 
     val dropItemsList by itemHelper.dropItems.collectAsStateWithLifecycle()
     val activityStages by activityManager.activityStages.collectAsStateWithLifecycle()
-    val depotSnapshot by depotRepository.snapshot.collectAsStateWithLifecycle()
+    // 定期除草的关卡建议读取该页面自己的库存分片。
+    val pageChain = com.aliothmoon.maameow.presentation.view.panel.LocalTaskChainState.current
+    val pageProfileId = pageChain?.profileId?.collectAsStateWithLifecycle()?.value
+    val inventory = remember(pageProfileId) {
+        pageProfileId?.let(depotRepository::snapshotsFor) ?: depotRepository.snapshot
+    }
+    val depotSnapshot by inventory.collectAsStateWithLifecycle(
+        initialValue = depotRepository.snapshotOf(pageProfileId),
+    )
     val stageTips = remember(activityStages, depotSnapshot) {
         activityManager.getStageTips(
             inventory = depotSnapshot.items,
@@ -206,6 +215,9 @@ fun FightConfigPanel(
                 when (page) {
                     // 常规设置 Tab
                     0 -> {
+                        if (isRegularSchedulePage) {
+                            item { RegularFightScheduleSection(config, onConfigChange) }
+                        }
                         // 今日开放关卡提示
                         item {
                             TodayStagesHint(

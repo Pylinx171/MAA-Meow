@@ -102,6 +102,7 @@ import com.aliothmoon.maameow.data.model.LogLevel
 import com.aliothmoon.maameow.data.model.RecruitCombination
 import com.aliothmoon.maameow.data.model.RecruitTagsKind
 import com.aliothmoon.maameow.data.model.RecruitTagsLog
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.presentation.components.AdaptiveTaskPromptDialog
 import com.aliothmoon.maameow.presentation.components.LocalPageVisible
 import com.aliothmoon.maameow.presentation.components.RainbowFlowText
@@ -130,6 +131,8 @@ fun LogPanel(
     running: Boolean = false,
     onClearLogs: () -> Unit,
     onExportLogs: (() -> Unit)? = null,
+    selectedChannel: LogChannel? = null,
+    onSelectChannel: ((LogChannel) -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     var isAutoScroll by remember { mutableStateOf(true) }
@@ -211,6 +214,10 @@ fun LogPanel(
                     }
                 }
             }
+        }
+
+        if (selectedChannel != null && onSelectChannel != null) {
+            LogChannelSwitcher(selected = selectedChannel, onSelect = onSelectChannel)
         }
 
         Box(modifier = Modifier.weight(1f)) {
@@ -1125,6 +1132,47 @@ private fun LogLevelBadge(
                 vertical = if (compact) 1.dp else 2.dp,
             )
         )
+    }
+}
+
+/** 定期除草 / 一键割草双日志渠道切换条。 */
+@Composable
+private fun LogChannelSwitcher(
+    selected: LogChannel,
+    onSelect: (LogChannel) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val items = listOf(
+            LogChannel.REGULAR to stringResource(R.string.panel_log_channel_regular),
+            LogChannel.ONE_CLICK to stringResource(R.string.panel_log_channel_one_click),
+        )
+        items.forEach { (channel, label) ->
+            val isSelected = selected == channel
+            val bg = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            val fg = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = bg,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onSelect(channel) }
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = fg,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+        }
     }
 }
 
