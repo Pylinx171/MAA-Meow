@@ -3332,4 +3332,15 @@
     <string name="regular_fight_schedule_enable">每日定时理智作战</string>
     <string name="regular_fight_schedule_time_slot">理智作战时间 %1$d</string>
     <string name="regular_restart_no_immediate_tasks">当前没有需要立即执行的任务</string>
+
+    <string name="home_regular_upcoming_title">即将执行（30 分钟内）</string>
+    <string name="home_regular_upcoming_empty">30 分钟内暂无即将执行的任务</string>
+    <string name="home_regular_paused_badge">已暂停</string>
+    <string name="home_regular_due_waiting_resume">等待恢复</string>
+    <string name="home_regular_recruit_grid_title">自动公招</string>
+    <string name="home_regular_recruit_slot_title">招募位 %1$d</string>
+    <string name="home_regular_recruit_slot_star">公招 %1$d 号位（%2$d★）</string>
+    <string name="home_regular_recruit_idle">空闲</string>
+    <string name="home_regular_infrast_title">基建任务倒计时</string>
+    <string name="home_regular_infrast_empty">暂无基建倒计时</string>
 </resources>

@@ -165,6 +165,9 @@ import com.aliothmoon.maameow.presentation.search.SettingsSections
 import com.aliothmoon.maameow.presentation.viewmodel.AchievementEffect
 import com.aliothmoon.maameow.presentation.viewmodel.AchievementEvent
 import com.aliothmoon.maameow.presentation.viewmodel.AchievementViewModel
+import com.aliothmoon.maameow.presentation.viewmodel.HomeViewModel
+import com.aliothmoon.maameow.presentation.viewmodel.UpdateViewModel
+import com.aliothmoon.maameow.manager.PermissionManager
 import com.aliothmoon.maameow.presentation.viewmodel.SettingsViewModel
 import com.aliothmoon.maameow.theme.LocalReduceMotion
 import com.aliothmoon.maameow.theme.MaaAnimatedVisibility
@@ -178,13 +181,14 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 
-// 第 0 项是搜索框
-private fun sectionItemIndex(sectionKey: String): Int = SettingsSections.ORDER.indexOf(sectionKey) + 1
+/** 搜索框与设备区占前两项；搜索定位需同步偏移。 */
+private fun sectionItemIndex(sectionKey: String): Int = SettingsSections.ORDER.indexOf(sectionKey) + 2
 private val ONBOARDING_TARGET_SECTIONS = mapOf(
     OnboardingTarget.RUNTIME_BACKEND to SettingsSections.RUNTIME,
     OnboardingTarget.ABOUT_HELP to SettingsSections.ABOUT,
 )
 
+/** 设置页承接设备配置与权限，保留搜索、通用公告及更新策略。 */
 @Composable
 fun SettingsView(
     navController: NavController,
@@ -192,6 +196,10 @@ fun SettingsView(
     onViewOnboarding: () -> Unit = {},
     viewModel: SettingsViewModel = koinViewModel(),
     achievementViewModel: AchievementViewModel = koinViewModel(),
+    homeViewModel: HomeViewModel = koinViewModel(),
+    updateViewModel: UpdateViewModel = koinViewModel(),
+    permissionManager: PermissionManager = koinInject(),
+    appSettingsManager: AppSettingsManager = koinInject(),
     resourceInitService: ResourceInitService = koinInject(),
     achievementReporter: AchievementReporter = koinInject(),
 ) {
@@ -271,11 +279,16 @@ fun SettingsView(
         if (onboarding == null) return@LaunchedEffect
         snapshotFlow { onboarding.takeIf { it.active }?.currentStep?.target }
             .collectLatest { target ->
-                val section = ONBOARDING_TARGET_SECTIONS[target] ?: return@collectLatest
+                // 先立即展示设备区；项内靶点随后用 bringIntoView 定位，避免两段滚动动画竞争。
+                if (target in setOf(OnboardingTarget.SERVICE_STATUS, OnboardingTarget.RUN_MODE, OnboardingTarget.PERMISSIONS)) {
+                    settingsListState.scrollToItem(1)
+                    return@collectLatest
+                }
+                val index = ONBOARDING_TARGET_SECTIONS[target]?.let(::sectionItemIndex) ?: return@collectLatest
                 if (reduceMotion) {
-                    settingsListState.scrollToItem(sectionItemIndex(section))
+                    settingsListState.scrollToItem(index)
                 } else {
-                    settingsListState.animateScrollToItem(sectionItemIndex(section))
+                    settingsListState.animateScrollToItem(index)
                 }
             }
     }
@@ -470,6 +483,11 @@ fun SettingsView(
                         SettingSearchResults(query = searchQuery, onClick = ::openSearchResult)
                     }
                     return@LazyColumn
+                }
+
+                // 原首页设备与服务区迁至更新管理上方，个人更新源与公告策略保持原样。
+                item {
+                    HomeDeviceSettingsSection(homeViewModel, updateViewModel, permissionManager, appSettingsManager)
                 }
 
                 // 更新管理

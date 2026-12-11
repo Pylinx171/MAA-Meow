@@ -39,10 +39,11 @@ data class OnboardingStep(
     val demo: Boolean = false,
 )
 
+/** 通用首启步骤；设备靶点随页面迁移，欢迎与其他任务引导顺序保持不变。 */
 object OnboardingSteps {
 
     val all: List<OnboardingStep> = listOf(
-        // 首页
+        // 欢迎仍在首页；设备、运行模式与权限靶点随控件迁至设置页。
         OnboardingStep(
             tab = BottomNavTab.HOME,
             target = null,
@@ -52,21 +53,21 @@ object OnboardingSteps {
             agreement = true,
         ),
         OnboardingStep(
-            tab = BottomNavTab.HOME,
+            tab = BottomNavTab.SETTINGS,
             target = OnboardingTarget.SERVICE_STATUS,
             icon = Icons.Rounded.Dashboard,
             titleRes = R.string.onboarding_status_title,
             bodyRes = R.string.onboarding_status_body,
         ),
         OnboardingStep(
-            tab = BottomNavTab.HOME,
+            tab = BottomNavTab.SETTINGS,
             target = OnboardingTarget.RUN_MODE,
             icon = Icons.Rounded.Layers,
             titleRes = R.string.onboarding_run_mode_title,
             bodyRes = R.string.onboarding_run_mode_body,
         ),
         OnboardingStep(
-            tab = BottomNavTab.HOME,
+            tab = BottomNavTab.SETTINGS,
             target = OnboardingTarget.PERMISSIONS,
             icon = Icons.Rounded.VerifiedUser,
             titleRes = R.string.onboarding_permissions_title,

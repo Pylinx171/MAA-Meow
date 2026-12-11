@@ -3274,4 +3274,15 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="regular_fight_schedule_enable">Daily scheduled combat</string>
     <string name="regular_fight_schedule_time_slot">Combat time %1$d</string>
     <string name="regular_restart_no_immediate_tasks">No tasks need to run immediately.</string>
+
+    <string name="home_regular_upcoming_title">Upcoming (Next 30 Min)</string>
+    <string name="home_regular_upcoming_empty">No tasks scheduled within 30 minutes</string>
+    <string name="home_regular_paused_badge">Paused</string>
+    <string name="home_regular_due_waiting_resume">Waiting Resume</string>
+    <string name="home_regular_recruit_grid_title">Auto Recruit</string>
+    <string name="home_regular_recruit_slot_title">Slot %1$d</string>
+    <string name="home_regular_recruit_slot_star">Recruit Slot %1$d (%2$d★)</string>
+    <string name="home_regular_recruit_idle">Idle</string>
+    <string name="home_regular_infrast_title">Base Task Countdowns</string>
+    <string name="home_regular_infrast_empty">No base countdowns</string>
 </resources>

@@ -3330,4 +3330,15 @@
     <string name="regular_fight_schedule_enable">매일 정해진 시간에 이성 작전 실행</string>
     <string name="regular_fight_schedule_time_slot">이성 작전 시간 %1$d</string>
     <string name="regular_restart_no_immediate_tasks">지금 바로 실행할 작업이 없습니다.</string>
+
+    <string name="home_regular_upcoming_title">곧 실행 예정 (30분 이내)</string>
+    <string name="home_regular_upcoming_empty">30분 이내 실행 예정 작업이 없습니다</string>
+    <string name="home_regular_paused_badge">일시중지</string>
+    <string name="home_regular_due_waiting_resume">재개 대기</string>
+    <string name="home_regular_recruit_grid_title">공개모집</string>
+    <string name="home_regular_recruit_slot_title">슬롯 %1$d</string>
+    <string name="home_regular_recruit_slot_star">모집 %1$d번 (%2$d★)</string>
+    <string name="home_regular_recruit_idle">대기 중</string>
+    <string name="home_regular_infrast_title">기반시설 카운트다운</string>
+    <string name="home_regular_infrast_empty">기반시설 카운트다운 없음</string>
 </resources>

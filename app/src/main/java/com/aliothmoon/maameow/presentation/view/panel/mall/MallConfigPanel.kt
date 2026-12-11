@@ -71,6 +71,7 @@ import org.koin.compose.koinInject
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
+/** 信用收支配置入口；常规与高级设置保留现有布局。 */
 @Composable
 fun MallConfigPanel(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
     val pagerState = rememberPagerState(
@@ -80,7 +81,6 @@ fun MallConfigPanel(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
     val coroutineScope = rememberCoroutineScope()
     val inputFocus = LocalInputFocusManager.current
     var isDraggingPriority by remember { mutableStateOf(false) }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -114,11 +114,9 @@ fun MallConfigPanel(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
                 }
             )
         }
-
         HorizontalDivider(
             modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
         )
-
         HorizontalPager(
             pageSize = PageSize.Fill,
             state = pagerState,
@@ -134,24 +132,15 @@ fun MallConfigPanel(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
                     onConfigChange = onConfigChange,
                     onDraggingChanged = { isDraggingPriority = it }
                 )
-
                 1 -> MallAdvancedTab(config = config, onConfigChange = onConfigChange)
             }
         }
     }
 }
 
+/** 信用收支的常规设置；按功能分段，维持原有控件顺序与间距。 */
 @Composable
 private fun BasicMallSettings(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
-    var shoppingTipExpanded by remember { mutableStateOf(false) }
-    var creditFightTipExpanded by remember { mutableStateOf(false) }
-    val taskChainState: TaskChainState = koinInject()
-    val activityManager: ActivityManager = koinInject()
-    val chain by taskChainState.chain.collectAsStateWithLifecycle()
-    val creditFightAvailability = remember(chain, activityManager) {
-        MallCreditFightAvailability.resolve(chain, activityManager)
-    }
-
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 访问好友
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -177,91 +166,123 @@ private fun BasicMallSettings(config: MallConfig, onConfigChange: (MallConfig) -
             )
         }
 
-        // 购物开关
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CheckBoxWithLabel(
-                    checked = config.shopping,
-                    onCheckedChange = { onConfigChange(config.copy(shopping = it)) },
-                    label = stringResource(R.string.panel_mall_shopping)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                ExpandableTipIcon(
-                    expanded = shoppingTipExpanded,
-                    onExpandedChange = { shoppingTipExpanded = it })
-            }
-            ExpandableTipContent(
-                visible = shoppingTipExpanded,
-                tipText = stringResource(R.string.panel_mall_shopping_tip)
-            )
-        }
+        MallShoppingSetting(config, onConfigChange)
+        MallCreditFightSettings(config, onConfigChange)
+    }
+}
 
-        // 借助战
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CheckBoxWithLabel(
-                    checked = config.creditFight,
-                    onCheckedChange = { onConfigChange(config.copy(creditFight = it)) },
-                    label = stringResource(R.string.panel_mall_credit_fight)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                ExpandableTipIcon(
-                    expanded = creditFightTipExpanded,
-                    onExpandedChange = { creditFightTipExpanded = it })
-            }
-            ExpandableTipContent(
-                visible = creditFightTipExpanded,
-                tipText = stringResource(R.string.panel_mall_credit_fight_tip)
-            )
-        }
-
-        if (config.creditFight && !creditFightAvailability.isAvailable) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                shape = RoundedCornerShape(4.dp)
-            ) {
-                Text(
-                    text = creditFightAvailability.message?.asString()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: stringResource(R.string.panel_mall_credit_fight_unavailable),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
-        }
-
-        // 借助战编队选择
-        if (config.creditFight) {
+/** 购物开关与说明独立保存展开状态。 */
+@Composable
+private fun MallShoppingSetting(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
+    var shoppingTipExpanded by remember { mutableStateOf(false) }
+    // 购物开关
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             CheckBoxWithLabel(
-                checked = config.creditFightOnceADay,
-                onCheckedChange = { onConfigChange(config.copy(creditFightOnceADay = it)) },
-                label = stringResource(R.string.panel_mall_only_once_a_day),
-                modifier = Modifier.padding(start = 24.dp)
+                checked = config.shopping,
+                onCheckedChange = { onConfigChange(config.copy(shopping = it)) },
+                label = stringResource(R.string.panel_mall_shopping)
             )
-            FormationSelector(
-                selectedFormation = config.creditFightFormation,
-                onFormationChange = { onConfigChange(config.copy(creditFightFormation = it)) }
+            Spacer(modifier = Modifier.width(4.dp))
+            ExpandableTipIcon(
+                expanded = shoppingTipExpanded,
+                onExpandedChange = { shoppingTipExpanded = it })
+        }
+        ExpandableTipContent(
+            visible = shoppingTipExpanded,
+            tipText = stringResource(R.string.panel_mall_shopping_tip)
+        )
+    }
+
+}
+
+/** 信用战可用性读取当前页面的任务链。 */
+@Composable
+private fun MallCreditFightSettings(config: MallConfig, onConfigChange: (MallConfig) -> Unit) {
+    var creditFightTipExpanded by remember { mutableStateOf(false) }
+    // 信用战的冲突判定跟随所属页面，不能误读一键长草的任务勾选。
+    val taskChainState: TaskChainState =
+        com.aliothmoon.maameow.presentation.view.panel.LocalTaskChainState.current ?: koinInject()
+    val activityManager: ActivityManager = koinInject()
+    val chain by taskChainState.chain.collectAsStateWithLifecycle()
+    val creditFightAvailability = remember(chain, activityManager) {
+        MallCreditFightAvailability.resolve(chain, activityManager)
+    }
+
+    // 借助战
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CheckBoxWithLabel(
+                checked = config.creditFight,
+                onCheckedChange = { onConfigChange(config.copy(creditFight = it)) },
+                label = stringResource(R.string.panel_mall_credit_fight)
             )
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                shape = RoundedCornerShape(4.dp)
-            ) {
-                Text(
-                    stringResource(R.string.panel_mall_credit_fight_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
+            Spacer(modifier = Modifier.width(4.dp))
+            ExpandableTipIcon(
+                expanded = creditFightTipExpanded,
+                onExpandedChange = { creditFightTipExpanded = it })
+        }
+        ExpandableTipContent(
+            visible = creditFightTipExpanded,
+            tipText = stringResource(R.string.panel_mall_credit_fight_tip)
+        )
+    }
+
+    MallCreditFightDetails(config, onConfigChange, creditFightAvailability)
+}
+
+/** 保留信用战冲突提示、每日限制与编队配置。 */
+@Composable
+private fun MallCreditFightDetails(
+    config: MallConfig, onConfigChange: (MallConfig) -> Unit,
+    creditFightAvailability: MallCreditFightAvailability,
+) {
+    if (config.creditFight && !creditFightAvailability.isAvailable) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            shape = RoundedCornerShape(4.dp)
+        ) {
+            Text(
+                text = creditFightAvailability.message?.asString()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: stringResource(R.string.panel_mall_credit_fight_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.padding(8.dp)
+            )
+        }
+    }
+
+    // 借助战编队选择
+    if (config.creditFight) {
+        CheckBoxWithLabel(
+            checked = config.creditFightOnceADay,
+            onCheckedChange = { onConfigChange(config.copy(creditFightOnceADay = it)) },
+            label = stringResource(R.string.panel_mall_only_once_a_day),
+            modifier = Modifier.padding(start = 24.dp)
+        )
+        FormationSelector(
+            selectedFormation = config.creditFightFormation,
+            onFormationChange = { onConfigChange(config.copy(creditFightFormation = it)) }
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = RoundedCornerShape(4.dp)
+        ) {
+            Text(
+                stringResource(R.string.panel_mall_credit_fight_notice),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(8.dp)
+            )
         }
     }
 }
