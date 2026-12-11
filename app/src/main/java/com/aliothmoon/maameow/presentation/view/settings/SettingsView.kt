@@ -133,6 +133,8 @@ import com.aliothmoon.maameow.domain.models.RemoteBackend
 import com.aliothmoon.maameow.domain.models.VirtualDisplayBackend
 import com.aliothmoon.maameow.domain.service.AchievementReporter
 import com.aliothmoon.maameow.domain.service.ResourceInitService
+import com.aliothmoon.maameow.extension.PYLINX_REPO_URL
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.domain.state.ResourceInitState
 import com.aliothmoon.maameow.manager.ShizukuInstallHelper
 import com.aliothmoon.maameow.presentation.StaySober
@@ -384,7 +386,7 @@ fun SettingsView(
         )
     }
 
-    if (showChangelog) {
+    if (showChangelog && !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) {
         ChangelogDialog(
             content = currentChangelog?.markdown
                 ?: stringResource(R.string.settings_about_changelog_empty),
@@ -1176,28 +1178,30 @@ fun SettingsView(
                                 Misc.openUriSafely(context, "https://join.maameow.com/")
                             }
                         }
-                        SettingsSegment {
-                            SettingClickItem(
-                                title = stringResource(R.string.settings_about_changelog),
-                                icon = Icons.Rounded.NewReleases,
-                            ) {
-                                viewModel.onShowChangelog()
+                        if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) {
+                            SettingsSegment {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_about_changelog),
+                                    icon = Icons.Rounded.NewReleases,
+                                ) {
+                                    viewModel.onShowChangelog()
+                                }
                             }
-                        }
-                        SettingsSegment {
-                            SettingClickItem(
-                                title = stringResource(R.string.settings_about_announcement),
-                                icon = Icons.Rounded.Campaign,
-                            ) {
-                                onViewAnnouncement()
+                            SettingsSegment {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_about_announcement),
+                                    icon = Icons.Rounded.Campaign,
+                                ) {
+                                    onViewAnnouncement()
+                                }
                             }
-                        }
-                        SettingsSegment {
-                            SettingClickItem(
-                                title = stringResource(R.string.settings_about_onboarding),
-                                icon = Icons.Rounded.School,
-                            ) {
-                                onViewOnboarding()
+                            SettingsSegment {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_about_onboarding),
+                                    icon = Icons.Rounded.School,
+                                ) {
+                                    onViewOnboarding()
+                                }
                             }
                         }
                         SettingsSegment {
@@ -1212,7 +1216,7 @@ fun SettingsView(
                                     .clickable {
                                         Misc.openUriSafely(
                                             context,
-                                            "https://github.com/Aliothmoon/MAA-Meow"
+                                            if (BuildConfig.PYLINX_FORK_BUILD) PYLINX_REPO_URL else "https://github.com/Aliothmoon/MAA-Meow"
                                         )
                                     }
                                     .padding(vertical = MaaDesignTokens.Spacing.listItemVertical),

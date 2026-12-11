@@ -70,6 +70,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.announcement.AnnouncementSectionParser
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -81,6 +82,7 @@ private const val STUBBORN_CLICKS_TO_UNLOCK = 20
 
 private val TOGGLE_VERTICAL_PADDING = 4.dp
 
+/** 公告弹窗遵守独立个人策略；放行时保留原阅读确认规则。 */
 @Composable
 fun AnnouncementDialog(
     imageAssetPath: String?,
@@ -88,6 +90,7 @@ fun AnnouncementDialog(
     onDismiss: (dontShowAgain: Boolean) -> Unit,
     onStubbornUnlock: () -> Unit,
 ) {
+    if (PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) return
     // 是否已滚动至底部
     var scrolledToBottom by remember { mutableStateOf(false) }
     // 已停留秒数

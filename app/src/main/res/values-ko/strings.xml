@@ -555,7 +555,7 @@
     <string name="achievement_debug_clear_done">모든 도전과제 기록을 삭제했습니다</string>
 
     <!-- home: top bar & app title -->
-    <string name="home_app_title">MAA</string>
+    <string name="home_app_title">MAA - 제어센터 디스플레이</string>
 
     <!-- home: screen info card -->
     <string name="home_screen_resolution">화면 해상도</string>

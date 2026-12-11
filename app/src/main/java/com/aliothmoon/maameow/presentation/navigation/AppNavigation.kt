@@ -38,6 +38,7 @@ import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.service.AchievementReporter
 import com.aliothmoon.maameow.domain.service.ExternalNotificationService
 import com.aliothmoon.maameow.domain.service.ResourceInitService
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.domain.state.ResourceInitState
 import com.aliothmoon.maameow.overlay.OverlayController
 import com.aliothmoon.maameow.presentation.LocalToaster
@@ -124,17 +125,20 @@ fun AppNavigation(
 
     // 远端公告：ETag 条件请求，304（内容未变）不会触发弹窗；语言切换时重拉
     LaunchedEffect(language) {
-        announcementManager.refresh(language)
+        if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) {
+            announcementManager.refresh(language)
+        }
     }
 
     // 首启引导：资源就绪后自动开始
     val needsOnboarding by appSettings.needsOnboarding.collectAsStateWithLifecycle()
-    val onboardingState = remember { OnboardingState(pending = needsOnboarding) }
-    LaunchedEffect(needsOnboarding) { onboardingState.pending = needsOnboarding }
+    val effectiveNeedsOnboarding = needsOnboarding && !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING
+    val onboardingState = remember { OnboardingState(pending = effectiveNeedsOnboarding) }
+    LaunchedEffect(effectiveNeedsOnboarding) { onboardingState.pending = effectiveNeedsOnboarding }
     val resourceInitState by resourceInitService.state.collectAsStateWithLifecycle()
     val resourceReady = resourceInitState is ResourceInitState.Ready
-    LaunchedEffect(resourceReady, needsOnboarding) {
-        if (!resourceReady || !needsOnboarding) return@LaunchedEffect
+    LaunchedEffect(resourceReady, effectiveNeedsOnboarding) {
+        if (!resourceReady || !effectiveNeedsOnboarding) return@LaunchedEffect
         appSettings.awaitLoaded()
         // 从没看完过才强制；上次没走完（被杀 / 崩溃 / 退出）再弹时放开跳过，免得卡死的设备进不来
         val forced = appSettings.onboardingNeverSeen.value
@@ -321,10 +325,12 @@ fun AppNavigation(
             if (!LocalIsInPip.current) {
                 ResourceLoadingOverlay()
                 // 聚光灯引导：压在主界面之上、轻提示之下，toast 仍可读
-                OnboardingOverlay(
-                    state = onboardingState,
-                    onRequestTab = { mainTabNavigator.navigateTo(it, animate = false) },
-                )
+                if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) {
+                    OnboardingOverlay(
+                        state = onboardingState,
+                        onRequestTab = { mainTabNavigator.navigateTo(it, animate = false) },
+                    )
+                }
                 // 顶部轻提示（sonner）：替代旧的 Material3 Snackbar，按类型上色（成功=绿、错误=红）
                 Toaster(
                     state = toaster,
@@ -350,8 +356,9 @@ fun AppNavigation(
                 // 长期公告弹窗：远端内容变化（哈希与已读标记不符）后首次启动自动弹出，或从设置中手动打开
                 val current = announcementContent
                 val needsToShow = current != null && current.hash != announcementReadHash
-                val showAnnouncement = forceShowAnnouncement ||
-                        (needsToShow && !announcementDismissedOnce && !onboardingState.blocksStartupDialogs)
+                val showAnnouncement = !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING &&
+                        (forceShowAnnouncement ||
+                            (needsToShow && !announcementDismissedOnce && !onboardingState.blocksStartupDialogs))
                 val shownAnnouncement = remember(showAnnouncement, language, current) {
                     if (!showAnnouncement) {
                         null

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.aliothmoon.maameow.BuildConfig
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
+import com.aliothmoon.maameow.extension.formatPylinxDisplayVersion
 import com.aliothmoon.maameow.presentation.components.CollapsibleSection
 import com.aliothmoon.maameow.presentation.components.SettingRow
 import com.aliothmoon.maameow.presentation.components.SettingsGroupCard
@@ -422,6 +423,7 @@ private fun MiniScreen(
     }
 }
 
+/** 关于页版本按构建身份展示；个人版本额外包含 Android 构建号。 */
 @Composable
 fun SettingAboutHeader() {
     Row(
@@ -452,7 +454,12 @@ fun SettingAboutHeader() {
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            VersionPill(BuildConfig.VERSION_NAME, MaterialTheme.colorScheme.primary)
+            val displayVersion = if (BuildConfig.PYLINX_FORK_BUILD) {
+                formatPylinxDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+            } else {
+                BuildConfig.VERSION_NAME
+            }
+            VersionPill(displayVersion, MaterialTheme.colorScheme.primary)
         }
     }
 }

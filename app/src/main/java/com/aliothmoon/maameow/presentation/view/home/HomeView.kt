@@ -1,12 +1,15 @@
 package com.aliothmoon.maameow.presentation.view.home
 
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
@@ -26,7 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +41,7 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.datasource.ResourceDownloader
 import com.aliothmoon.maameow.data.model.InfrastConfig
 import com.aliothmoon.maameow.domain.state.ResourceInitState
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot
 import com.aliothmoon.maameow.extension.regular.belongsToProfile
@@ -126,7 +132,7 @@ private fun HomeDashboardContent(
 }
 
 /**
- * 首页顶部标题栏沿用通用应用名称。
+ * 首页顶部标题栏使用个人标题与装饰角标；总览订阅保持独立。
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -137,6 +143,16 @@ private fun HomeTopBar() {
                 text = stringResource(R.string.home_app_title),
                 fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.headlineMedium,
+            )
+        },
+        actions = {
+            Image(
+                painter = painterResource(id = R.drawable.ic_home_title_badge),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(44.dp),
             )
         },
         colors = TopAppBarDefaults.topAppBarColors(
@@ -163,7 +179,7 @@ private fun HomeStartupEffectsAndDialogs(
     if (uiState.resourceInitState !is ResourceInitState.Failed || !failedDialogDismissed) {
         ResourceInitDialog(uiState.resourceInitState, { failedDialogDismissed = true }, { viewModel.onTryResourceInit() })
     }
-    changelogDialog?.takeIf { !startupDialogsBlocked }?.let {
+    changelogDialog?.takeIf { !startupDialogsBlocked && !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING }?.let {
         ChangelogDialog(content = it, onDismiss = { updateViewModel.dismissChangelog() })
     }
     startupDialog?.takeIf { !startupDialogsBlocked }?.let { result ->
@@ -195,7 +211,7 @@ private fun HomeStartupEffects(
     LaunchedEffect(uiState.resourceInitState) {
         if (uiState.resourceInitState is ResourceInitState.Ready) {
             updateViewModel.refreshResourceVersion()
-            updateViewModel.checkPendingChangelog()
+            if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) updateViewModel.checkPendingChangelog()
         }
     }
     LaunchedEffect(uiState.resourceInitState, startupDialogsBlocked) {

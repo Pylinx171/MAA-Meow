@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.constant.MaaApi
+import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.presentation.components.DialogIconBadge
 import com.aliothmoon.maameow.presentation.components.RainbowFlowText
 import com.aliothmoon.maameow.presentation.components.consumeAllPointerEvents
@@ -135,6 +136,7 @@ fun OnboardingOverlay(
     onRequestTab: (BottomNavTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) return
     val reduceMotion = LocalReduceMotion.current
     MaaAnimatedVisibility(
         visible = state.active,
