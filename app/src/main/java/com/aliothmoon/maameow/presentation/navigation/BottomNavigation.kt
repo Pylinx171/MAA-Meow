@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -65,11 +66,13 @@ sealed class BottomNavTab(
     }
 }
 
+/** 按禁用集合限制具体入口，不以运行态禁用整条导航。 */
 @Composable
 fun AppBottomNavigation(
     currentRoute: String,
     onTabSelected: (BottomNavTab) -> Unit,
     modifier: Modifier = Modifier,
+    disabledTabs: Set<BottomNavTab> = emptySet(),
 ) {
     Surface(
         modifier = modifier, color = MaterialTheme.colorScheme.surface, shadowElevation = 0.dp
@@ -90,6 +93,7 @@ fun AppBottomNavigation(
                 BottomNavTab.all.forEach { tab ->
                     val label = stringResource(tab.labelRes)
                     val selected = currentRoute == tab.route
+                    val enabled = tab !in disabledTabs
                     val contentColor = if (selected) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     // 首启引导：底栏只指一下设置
@@ -101,7 +105,9 @@ fun AppBottomNavigation(
 
                     Column(
                         modifier = targetModifier
+                            .alpha(if (enabled) 1f else 0.38f)
                             .clickable(
+                                enabled = enabled,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) { onTabSelected(tab) }

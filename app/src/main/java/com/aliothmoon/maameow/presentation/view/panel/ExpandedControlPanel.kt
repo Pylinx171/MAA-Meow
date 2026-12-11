@@ -17,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -27,8 +29,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.domain.models.RunMode
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
+import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
 import com.aliothmoon.maameow.presentation.LocalFloatingWindowContext
 import com.aliothmoon.maameow.presentation.LocalInputFocusManager
 import com.aliothmoon.maameow.presentation.components.PanelPromptDialog
@@ -39,12 +43,14 @@ import com.aliothmoon.maameow.presentation.components.collectWhilePageVisible
 import com.aliothmoon.maameow.presentation.components.rememberPageVisible
 import com.aliothmoon.maameow.presentation.state.UiEffect
 import com.aliothmoon.maameow.presentation.viewmodel.CopilotViewModel
+import com.aliothmoon.maameow.presentation.viewmodel.RegularWeedingViewModel
 import com.aliothmoon.maameow.presentation.viewmodel.ExpandedControlPanelViewModel
 import com.aliothmoon.maameow.presentation.viewmodel.ToolboxViewModel
 import com.aliothmoon.maameow.utils.i18n.resolve
 import org.koin.compose.koinInject
 
 
+/** 悬浮任务面板；页签映射与应用任务页一致，定期除草的配置保持独立。 */
 @Composable
 fun ExpandedControlPanel(
     modifier: Modifier = Modifier,
@@ -58,9 +64,22 @@ fun ExpandedControlPanel(
     service: MaaCompositionService = koinInject(),
     appSettings: AppSettingsManager = koinInject(),
 ) {
+    val regularWeeding: RegularWeedingViewModel = koinInject()
+    val regularCountdownStore: RegularCountdownStore = koinInject()
+    val hasRegularCountdowns by regularCountdownStore.hasActiveCountdowns.collectAsStateWithLifecycle()
+    val isRegularPaused by regularCountdownStore.isPaused.collectAsStateWithLifecycle()
+    var showCancelRegularConfirm by remember { mutableStateOf(false) }
+    var showLaunchGameImminentConfirm by remember { mutableStateOf(false) }
     val uiState by viewModel.state.collectAsStateWithLifecycle()
     val maaState by service.state.collectAsStateWithLifecycle()
+    val runOwner by TaskPageRunLock.owner.collectAsStateWithLifecycle()
+    val canStartNow = runOwner == null && (maaState == MaaExecutionState.IDLE || maaState == MaaExecutionState.ERROR)
     val runMode by appSettings.runMode.collectAsStateWithLifecycle()
+    LaunchedEffect(hasRegularCountdowns, uiState.currentTab) {
+        if (hasRegularCountdowns && uiState.currentTab == PanelTab.TASKS) {
+            viewModel.onTabChange(PanelTab.REGULAR_WEEDING)
+        }
+    }
 
     val nodes by viewModel.chainState.chain.collectAsStateWithLifecycle()
     val profiles by viewModel.chainState.profiles.collectAsStateWithLifecycle()
@@ -127,6 +146,9 @@ fun ExpandedControlPanel(
                 // 标题栏
                 PanelHeader(
                     selectedTab = uiState.currentTab,
+                    isTabEnabled = { tab ->
+                        !TaskPageRunLock.blocked(tab, runOwner) && !(hasRegularCountdowns && tab == PanelTab.TASKS)
+                    },
                     onTabSelected = viewModel::onTabChange,
                     isLocked = isLocked,
                     onLockToggle = onLockToggle,
@@ -142,8 +164,13 @@ fun ExpandedControlPanel(
                     userScrollEnabled = false,
                     beyondViewportPageCount = 1
                 ) { page ->
-                    when (page) {
-                        0 -> { // PanelTab.ONE_KEY_TASKS
+                    when (PanelTab.entries[page]) {
+                        PanelTab.REGULAR_WEEDING -> RegularWeedingPanel(
+                            canRun = canStartNow,
+                            blocked = false, guardedStart = { it() },
+                            onShowLogs = { viewModel.onTabChange(PanelTab.LOG) }, wrapDetailInCard = false,
+                        )
+                        PanelTab.TASKS -> { // 一键长草
                             TaskListDetailLayout(
                                 nodes = nodes,
                                 selectedNode = selectedNode,
@@ -173,8 +200,7 @@ fun ExpandedControlPanel(
                                     inputFocusManager.clear()
                                     viewModel.onStartTasksFrom(nodeId)
                                 },
-                                canRunFromNode = maaState == MaaExecutionState.IDLE ||
-                                        maaState == MaaExecutionState.ERROR,
+                                canRunFromNode = canStartNow,
                                 onSwitchProfile = viewModel::onSwitchProfile,
                                 onRenameProfile = viewModel::onRenameProfile,
                                 onDuplicateProfile = viewModel::onDuplicateProfile,
@@ -187,11 +213,11 @@ fun ExpandedControlPanel(
                             )
                         }
 
-                        1 -> { // PanelTab.AUTO_BATTLE
+                        PanelTab.AUTO_BATTLE -> { // 自动战斗
                             AutoBattlePanel(modifier = Modifier.fillMaxSize())
                         }
 
-                        2 -> { // PanelTab.TOOLS
+                        PanelTab.TOOLS -> { // 小工具
                             CompositionLocalProvider(
                                 LocalToolboxFileExporter provides rememberShareToolboxFileExporter()
                             ) {
@@ -199,37 +225,68 @@ fun ExpandedControlPanel(
                             }
                         }
 
-                        3 -> CompositionLocalProvider( // PanelTab.LOG
+                        PanelTab.LOG -> CompositionLocalProvider( // 运行日志
                             LocalPageVisible provides rememberPageVisible(pagerState, page)
                         ) {
-                            val runtimeLogs by viewModel.runtimeLogs.collectWhilePageVisible()
+                            val activeChannel by viewModel.activeLogChannel.collectWhilePageVisible()
+                            var selectedChannel by remember { mutableStateOf(activeChannel) }
+                            LaunchedEffect(activeChannel) { selectedChannel = activeChannel }
+                            LaunchedEffect(selectedChannel) {
+                                if (selectedChannel == LogChannel.REGULAR) viewModel.onRefreshRegularLogDay()
+                            }
+                            val regularLogs by viewModel.regularLogs.collectWhilePageVisible()
+                            val oneClickLogs by viewModel.oneClickLogs.collectWhilePageVisible()
                             LogPanel(
-                                logs = runtimeLogs,
+                                logs = if (selectedChannel == LogChannel.REGULAR) regularLogs else oneClickLogs,
                                 running = maaState != MaaExecutionState.IDLE &&
-                                        maaState != MaaExecutionState.ERROR,
-                                onClearLogs = { viewModel.onClearLogs() },
+                                        maaState != MaaExecutionState.ERROR &&
+                                        selectedChannel == activeChannel,
+                                onClearLogs = { viewModel.onClearLogs(selectedChannel) },
+                                selectedChannel = selectedChannel,
+                                onSelectChannel = { selectedChannel = it },
                             )
                         }
                     }
                 }
 
-                if (uiState.currentTab == PanelTab.TASKS || uiState.currentTab == PanelTab.AUTO_BATTLE || uiState.currentTab == PanelTab.TOOLS) {
+                if (uiState.currentTab == PanelTab.REGULAR_WEEDING || uiState.currentTab == PanelTab.TASKS || uiState.currentTab == PanelTab.AUTO_BATTLE || uiState.currentTab == PanelTab.TOOLS) {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 6.dp),
                         thickness = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
+                    val regularScheduledActive =
+                        uiState.currentTab == PanelTab.REGULAR_WEEDING && hasRegularCountdowns && canStartNow
                     BottomButtons(
                         onClose = { onClose() },
                         onStart = {
                             inputFocusManager.clear()
+                            if (regularScheduledActive) {
+                                showCancelRegularConfirm = true
+                                return@BottomButtons
+                            }
                             when (uiState.currentTab) {
+                                PanelTab.REGULAR_WEEDING -> regularWeeding.onStartTasks()
+                                PanelTab.TASKS -> viewModel.onStartTasks()
                                 PanelTab.AUTO_BATTLE -> copilotViewModel.onStart()
                                 PanelTab.TOOLS -> toolboxViewModel.onStart()
-                                else -> viewModel.onStartTasks()
+                                PanelTab.LOG -> Unit
                             }
                         },
-                        isStarting = maaState == MaaExecutionState.STARTING
+                        startEnabled = canStartNow,
+                        isStarting = maaState == MaaExecutionState.STARTING,
+                        isRegularScheduled = regularScheduledActive,
+                        isRegularPaused = isRegularPaused,
+                        onLaunchGame = if (regularScheduledActive) {
+                            {
+                                inputFocusManager.clear()
+                                if (regularCountdownStore.hasTaskStartingWithin()) {
+                                    showLaunchGameImminentConfirm = true
+                                } else {
+                                    regularWeeding.onLaunchGameOnly()
+                                }
+                            }
+                        } else null,
                     )
                 }
             }
@@ -244,5 +301,44 @@ fun ExpandedControlPanel(
             onDismiss = viewModel::onDialogDismiss,
             onConfirm = viewModel::onDialogConfirm,
         )
+
+        RegularCancelCountdownDialog(
+            visible = showCancelRegularConfirm,
+            isPaused = isRegularPaused,
+            onDismiss = { showCancelRegularConfirm = false },
+            onTogglePause = {
+                showCancelRegularConfirm = false
+                regularCountdownStore.setPaused(!isRegularPaused)
+            },
+            onRestartFlow = {
+                showCancelRegularConfirm = false
+                regularWeeding.onRestartRegularFlow()
+            },
+            onConfirm = {
+                showCancelRegularConfirm = false
+                regularCountdownStore.clearAll()
+            },
+        )
+
+        if (showLaunchGameImminentConfirm) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showLaunchGameImminentConfirm = false },
+                title = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.aliothmoon.maameow.R.string.regular_launch_game_imminent_title)) },
+                text = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.aliothmoon.maameow.R.string.regular_launch_game_imminent_message)) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            showLaunchGameImminentConfirm = false
+                            regularWeeding.onLaunchGameOnly()
+                        },
+                    ) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.aliothmoon.maameow.R.string.common_confirm)) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { showLaunchGameImminentConfirm = false },
+                    ) { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(com.aliothmoon.maameow.R.string.common_cancel)) }
+                },
+            )
+        }
     }
 }

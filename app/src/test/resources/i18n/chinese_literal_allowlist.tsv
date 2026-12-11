@@ -242,3 +242,7 @@ extension/regular/RegularInfrastSchedule.kt	一键收菜
 extension/regular/RegularInfrastSchedule.kt	无人机加速
 extension/regular/RegularInfrastSchedule.kt	检查宿舍并补换一队
 extension/regular/RegularInfrastSchedule.kt	礼尚往来·轮询
+
+# C8 无人机房间键：与 Core 回调及已持久化的设施 ID 保持一致，不是界面文案。
+presentation/view/panel/RegularDroneSection.kt	贸易站#
+presentation/view/panel/RegularDroneSection.kt	制造站#

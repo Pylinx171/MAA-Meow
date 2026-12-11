@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -48,6 +49,7 @@ fun PanelHeader(
     onLockToggle: (Boolean) -> Unit = {},
     onHome: () -> Unit = {},
     pagePosition: (() -> Float)? = null,
+    isTabEnabled: (PanelTab) -> Boolean = { true },
 ) {
     val inputFocus = LocalInputFocusManager.current
     val select: (PanelTab) -> Unit = { tab ->
@@ -56,7 +58,7 @@ fun PanelHeader(
     }
 
     if (!showActions) {
-        EvenTabRow(selectedTab, select, pagePosition, modifier)
+        EvenTabRow(selectedTab, select, pagePosition, modifier, isTabEnabled)
         return
     }
 
@@ -68,7 +70,8 @@ fun PanelHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(40.dp),
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             PanelTab.entries.forEach { tab ->
@@ -76,8 +79,10 @@ fun PanelHeader(
                     tab = tab,
                     selected = selectedTab == tab,
                     modifier = Modifier
+                        .alpha(if (isTabEnabled(tab)) 1f else 0.38f)
                         .padding(vertical = 4.dp)
                         .clickable(
+                            enabled = isTabEnabled(tab),
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) { select(tab) }
@@ -85,44 +90,51 @@ fun PanelHeader(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = onHome,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Home,
-                    contentDescription = stringResource(R.string.panel_cd_go_home),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+        PanelHeaderActions(isLocked, onLockToggle, onHome)
+    }
+}
 
-            IconButton(
-                onClick = { onLockToggle(!isLocked) },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = if (isLocked) Icons.Filled.Lock else Icons.Outlined.Lock,
-                    contentDescription = null,
-                    tint = if (isLocked)
-                        MaterialTheme.colorScheme.primary
-                    else
-                        MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+/** 仅保留面板的主页与锁定动作，让页签行随可用宽度均分。 */
+@Composable
+private fun PanelHeaderActions(isLocked: Boolean, onLockToggle: (Boolean) -> Unit, onHome: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = onHome,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Home,
+                contentDescription = stringResource(R.string.panel_cd_go_home),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        IconButton(
+            onClick = { onLockToggle(!isLocked) },
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = if (isLocked) Icons.Filled.Lock else Icons.Outlined.Lock,
+                contentDescription = null,
+                tint = if (isLocked)
+                    MaterialTheme.colorScheme.primary
+                else
+                    MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
 
-// 等宽四格，整格可点，指示条在绘制阶段读分页位置
+// 等宽页签，整格可点，指示条在绘制阶段读分页位置
 @Composable
 private fun EvenTabRow(
     selectedTab: PanelTab,
     onSelect: (PanelTab) -> Unit,
     pagePosition: (() -> Float)?,
     modifier: Modifier,
+    isTabEnabled: (PanelTab) -> Boolean,
 ) {
     val indicatorColor = MaterialTheme.colorScheme.primary
     val lastIndex = PanelTab.entries.lastIndex
@@ -148,7 +160,9 @@ private fun EvenTabRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .alpha(if (isTabEnabled(tab)) 1f else 0.38f)
                     .clickable(
+                        enabled = isTabEnabled(tab),
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { onSelect(tab) }

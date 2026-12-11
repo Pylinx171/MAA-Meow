@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.aliothmoon.maameow.data.model.toolbox.OperBoxOperator
 import com.aliothmoon.maameow.data.preferences.TaskChainState
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
@@ -47,6 +48,9 @@ class OperBoxRepository(
     fun snapshotOf(profileId: String?): OperBoxSnapshot =
         if (profileId.isNullOrEmpty()) snapshot.value
         else shards.all.value[profileId] ?: OperBoxSnapshot()
+
+    /** 订阅指定档案的持续更新；定期页面不可借用原页面的活跃档快照。 */
+    fun snapshotsFor(profileId: String) = shards.all.map { it[profileId] ?: OperBoxSnapshot() }
 
     val isLoaded: StateFlow<Boolean> get() = shards.isLoaded
 

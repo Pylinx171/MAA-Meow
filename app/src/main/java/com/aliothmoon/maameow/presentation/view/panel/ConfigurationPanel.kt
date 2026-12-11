@@ -78,6 +78,7 @@ import com.aliothmoon.maameow.presentation.view.panel.switchtheme.SwitchThemeCon
 import com.aliothmoon.maameow.presentation.view.panel.userdata.UserDataUpdateConfigPanel
 import com.aliothmoon.maameow.theme.MaaThemeAlphas
 
+/** 配置详情按所属页面选择独立实现，档案与布局组件继续共用。 */
 @Composable
 fun TaskConfigPanel(
     selectedNode: TaskChainNode?,
@@ -158,15 +159,17 @@ fun TaskConfigPanel(
                 val cfg = selectedNode.config
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (cfg) {
-                        is WakeUpConfig -> WakeUpConfigPanel(
-                            config = cfg, onConfigChange = onConfigChange
-                        )
+                        is WakeUpConfig -> if (LocalTaskChainState.current?.isRegularWeeding == true) {
+                            RegularWakeUpConfigPanel(config = cfg, onConfigChange = onConfigChange)
+                        } else WakeUpConfigPanel(config = cfg, onConfigChange = onConfigChange)
 
-                        is RecruitConfig -> RecruitConfigPanel(
-                            config = cfg, onConfigChange = onConfigChange
-                        )
+                        is RecruitConfig -> if (LocalTaskChainState.current?.isRegularWeeding == true) {
+                            RegularRecruitConfigPanel(config = cfg, onConfigChange = onConfigChange)
+                        } else RecruitConfigPanel(config = cfg, onConfigChange = onConfigChange)
 
-                        is InfrastConfig -> InfrastConfigPanel(
+                        is InfrastConfig -> if (LocalTaskChainState.current?.isRegularWeeding == true) {
+                            RegularInfrastConfigPanel(config = cfg, onConfigChange = onConfigChange, clientType = clientType)
+                        } else InfrastConfigPanel(
                             config = cfg, onConfigChange = onConfigChange
                         )
 

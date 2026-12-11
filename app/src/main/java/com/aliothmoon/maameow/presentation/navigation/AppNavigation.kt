@@ -273,18 +273,38 @@ fun AppNavigation(
                         ErrorLogView(navController = navController)
                     }
                     composable(Routes.SCHEDULE_EDIT) { backStackEntry ->
+                        val locked by koinInject<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>()
+                            .hasActiveCountdowns.collectAsStateWithLifecycle()
                         val strategyId = backStackEntry.arguments?.getString("strategyId")
                             .let { if (it == "new") null else it }
-                        ScheduleEditView(navController = navController, strategyId = strategyId)
+                        Box(Modifier.fillMaxSize()) {
+                            ScheduleEditView(navController = navController, strategyId = strategyId)
+                            com.aliothmoon.maameow.presentation.view.panel.RegularScheduleLockOverlay(locked = locked)
+                        }
                     }
                     composable(Routes.SCHEDULE_TRIGGER_LOG) {
-                        ScheduleTriggerLogView(navController = navController)
+                        val locked by koinInject<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>()
+                            .hasActiveCountdowns.collectAsStateWithLifecycle()
+                        Box(Modifier.fillMaxSize()) {
+                            ScheduleTriggerLogView(navController = navController)
+                            com.aliothmoon.maameow.presentation.view.panel.RegularScheduleLockOverlay(locked = locked)
+                        }
                     }
                     composable(Routes.SCHEDULE_WAKE_UNLOCK) {
-                        ScheduleWakeUnlockView(navController = navController)
+                        val locked by koinInject<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>()
+                            .hasActiveCountdowns.collectAsStateWithLifecycle()
+                        Box(Modifier.fillMaxSize()) {
+                            ScheduleWakeUnlockView(navController = navController)
+                            com.aliothmoon.maameow.presentation.view.panel.RegularScheduleLockOverlay(locked = locked)
+                        }
                     }
                     composable(Routes.SCHEDULE_APP_BLACKLIST) {
-                        ScheduleAppBlacklistView(navController = navController)
+                        val locked by koinInject<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>()
+                            .hasActiveCountdowns.collectAsStateWithLifecycle()
+                        Box(Modifier.fillMaxSize()) {
+                            ScheduleAppBlacklistView(navController = navController)
+                            com.aliothmoon.maameow.presentation.view.panel.RegularScheduleLockOverlay(locked = locked)
+                        }
                     }
                     composable(Routes.TASK_OVERRIDE_EDITOR) {
                         TaskOverrideEditorView(navController = navController)

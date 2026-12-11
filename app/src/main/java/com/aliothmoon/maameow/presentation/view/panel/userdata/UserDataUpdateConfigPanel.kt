@@ -28,9 +28,11 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.UserDataUpdateConfig
 import com.aliothmoon.maameow.data.repository.DepotRepository
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
+import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.domain.models.UserDataUpdateTriggerInterval
 import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
 import com.aliothmoon.maameow.presentation.components.SelectableChipGroup
+import com.aliothmoon.maameow.presentation.view.panel.LocalTaskChainState
 import com.aliothmoon.maameow.utils.i18n.formatToolboxSyncTime
 import org.koin.compose.koinInject
 
@@ -41,9 +43,18 @@ fun UserDataUpdateConfigPanel(
     modifier: Modifier = Modifier,
     depotRepository: DepotRepository = koinInject(),
     operBoxRepository: OperBoxRepository = koinInject(),
+    infrastTeamRepository: InfrastTeamRepository = koinInject(),
 ) {
     val depotSnap by depotRepository.snapshot.collectAsStateWithLifecycle()
     val operSnap by operBoxRepository.snapshot.collectAsStateWithLifecycle()
+    val allInfrastSnaps by infrastTeamRepository.allSnapshots.collectAsStateWithLifecycle()
+    val activeChainState = LocalTaskChainState.current
+    val activeProfileId = activeChainState?.profileId?.collectAsStateWithLifecycle()?.value
+    val infrastSnap = if (activeProfileId != null) {
+        allInfrastSnaps[activeProfileId] ?: com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot()
+    } else {
+        infrastTeamRepository.snapshot.collectAsStateWithLifecycle().value
+    }
 
     val neverSynced = stringResource(R.string.panel_toolbox_never_synced)
     val operSyncText = if (operSnap.hasSynced) {
@@ -58,6 +69,17 @@ fun UserDataUpdateConfigPanel(
         stringResource(
             R.string.panel_toolbox_last_sync,
             formatToolboxSyncTime(depotSnap.syncTimeMillis),
+        )
+    } else {
+        neverSynced
+    }
+    val infrastSyncText = if (infrastSnap.hasSynced) {
+        stringResource(
+            R.string.panel_userdata_infrast_summary,
+            formatToolboxSyncTime(infrastSnap.syncTimeMillis),
+            infrastSnap.dormCount,
+            infrastSnap.dormCapacity,
+            infrastSnap.rooms.size,
         )
     } else {
         neverSynced
@@ -90,6 +112,15 @@ fun UserDataUpdateConfigPanel(
             onCheckedChange = { onConfigChange(config.copy(updateDepot = it)) },
             label = stringResource(R.string.panel_userdata_update_depot),
             subtitle = depotSyncText,
+            inlineSubtitle = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        CheckBoxWithLabel(
+            checked = config.updateInfrastTeams,
+            onCheckedChange = { onConfigChange(config.copy(updateInfrastTeams = it)) },
+            label = stringResource(R.string.panel_userdata_update_infrast_teams),
+            subtitle = infrastSyncText,
             inlineSubtitle = true,
             modifier = Modifier.fillMaxWidth(),
         )
