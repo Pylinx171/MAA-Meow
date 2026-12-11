@@ -73,7 +73,7 @@ private fun RegularPrimaryShiftOptions(
                     if (!checked) {
                         teamRepository.updatePendingShiftBackRooms(emptyList(), profileId)
                         teamRepository.updatePendingShiftOutRooms(emptyList(), profileId)
-                        countdownStore.clearInfrastShiftCountdowns()
+                        countdownStore.clearInfrastShiftCountdowns(profileId.orEmpty())
                     }
                     onConfigChange(config.copy(regularShiftEnabled = checked))
                 }

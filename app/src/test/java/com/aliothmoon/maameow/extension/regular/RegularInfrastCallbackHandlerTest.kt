@@ -36,20 +36,20 @@ class RegularInfrastCallbackHandlerTest {
     /** 每次只滚动实际执行的二队编号，不能覆盖另一时刻的既有条目。 */
     @Test fun secondaryTimesRollIndependently() = runTest {
         val cfg = InfrastConfig(regularSecondaryShiftEnabled = true, regularSecondaryShift2Enabled = true)
-        val original = RegularInfrastShiftPlanner.buildSecondaryShiftItems(cfg, now)
-        val state = original.associateBy { it.id }.toMutableMap()
+        val original = RegularInfrastShiftPlanner.buildSecondaryShiftItems(cfg, now).map { it.copy(profileId = "regular") }
+        val state = original.associateBy { it.profileId to it.id }.toMutableMap()
         coEvery { store.upsertItems(any()) } coAnswers {
-            firstArg<List<RegularCountdownItem>>().forEach { state[it.id] = it }
+            firstArg<List<RegularCountdownItem>>().forEach { state[it.profileId to it.id] = it }
         }
         val session = RegularCallbackRouter.Session("regular", true, cfg)
         for (trigger in original) {
             now = trigger.triggerAtMs
             every { store.activeInfrastTrigger } returns trigger
-            val other = state.getValue(original.first { it.id != trigger.id }.id)
+            val other = state.getValue("regular" to original.first { it.id != trigger.id }.id)
             handler.handle("RegularSecondaryShiftDone", null, session)
-            assertEquals(other, state.getValue(other.id))
+            assertEquals(other, state.getValue(other.profileId to other.id))
             assertEquals(2, state.size)
-            assertTrue(state.getValue(trigger.id).triggerAtMs > trigger.triggerAtMs)
+            assertTrue(state.getValue(trigger.profileId to trigger.id).triggerAtMs > trigger.triggerAtMs)
         }
         assertTrue(state.values.all { it.actionType == "SECONDARY_SHIFT" })
     }

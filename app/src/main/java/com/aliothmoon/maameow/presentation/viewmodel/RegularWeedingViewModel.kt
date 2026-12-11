@@ -3,7 +3,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maameow.extension.regular.*
-import com.aliothmoon.maameow.data.model.RoguelikeConfig
 import com.aliothmoon.maameow.data.model.WakeUpConfig
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.LogItem
@@ -55,7 +54,6 @@ class RegularWeedingViewModel(
     private val _effects = Channel<UiEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
     private var restartingFlow = false
-    private var startingRoguelike = false
     private val countdownStore: RegularCountdownStore?
         get() = org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<RegularCountdownStore>()
     private var pendingStartContext: TaskStartContext? = null
@@ -287,6 +285,7 @@ class RegularWeedingViewModel(
     /** 两个页面共享单个执行引擎，停止始终作用于当前真实会话。 */
     fun onStopTasks() {
         countdownStore?.isRegularRoguelikeRunning = false
+        countdownStore?.regularRoguelikeProfileId = null
         countdownStore?.resumeRoguelikeAfterPreempt = false
         achievementReporter.reportTaskStopped()
         viewModelScope.launch { compositionService.stop() }
@@ -308,7 +307,7 @@ class RegularWeedingViewModel(
                 val runContext = context.copy(profileId = context.profileId ?: chainState.profileId.value)
                 val limit = chainState.activeRunDurationLimitMinutes
                 val shiftArmed = armShiftIfEnabled(runContext.profileId) ?: return@launch
-                val fightArmed = countdownStore?.let { RegularFightSchedule.armMissing(chainState.chain.value, it) } == true
+                val fightArmed = countdownStore?.let { RegularFightSchedule.armMissing(chainState.chain.value, it, runContext.profileId.orEmpty()) } == true
                 val plan = preparePlan(runContext, allowEmpty = shiftArmed || fightArmed || restartingFlow) ?: return@launch
                 Timber.i("定期除草启动 profile=%s tasks=%d", plan.profileId, plan.params.size)
                 if (plan.params.isEmpty() && plan.sideTasks.isEmpty()) {
@@ -349,10 +348,9 @@ class RegularWeedingViewModel(
         allowEmpty: Boolean = false,
     ): com.aliothmoon.maameow.domain.usecase.TaskChainPlan? {
         val nodes = if (restartingFlow) RegularPriorityPolicy.filterNodesForRestartFlow(
-            chainState.chain.value, countdownStore?.items?.value.orEmpty(),
+            chainState.chain.value, countdownStore?.items?.value.orEmpty().filter { it.belongsToProfile(context.profileId) },
         ) else chainState.chain.value
         val sorted = RegularPriorityPolicy.sortRegularChainByPriority(nodes)
-        startingRoguelike = sorted.any { it.enabled && it.config is RoguelikeConfig }
         if (restartingFlow && sorted.none { it.enabled && it.config !is WakeUpConfig }) {
             _effects.send(UiEffect.toast(R.string.regular_restart_no_immediate_tasks))
             return null
@@ -373,7 +371,6 @@ class RegularWeedingViewModel(
     }
     /** 共用真实执行服务，继续使用配置档 ID 将回调写回本页面。 */
     private suspend fun finishStart(plan: com.aliothmoon.maameow.domain.usecase.TaskChainPlan, limit: Int?) {
-        countdownStore?.isRegularRoguelikeRunning = startingRoguelike
         val result = try { compositionService.start(
             tasks = plan.params, clientType = plan.clientType,
             profileRunDurationLimitMinutes = limit, preflightLogs = plan.logs,

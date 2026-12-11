@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.aliothmoon.maameow.data.model.InfrastConfig
 import com.aliothmoon.maameow.data.model.RecruitConfig
+import com.aliothmoon.maameow.data.model.TaskProfile
 import com.aliothmoon.maameow.data.model.TaskChainNode
 import com.aliothmoon.maameow.data.model.WakeUpConfig
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
@@ -110,13 +111,16 @@ class RegularCountdownExecutor(
         try {
             saver = engageDuringRunPolicy(policy, !wasAwake)
             var next: RegularCountdownItem? = first
+            var lastClientType: String? = null
             while (next != null && !store.isPaused.value) {
+                lastClientType = profileFor(next.profileId)?.chain
+                    ?.firstNotNullOfOrNull { (it.config as? WakeUpConfig)?.clientType }
                 val succeeded = runDueItem(next)
                 // 单模块失败留待重试，不阻断其他已到期模块及原肉鸽续跑。
-                if (succeeded) runSameModuleWaitLoop(next.module)
+                if (succeeded) runSameModuleWaitLoop(next.module, next.profileId)
                 next = RegularPriorityPolicy.nextDue(store.items.value, nowMillis())
             }
-            if (!resumeRoguelikeIfNeeded()) finalizeAfterBatch(policy, wasAwake, saver)
+            if (!resumeRoguelikeIfNeeded()) finalizeAfterBatch(policy, wasAwake, saver, lastClientType)
         } finally {
             // 取消同样必须释放执行态与屏保；隐藏失败也不能阻断重排闹钟。
             store.activeInfrastTrigger = null
@@ -130,33 +134,34 @@ class RegularCountdownExecutor(
 
     /** 基建一次只消费一个动作；公招一次扫描全部栏位，理智双时刻各自滚动。 */
     private suspend fun runDueItem(item: RegularCountdownItem): Boolean {
-        val chain = buildSingleModuleChain(item.module)
-        if (chain.isEmpty()) { store.removeItems(setOf(item.id)); return true }
+        val profile = profileFor(item.profileId) ?: run { store.removeItems(setOf(item.id), item.profileId); return true }
+        val chain = buildSingleModuleChain(item.module, profile.chain)
+        if (chain.isEmpty()) { store.removeItems(setOf(item.id), item.profileId); return true }
         store.activeFightTrigger = item.takeIf { it.module == RegularCountdownModule.FIGHT }
         store.activeInfrastTrigger = item.takeIf { it.module == RegularCountdownModule.INFRAST }
         val consumed = if (item.module == RegularCountdownModule.RECRUIT) {
-            store.items.value.filter { it.module == item.module && it.triggerAtMs <= nowMillis() + 5_000L }
+            store.items.value.filter { it.module == item.module && it.profileId == item.profileId && it.triggerAtMs <= nowMillis() + 5_000L }
                 .mapTo(HashSet()) { it.id }
         } else setOf(item.id)
-        val consumedItems = store.items.value.filter { it.id in consumed }
-        store.removeItems(consumed)
+        val consumedItems = store.items.value.filter { it.profileId == item.profileId && it.id in consumed }
+        store.removeItems(consumed, item.profileId)
         val ok = try {
-            runSingleModuleOnce(item.module, regularChainState.profileId.value, chain)
+            runSingleModuleOnce(item.module, profile, chain)
         } catch (failure: Exception) {
             // 参数生成或启动异常不能丢失已消费条目；保留回调已写入的更新值。
             withContext(NonCancellable) {
-                val missing = consumed - store.items.value.mapTo(HashSet()) { it.id }
+                val missing = consumed - store.items.value.filter { it.belongsToProfile(profile.id) }.mapTo(HashSet()) { it.id }
                 store.upsertItems(consumedItems.filter { it.id in missing }
-                    .map { it.copy(triggerAtMs = nowMillis() + 60_000L) })
+                    .map { it.copy(triggerAtMs = nowMillis() + 60_000L, profileId = profile.id) })
             }
             throw failure
         }
         if (item.module == RegularCountdownModule.FIGHT) {
             val cfg = chain.firstNotNullOfOrNull { it.config as? FightConfig }
             if (cfg != null) store.upsertItems(RegularFightSchedule.buildItems(cfg,
-                nowMillis(), nowMillis() + 60_000L).filter { it.id == item.id })
-        } else if (!ok && store.items.value.none { it.id == item.id }) {
-            store.upsertItems(listOf(item.copy(triggerAtMs = nowMillis() + 60_000L)))
+                nowMillis(), nowMillis() + 60_000L, profile.id).filter { it.id == item.id })
+        } else if (!ok && store.items.value.none { it.belongsToProfile(profile.id) && it.id == item.id }) {
+            store.upsertItems(listOf(item.copy(triggerAtMs = nowMillis() + 60_000L, profileId = profile.id)))
         }
         store.activeInfrastTrigger = null
         store.activeFightTrigger = null
@@ -166,17 +171,17 @@ class RegularCountdownExecutor(
     /** 高优任务排空后重新进入肉鸽；只读取当前仍勾选的配置，不复活用户已取消的任务。 */
     private suspend fun resumeRoguelikeIfNeeded(): Boolean {
         if (!store.resumeRoguelikeAfterPreempt || store.isPaused.value) return false
-        val chain = regularChainState.chain.value
+        val profile = profileFor(store.regularRoguelikeProfileId.orEmpty()) ?: return false
+        val chain = profile.chain
         val rogue = chain.firstOrNull { it.enabled && it.config is RoguelikeConfig }
         store.resumeRoguelikeAfterPreempt = false
         if (rogue == null) return false
         val wake = chain.firstOrNull { it.config is WakeUpConfig }?.copy(enabled = true)
-        store.isRegularRoguelikeRunning = true
         var started = false
         try {
             val result = startTaskChain(listOfNotNull(wake, rogue).mapIndexed { i, n -> n.copy(order = i) },
-                regularChainState.activeRunDurationLimitMinutes,
-                TaskStartContext(mode = TaskStartMode.SCHEDULED, profileId = regularChainState.profileId.value,
+                profile.runDurationLimitMinutes,
+                TaskStartContext(mode = TaskStartMode.SCHEDULED, profileId = profile.id,
                     launchSource = RunLaunchSource.SCHEDULE), scheduleLabel = regularLabel(R.string.maa_roguelike))
             started = result is StartTaskChainUseCase.Result.Success
         } finally {
@@ -251,24 +256,25 @@ class RegularCountdownExecutor(
     /** 同模块内检查 2 分钟阈值与 4 分钟累计上限，满足则原地等待后直接续跑同一模块。 */
     private suspend fun runSameModuleWaitLoop(
         module: RegularCountdownModule,
+        profileId: String,
     ) {
         var accumulatedWaitMs = 0L
         while (!store.isPaused.value) {
             val now = nowMillis()
             val due = RegularPriorityPolicy.nextDue(store.items.value, now)
-            if (due != null && due.module != module) break
-            val waitMs = RegularWaitPolicy.decideNextWaitMs(store.items.value, module, now, accumulatedWaitMs) ?: break
+            if (due != null && (due.module != module || due.profileId != profileId)) break
+            val waitMs = RegularWaitPolicy.decideNextWaitMs(store.items.value.filter { it.profileId == profileId }, module, now, accumulatedWaitMs) ?: break
             // 跨模块到期时立即让出；等待期间每秒重查暂停及更高优先级队列。
             var remaining = waitMs
             while (remaining > 0 && !store.isPaused.value) {
-                if (RegularPriorityPolicy.nextDue(store.items.value, nowMillis())?.module?.let { it != module } == true) return
+                if (RegularPriorityPolicy.nextDue(store.items.value, nowMillis())?.let { it.module != module || it.profileId != profileId } == true) return
                 val step = minOf(remaining, 1_000L)
                 waitMillis(step)
                 remaining -= step
             }
             if (store.isPaused.value) break
             accumulatedWaitMs += waitMs
-            val item = store.items.value.filter { it.module == module && it.triggerAtMs <= nowMillis() + 1_000L }
+            val item = store.items.value.filter { it.profileId == profileId && it.module == module && it.triggerAtMs <= nowMillis() + 1_000L }
                 .minByOrNull { it.triggerAtMs } ?: break
             if (!runDueItem(item)) break
         }
@@ -277,15 +283,15 @@ class RegularCountdownExecutor(
     /** 启动一次单模块任务并等待其执行完毕落盘最新倒计时。 */
     private suspend fun runSingleModuleOnce(
         module: RegularCountdownModule,
-        profileId: String,
+        profile: TaskProfile,
         moduleChain: List<TaskChainNode>,
     ): Boolean {
         val result = startTaskChain(
             chain = moduleChain,
-            profileRunDurationLimitMinutes = regularChainState.activeRunDurationLimitMinutes,
+            profileRunDurationLimitMinutes = profile.runDurationLimitMinutes,
             context = TaskStartContext(
                 mode = TaskStartMode.SCHEDULED,
-                profileId = profileId,
+                profileId = profile.id,
                 launchSource = RunLaunchSource.SCHEDULE,
             ),
             scheduleLabel = moduleDisplayName(module),
@@ -302,9 +308,14 @@ class RegularCountdownExecutor(
         return endState == MaaExecutionState.IDLE
     }
 
+    /** 空值/default 是旧数据占位；显式档案不存在时拒绝串用当前档案。 */
+    private fun profileFor(profileId: String): TaskProfile? {
+        val id = profileId.takeUnless { it.isBlank() || it == "default" } ?: regularChainState.profileId.value
+        return regularChainState.profiles.value.firstOrNull { it.id == id }
+    }
+
     /** 仅构造「开始唤醒 + 目标模块」的最小独立任务链，绝不附带其他任务。 */
-    private fun buildSingleModuleChain(module: RegularCountdownModule): List<TaskChainNode> {
-        val chain = regularChainState.chain.value
+    private fun buildSingleModuleChain(module: RegularCountdownModule, chain: List<TaskChainNode>): List<TaskChainNode> {
         val wakeUp = chain.firstOrNull { it.config is WakeUpConfig }?.copy(enabled = true)
         val target = when (module) {
             RegularCountdownModule.RECRUIT -> chain.firstOrNull { it.enabled && it.config is RecruitConfig }
@@ -319,11 +330,12 @@ class RegularCountdownExecutor(
         policy: RegularSchedulePolicy,
         wasAwakeAndUnlocked: Boolean,
         saverEngaged: Boolean,
+        clientType: String?,
     ) {
         if (saverEngaged && screenSaver.isShowing()) screenSaver.hide()
         val background = appSettings.runMode.value != RunMode.FOREGROUND
         if (background && policy.closeGameAfterTask && !appSettings.closeAppOnTaskEnd.value) {
-            val pkg = com.aliothmoon.maameow.constant.Packages[regularChainState.clientType]
+            val pkg = com.aliothmoon.maameow.constant.Packages[clientType.orEmpty()]
             if (!pkg.isNullOrEmpty()) {
                 runCatching { compositionService.closeGame(pkg) }
                     .onFailure { Timber.w(it, "定期除草结束后关闭游戏失败") }

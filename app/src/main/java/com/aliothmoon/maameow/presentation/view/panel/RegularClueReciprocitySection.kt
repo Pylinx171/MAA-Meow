@@ -62,7 +62,7 @@ internal fun RegularClueReciprocitySection(
     }
 
     RegularInfrastFeatureCard(title = stringResource(R.string.regular_infrast_card_clue)) {
-        ClueReciprocityToggle(config, locked, available, subtitle, countdownStore, onConfigChange)
+        ClueReciprocityToggle(config, profileId, locked, available, subtitle, countdownStore, onConfigChange)
         if (available) {
             ClueTimeInputs(config, locked, onConfigChange)
             clueItems.forEach { RegularInfrastCountdownBadge(item = it, nowMs = nowMs) }
@@ -191,7 +191,7 @@ private fun ClueFriendListBox(
 /** 取消礼尚往来时同步清理其账本与倒计时，其他模块保持不动。 */
 @Composable
 private fun ClueReciprocityToggle(
-    config: InfrastConfig, locked: Boolean, available: Boolean, subtitle: String,
+    config: InfrastConfig, profileId: String?, locked: Boolean, available: Boolean, subtitle: String,
     countdownStore: RegularCountdownStore, onConfigChange: (InfrastConfig) -> Unit,
 ) {
     val context = LocalContext.current
@@ -201,7 +201,7 @@ private fun ClueReciprocityToggle(
                 if (locked || !available) return@CheckBoxWithLabel
                 if (!checked && config.regularClueReciprocityEnabled) {
                     ClueReciprocity.resetLedgers(context, "regular_unchecked")
-                    countdownStore.clearInfrastClueCountdowns()
+                    countdownStore.clearInfrastClueCountdowns(profileId.orEmpty())
                 }
                 onConfigChange(config.copy(regularClueReciprocityEnabled = checked))
             },

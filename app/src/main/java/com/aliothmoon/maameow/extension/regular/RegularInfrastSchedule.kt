@@ -31,17 +31,17 @@ object RegularInfrastSchedule {
         val now = System.currentTimeMillis()
         val toUpsert = periodicItems(cfg, now).toMutableList()
         if (cfg.regularShiftEnabled && snap.selections.values.none { it.primaryQueueIndex > 0 }) return null
-        if (cfg.regularShiftEnabled) toUpsert += buildPrimaryItems(context, cfg, snap, store, now)
+        if (cfg.regularShiftEnabled) toUpsert += buildPrimaryItems(context, cfg, snap, store, now, profileId.orEmpty())
         armFiammettaFallbackIfEnabled(cfg, snap, profileId, now)?.let { toUpsert += it }
         armClueExchangeIfEnabled(context, cfg, now)?.let { toUpsert += it }
         if (cfg.regularSecondaryShiftEnabled && collectSecondaryShiftRooms(snap.rooms, snap.selections).isNotEmpty()) {
             toUpsert += buildSecondaryShiftItems(cfg, now)
         }
         store.awaitLoaded()
-        val existingIds = store.items.value.mapTo(HashSet()) { it.id }
+        val existingIds = store.items.value.filter { it.belongsToProfile(profileId) }.mapTo(HashSet()) { it.id }
         val missing = toUpsert.filterNot { it.id in existingIds ||
             (it.id == "INFRAST_SECONDARY_SHIFT_1" && "INFRAST_SECONDARY_SHIFT" in existingIds) }
-        if (missing.isNotEmpty()) store.upsertItems(missing)
+        if (missing.isNotEmpty()) store.upsertItems(missing.map { it.copy(profileId = profileId.orEmpty()) })
         return toUpsert.isNotEmpty()
     }
 
@@ -66,6 +66,7 @@ object RegularInfrastSchedule {
         snap: InfrastTeamSnapshot,
         store: RegularCountdownStore,
         now: Long,
+        profileId: String,
     ): List<RegularCountdownItem> {
         val toUpsert = mutableListOf<RegularCountdownItem>()
         val triggerAt = computeNextDailyTriggerMs(cfg.regularShiftHour, cfg.regularShiftMinute, now)
@@ -81,7 +82,7 @@ object RegularInfrastSchedule {
         // 若存在停定时任务前未换回的设施，恢复定期除草后立即重扫宿舍最新倒计时
         val validPending = snap.pendingShiftBackRooms.filter { key -> snap.rooms.any { it.roomKey == key } }
         val hasBack = store.items.value.any {
-            it.module == RegularCountdownModule.INFRAST &&
+            it.module == RegularCountdownModule.INFRAST && it.belongsToProfile(profileId) &&
                 (it.actionType == "SHIFT_BACK" || it.actionType == "SHIFT_BACK_RESCAN")
         }
         if (validPending.isNotEmpty() && !hasBack) {

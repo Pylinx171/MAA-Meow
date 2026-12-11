@@ -63,6 +63,8 @@ data class RegularCountdownItem(
     val label: String = "",
     /** 关联的基建房间键列表（供定时换班分批下发） */
     val roomKeys: List<String> = emptyList(),
+    /** 创建时的配置档；default 兼容旧 JSON，首次执行时按当前默认档解析。 */
+    val profileId: String = "default",
 )
 
 /**
@@ -154,3 +156,7 @@ fun groupInfrastCountdowns(items: List<RegularCountdownItem>): HomeInfrastCountd
         secondaryShift = infrast.filter { it.actionType == "SECONDARY_SHIFT" },
     )
 }
+
+/** 旧条目没有可恢复的来源档案，仅作为当前默认档的兼容项；新条目始终严格匹配。 */
+fun RegularCountdownItem.belongsToProfile(profileId: String?): Boolean =
+    this.profileId == profileId || this.profileId.isBlank() || this.profileId == "default"

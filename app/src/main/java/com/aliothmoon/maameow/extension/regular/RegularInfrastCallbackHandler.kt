@@ -31,6 +31,15 @@ class RegularInfrastCallbackHandler(
     private inner class Bound(
         private val session: RegularCallbackRouter.Session,
     ) {
+        /** 所有续排在落盘前绑定捕获的会话档案，纯规划函数无需读取界面状态。 */
+        private suspend fun upsert(items: List<RegularCountdownItem>) =
+            store.upsertItems(items.map { it.copy(profileId = session.profileId) })
+
+        /** 替换本档案动作，不删除其他档案同名的换回或菲亚任务。 */
+        private suspend fun replaceAction(action: String, items: List<RegularCountdownItem>) =
+            store.replaceModuleActionItems(RegularCountdownModule.INFRAST, action,
+                items.map { it.copy(profileId = session.profileId) }, session.profileId)
+
         /** 基建分派不承接公招、日志或普通页面的定期副作用。 */
         suspend fun dispatch(what: String, details: JSONObject?) {
             when (what) {
@@ -101,8 +110,8 @@ class RegularInfrastCallbackHandler(
             val items = RegularInfrastShiftPlanner
                 .computeShiftBackSchedule(mergedPending, snap.rooms, snap.selections, restMap, now)
             run {
-                store.replaceModuleActionItems(RegularCountdownModule.INFRAST, "SHIFT_BACK_RESCAN", emptyList())
-                store.replaceModuleActionItems(RegularCountdownModule.INFRAST, "SHIFT_BACK", items)
+                replaceAction("SHIFT_BACK_RESCAN", emptyList())
+                replaceAction("SHIFT_BACK", items)
                 armFiammettaAfterShiftOutIfNeeded(store, now)
             }
             append("基建换下一队完成：本次 ${swapped.size} 间，待换回 ${mergedPending.size} 间，生成 ${items.size} 条倒计时", LogLevel.INFO)
@@ -131,15 +140,15 @@ class RegularInfrastCallbackHandler(
                 .computeShiftBackSchedule(candidateKeys, snap.rooms, snap.selections, restMap, now,
                     idPrefix = "INFRAST_SHIFT_BACK_CANDIDATE_${now}")
                 .map { it.copy(label = it.label.replace("换回一队", "换回候选主队")) }
-            if (candidateItems.isNotEmpty()) run { store.upsertItems(candidateItems) }
+            if (candidateItems.isNotEmpty()) run { upsert(candidateItems) }
             val remaining = (baseRemaining + candidateKeys).distinct()
             repo.updatePendingShiftBackRooms(remaining, session.profileId)
             if (mode == "shift_back_rescan" && remaining.isNotEmpty()) {
                 val items = RegularInfrastShiftPlanner
                     .computeShiftBackSchedule(remaining, snap.rooms, snap.selections, restMap, now)
                 run {
-                    store.replaceModuleActionItems(RegularCountdownModule.INFRAST, "SHIFT_BACK_RESCAN", emptyList())
-                    store.replaceModuleActionItems(RegularCountdownModule.INFRAST, "SHIFT_BACK", items)
+                    replaceAction("SHIFT_BACK_RESCAN", emptyList())
+                    replaceAction("SHIFT_BACK", items)
                 }
                 append("重扫宿舍完成：已换回 ${swapped.size} 间，剩余 ${remaining.size} 间继续休息", LogLevel.INFO)
                 return
@@ -160,7 +169,7 @@ class RegularInfrastCallbackHandler(
             val snap = repo.snapshotOf(session.profileId)
             val picked = RegularFiammettaPlanner.pickNextTarget(cfg, snap.fiammettaNextIndex) ?: return
             val triggerAt = RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, true, now)
-            store.upsertItems(listOf(RegularFiammettaPlanner.buildCountdownItem(triggerAt, now, picked.first)))
+            upsert(listOf(RegularFiammettaPlanner.buildCountdownItem(triggerAt, now, picked.first)))
         }
 
         /** 换回一队后若有超容量顺延批次则 2 分钟后顺延换下，否则按 24h 设定注册次日换班。 */
@@ -183,7 +192,7 @@ class RegularInfrastCallbackHandler(
                     label = "顺延换下一队",
                     roomKeys = pending,
                 )
-                run { store.upsertItems(listOf(nextBatch)) }
+                run { upsert(listOf(nextBatch)) }
                 append("基建换回一队完成，2 分钟后顺延换下剩余 ${pending.size} 个设施", LogLevel.INFO)
                 return
             }
@@ -215,7 +224,7 @@ class RegularInfrastCallbackHandler(
                         }
                 }
             }
-            if (toUpsert.isNotEmpty()) run { store.upsertItems(toUpsert) }
+            if (toUpsert.isNotEmpty()) run { upsert(toUpsert) }
         }
 
         /** 接收定期除草「礼尚往来」完成回调，写入下次轮询并按需重排次日线索交流时间。 */
@@ -239,7 +248,7 @@ class RegularInfrastCallbackHandler(
                 )
             )
             val hasExchange = store.items.value.any {
-                it.module == RegularCountdownModule.INFRAST &&
+                it.module == RegularCountdownModule.INFRAST && it.profileId == session.profileId &&
                     it.actionType == "CLUE_EXCHANGE"
             }
             if (allowUnlock || !hasExchange) {
@@ -249,7 +258,7 @@ class RegularInfrastCallbackHandler(
                     baseNowMs = if (allowUnlock) now + 60_000L else now,
                 )
             }
-            run { store.upsertItems(items) }
+            run { upsert(items) }
             ClueReciprocity.notifyLedgerChanged()
         }
 
@@ -261,14 +270,14 @@ class RegularInfrastCallbackHandler(
             val swapped = subDetails?.getJSONArray("swapped_rooms")?.size ?: 0
             val now = nowMillis()
             val triggeredId = store.activeInfrastTrigger?.id
-                ?: store.items.value.filter { it.actionType == "SECONDARY_SHIFT" && it.triggerAtMs <= now }
+                ?: store.items.value.filter { it.profileId == session.profileId && it.actionType == "SECONDARY_SHIFT" && it.triggerAtMs <= now }
                     .minByOrNull { it.triggerAtMs }?.id
                 ?: return
             val next = RegularInfrastShiftPlanner
                 .buildSecondaryShiftItems(cfg, now, now + 60_000L)
                 .firstOrNull { it.id == triggeredId || (triggeredId == "INFRAST_SECONDARY_SHIFT" && it.slotIndex == 4) }
                 ?: return
-            run { store.upsertItems(listOf(next)) }
+            run { upsert(listOf(next)) }
             append("二队换班完成：已轮换 $swapped 个非主力基建", LogLevel.INFO)
         }
 
@@ -298,11 +307,7 @@ class RegularInfrastCallbackHandler(
                 listOf(RegularFiammettaPlanner.buildCountdownItem(it, now, nextTargetName))
             } ?: emptyList()
             run {
-                store.replaceModuleActionItems(
-                    RegularCountdownModule.INFRAST,
-                    "FIAMMETTA_SWAP",
-                    items,
-                )
+                replaceAction("FIAMMETTA_SWAP", items)
             }
             val msg = when {
                 status == "swapped" && nextTrigger != null -> "菲亚换心情完成（$targetOp），已预约下一轮：$nextTargetName"

@@ -61,6 +61,7 @@ class TaskChainHandler(
     fun onTaskChainStart(details: JSONObject) {
         val taskId = details.getIntValue("taskid", 0)
         subTaskHandler.onTaskChainStart(taskId)
+        markRegularRoguelikeStarted(details.getString("taskchain"))
         statusTracker.updateStatus(taskId, TaskRunStatus.IN_PROGRESS)
         chainStartNanos[taskId] = System.nanoTime()
 
@@ -174,6 +175,7 @@ class TaskChainHandler(
      * TaskChainCompleted (10002): 任务链完成
      */
     fun onTaskChainCompleted(details: JSONObject) {
+        if (details.getString("taskchain") == "Roguelike") clearRegularRoguelikeState()
         val taskId = details.getIntValue("taskid", 0)
         subTaskHandler.clearThemeTarget(taskId)
         statusTracker.updateStatus(taskId, TaskRunStatus.COMPLETED)
@@ -325,12 +327,24 @@ class TaskChainHandler(
         }
     }
 
+    /** 只由真实肉鸽节点开始置位，前置公招/基建运行期间不具备肉鸽抢占资格。 */
+    private fun markRegularRoguelikeStarted(taskchain: String?) {
+        if (taskchain != "Roguelike") return
+        val profileId = subTaskHandler.runProfileId ?: return
+        if (TaskChainState.ownerOfProfile(profileId)?.isRegularWeeding != true) return
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        store.regularRoguelikeProfileId = profileId
+        store.isRegularRoguelikeRunning = true
+    }
+
     /** 抢占方已先清运行标记，此处只清自然结束或出错的肉鸽会话。 */
     private fun clearRegularRoguelikeState() {
         val store = org.koin.core.context.GlobalContext.getOrNull()
             ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
         if (store.isRegularRoguelikeRunning) {
             store.isRegularRoguelikeRunning = false
+            store.regularRoguelikeProfileId = null
             store.resumeRoguelikeAfterPreempt = false
         }
     }

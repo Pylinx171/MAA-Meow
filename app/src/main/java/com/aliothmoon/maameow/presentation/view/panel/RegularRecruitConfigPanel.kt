@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.RecruitConfig
+import com.aliothmoon.maameow.extension.regular.belongsToProfile
 import com.aliothmoon.maameow.extension.regular.RegularCountdownItem
 import com.aliothmoon.maameow.extension.regular.RegularCountdownModule
 import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
@@ -42,8 +43,9 @@ fun RegularRecruitConfigPanel(
     countdownStore: RegularCountdownStore = koinInject(),
 ) {
     val allItems by countdownStore.items.collectAsStateWithLifecycle()
-    val recruitItems = remember(allItems) {
-        allItems.filter { it.module == RegularCountdownModule.RECRUIT }.sortedBy { it.triggerAtMs }
+    val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
+    val recruitItems = remember(allItems, profileId) {
+        allItems.filter { it.module == RegularCountdownModule.RECRUIT && it.belongsToProfile(profileId) }.sortedBy { it.triggerAtMs }
     }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(recruitItems.isNotEmpty()) {
@@ -61,7 +63,7 @@ fun RegularRecruitConfigPanel(
             item {
                 RegularRecruitCountdownHeader(
                     count = recruitItems.size,
-                    onClear = { countdownStore.clearModule(RegularCountdownModule.RECRUIT) },
+                    onClear = { countdownStore.clearModule(RegularCountdownModule.RECRUIT, profileId.orEmpty()) },
                 )
             }
         }

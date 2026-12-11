@@ -83,6 +83,8 @@ class RegularCountdownStore(
     /** 肉鸽仅在本进程实际执行时置位；抢占标记跨停止回调保留。 */
     @Volatile var isRegularRoguelikeRunning: Boolean = false
     @Volatile var resumeRoguelikeAfterPreempt: Boolean = false
+    /** 实际肉鸽节点所属档案，抢占期间保留，不能随界面切档漂移。 */
+    @Volatile var regularRoguelikeProfileId: String? = null
 
     init {
         scope.launch { loadFromDisk() }
@@ -113,10 +115,11 @@ class RegularCountdownStore(
     suspend fun replaceModuleItems(
         module: RegularCountdownModule,
         newModuleItems: List<RegularCountdownItem>,
+        profileId: String? = null,
     ) {
         awaitLoaded()
         val snapshot = mutex.withLock {
-            val merged = (_items.value.filterNot { it.module == module } + newModuleItems)
+            val merged = (_items.value.filterNot { it.module == module && (profileId == null || it.belongsToProfile(profileId)) } + newModuleItems)
                 .sortedBy { it.triggerAtMs }
             _items.value = merged
             persistItems(merged)
@@ -140,10 +143,10 @@ class RegularCountdownStore(
     }
 
     /** 消费本轮真正执行的条目，保留同模块其他时间点，防止双时刻相互吞掉。 */
-    suspend fun removeItems(ids: Set<String>) {
+    suspend fun removeItems(ids: Set<String>, profileId: String? = null) {
         awaitLoaded()
         val snapshot = mutex.withLock {
-            val remaining = _items.value.filterNot { it.id in ids }
+            val remaining = _items.value.filterNot { it.id in ids && (profileId == null || it.profileId == profileId) }
             _items.value = remaining
             persistItems(remaining)
             remaining
@@ -151,13 +154,15 @@ class RegularCountdownStore(
         onItemsChanged?.invoke(snapshot)
     }
 
-    /** 按 id 增量插入或更新倒计时条目，保留同一模块下其他 id 的条目（如收菜与定时换班共存）。 */
+    /** 按配置档与 id 增量更新，避免不同档案的同名定时互相覆盖。 */
     suspend fun upsertItems(newItems: List<RegularCountdownItem>) {
         if (newItems.isEmpty()) return
         awaitLoaded()
-        val replaceIds = newItems.mapTo(HashSet()) { it.id }
+        val replaceIds = newItems.mapTo(HashSet()) { it.profileId to it.id }
         val snapshot = mutex.withLock {
-            val merged = (_items.value.filterNot { it.id in replaceIds } + newItems)
+            // 旧条目没有来源档案；首次同名写回时以明确档案替代兼容占位，避免重复触发。
+            val merged = (_items.value.filterNot { old -> (old.profileId to old.id) in replaceIds ||
+                ((old.profileId.isBlank() || old.profileId == "default") && newItems.any { it.id == old.id }) } + newItems)
                 .sortedBy { it.triggerAtMs }
             _items.value = merged
             persistItems(merged)
@@ -172,10 +177,12 @@ class RegularCountdownStore(
         module: RegularCountdownModule,
         actionType: String,
         newItems: List<RegularCountdownItem>,
+        profileId: String? = null,
     ) {
         awaitLoaded()
         val snapshot = mutex.withLock {
-            val remaining = _items.value.filterNot { it.module == module && it.actionType == actionType }
+            val remaining = _items.value.filterNot { it.module == module && it.actionType == actionType &&
+                (profileId == null || it.belongsToProfile(profileId)) }
             val merged = (remaining + newItems).sortedBy { it.triggerAtMs }
             _items.value = merged
             persistItems(merged)
@@ -185,27 +192,28 @@ class RegularCountdownStore(
     }
 
     /** 仅当用户取消勾选「定时换班」时清理基建换班相关活跃倒计时（保留收菜、菲亚与礼尚往来条目）。 */
-    fun clearInfrastShiftCountdowns() {
-        clearInfrastCountdownsByType(setOf("SHIFT_OUT", "SHIFT_BACK", "SHIFT_BACK_RESCAN"))
+    fun clearInfrastShiftCountdowns(profileId: String? = null) {
+        clearInfrastCountdownsByType(setOf("SHIFT_OUT", "SHIFT_BACK", "SHIFT_BACK_RESCAN"), profileId)
     }
 
     /** 仅当用户取消勾选定期除草「礼尚往来」时清理礼尚往来相关活跃倒计时。 */
-    fun clearInfrastClueCountdowns() {
-        clearInfrastCountdownsByType(setOf("CLUE_POLL", "CLUE_EXCHANGE"))
+    fun clearInfrastClueCountdowns(profileId: String? = null) {
+        clearInfrastCountdownsByType(setOf("CLUE_POLL", "CLUE_EXCHANGE"), profileId)
     }
 
     /** 仅当用户取消勾选定期除草「二队换班」时清理二队换班活跃倒计时。 */
-    fun clearInfrastSecondaryShiftCountdowns() {
-        clearInfrastCountdownsByType(setOf("SECONDARY_SHIFT"))
+    fun clearInfrastSecondaryShiftCountdowns(profileId: String? = null) {
+        clearInfrastCountdownsByType(setOf("SECONDARY_SHIFT"), profileId)
     }
 
     /** 仅移除指定基建子类型，保留其他模块和其他时刻。 */
-    private fun clearInfrastCountdownsByType(types: Set<String>) {
+    private fun clearInfrastCountdownsByType(types: Set<String>, profileId: String?) {
         scope.launch {
             awaitLoaded()
             val snapshot = mutex.withLock {
                 val remaining = _items.value.filterNot {
-                    it.module == RegularCountdownModule.INFRAST && it.actionType in types
+                    it.module == RegularCountdownModule.INFRAST && it.actionType in types &&
+                        (profileId == null || it.belongsToProfile(profileId))
                 }
                 if (remaining.size == _items.value.size) return@withLock null
                 _items.value = remaining
@@ -216,9 +224,9 @@ class RegularCountdownStore(
         }
     }
 
-    /** 清空指定模块的全部倒计时，便于用户手动停止跟踪或解除定时模块锁定。 */
-    fun clearModule(module: RegularCountdownModule) {
-        scope.launch { replaceModuleItems(module, emptyList()) }
+    /** 清空指定档案的模块倒计时；不传档案时保留旧接口的全局清理语义。 */
+    fun clearModule(module: RegularCountdownModule, profileId: String? = null) {
+        scope.launch { replaceModuleItems(module, emptyList(), profileId) }
     }
 
     /** 切换定期除草暂停状态；暂停后不触发到期任务，恢复时通知调度器立即排队执行已归零任务。 */
@@ -245,6 +253,7 @@ class RegularCountdownStore(
     /** 清空全部模块的倒计时任务并释放原「定时」模块锁定，同时复位暂停态。 */
     fun clearAll() {
         isRegularRoguelikeRunning = false
+        regularRoguelikeProfileId = null
         resumeRoguelikeAfterPreempt = false
         scope.launch {
             awaitLoaded()

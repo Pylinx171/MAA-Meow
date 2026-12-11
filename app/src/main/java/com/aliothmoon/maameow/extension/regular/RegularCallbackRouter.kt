@@ -104,7 +104,7 @@ class RegularCallbackRouter(
                 "ClueReciprocitySent" -> logClueSent(copy)
                 "ProductOfFacility" -> recordProduct(copy, bound)
                 "RegularHarvestQueueRotated" -> append(context.getString(R.string.regular_harvest_queue_rotated_log))
-                "RegularRecruitCountdowns" -> if (bound.isRegular) recruit(copy)
+                "RegularRecruitCountdowns" -> if (bound.isRegular) recruit(copy, bound)
                 "RegularInfrastHarvestDone" -> if (bound.isRegular) harvest(bound)
                 else -> handler.handle(what, copy, bound)
             }
@@ -144,7 +144,7 @@ class RegularCallbackRouter(
     }
 
     /** 公招四栏位统一加缓冲；只有定期页才替换本模块倒计时。 */
-    private suspend fun recruit(details: JSONObject?) {
+    private suspend fun recruit(details: JSONObject?, bound: Session) {
         val slots = details?.getJSONArray("slots") ?: return
         val now = nowMillis()
         val items = (0 until slots.size).mapNotNull { i ->
@@ -154,9 +154,9 @@ class RegularCallbackRouter(
             if (slot !in 0..3 || remaining <= 0) return@mapNotNull null
             RegularCountdownItem("RECRUIT_$slot", RegularCountdownModule.RECRUIT, slot,
                 starLevel = obj.getIntValue("star").takeIf { it in 3..5 } ?: 3,
-                triggerAtMs = RegularWaitPolicy.computeTriggerAtMs(now, remaining), recordedAtMs = now)
+                triggerAtMs = RegularWaitPolicy.computeTriggerAtMs(now, remaining), recordedAtMs = now, profileId = bound.profileId)
         }
-        store.replaceModuleItems(RegularCountdownModule.RECRUIT, items)
+        store.replaceModuleItems(RegularCountdownModule.RECRUIT, items, bound.profileId)
     }
 
     /** 收菜与无人机共用一次完成时刻，最小十分钟，不重建其他模块条目。 */
@@ -166,7 +166,7 @@ class RegularCallbackRouter(
         val now = nowMillis()
         store.upsertItems(listOf(RegularCountdownItem("INFRAST_HARVEST", RegularCountdownModule.INFRAST, 0,
             triggerAtMs = now + cfg.regularHarvestIntervalMinutes.coerceAtLeast(10) * 60_000L,
-            recordedAtMs = now, actionType = "HARVEST", label = if (cfg.regularHarvestEnabled) "一键收菜" else "无人机加速")))
+            recordedAtMs = now, actionType = "HARVEST", profileId = bound.profileId, label = if (cfg.regularHarvestEnabled) "一键收菜" else "无人机加速")))
     }
 
     /** 日志进入当前会话缓冲，保持原级别与顺序。 */

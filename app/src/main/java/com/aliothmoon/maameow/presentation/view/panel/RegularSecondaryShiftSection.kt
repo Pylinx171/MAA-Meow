@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -26,6 +28,7 @@ internal fun RegularSecondaryShiftSection(
     nowMs: Long,
     onConfigChange: (InfrastConfig) -> Unit,
 ) {
+    val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
     val targetRooms = remember(teamSnap.rooms, teamSnap.selections) {
         RegularInfrastShiftPlanner.collectSecondaryShiftRooms(teamSnap.rooms, teamSnap.selections)
     }
@@ -35,7 +38,7 @@ internal fun RegularSecondaryShiftSection(
             checked = config.regularSecondaryShiftEnabled,
             onCheckedChange = { checked ->
                 if (locked) return@CheckBoxWithLabel
-                if (!checked) countdownStore.clearInfrastSecondaryShiftCountdowns()
+                if (!checked) countdownStore.clearInfrastSecondaryShiftCountdowns(profileId.orEmpty())
                 onConfigChange(config.copy(regularSecondaryShiftEnabled = checked))
             },
             label = stringResource(R.string.regular_infrast_secondary_shift_enable),

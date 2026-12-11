@@ -26,6 +26,7 @@ import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot
+import com.aliothmoon.maameow.extension.regular.belongsToProfile
 import com.aliothmoon.maameow.extension.regular.RegularCountdownItem
 import com.aliothmoon.maameow.extension.regular.RegularCountdownModule
 import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
@@ -45,9 +46,9 @@ fun RegularInfrastConfigPanel(
 ) {
     val allItems by countdownStore.items.collectAsStateWithLifecycle()
     val execState by compositionService.state.collectAsStateWithLifecycle()
-    val infrastItems = remember(allItems) { allItems.filter { it.module == RegularCountdownModule.INFRAST } }
-    val locked = execState != MaaExecutionState.IDLE && execState != MaaExecutionState.ERROR
     val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
+    val infrastItems = remember(allItems, profileId) { allItems.filter { it.module == RegularCountdownModule.INFRAST && it.belongsToProfile(profileId) } }
+    val locked = execState != MaaExecutionState.IDLE && execState != MaaExecutionState.ERROR
     val allSnaps by teamRepository.allSnapshots.collectAsStateWithLifecycle()
     val teamSnap = allSnaps[profileId] ?: InfrastTeamSnapshot()
     val operFlow = remember(operBoxRepository, profileId) { operBoxRepository.snapshotsFor(profileId.orEmpty()) }
@@ -94,7 +95,7 @@ private fun RegularInfrastSections(
     val baseOperators = remember(teamSnap, operBoxSnap) { RegularFiammettaPlanner.extractBaseOperators(teamSnap, operBoxSnap) }
     LazyColumn(Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (items.isNotEmpty()) item { RegularInfrastCountdownHeader(items.size) { store.clearModule(RegularCountdownModule.INFRAST) } }
+        if (items.isNotEmpty()) item { RegularInfrastCountdownHeader(items.size) { store.clearModule(RegularCountdownModule.INFRAST, profileId.orEmpty()) } }
         item { RegularHarvestCard(config, locked, groups.harvest, nowMs, onConfigChange) }
         item { RegularDroneSection(config, teamSnap, running, groups.harvest, nowMs, onConfigChange, onScan) }
         item { RegularClueReciprocitySection(config, profileId, clientType, locked, store, groups.clue, nowMs, onConfigChange) }

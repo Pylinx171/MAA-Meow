@@ -9,6 +9,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maameow.data.model.FightConfig
 import com.aliothmoon.maameow.extension.regular.*
 import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
+import com.aliothmoon.maameow.presentation.view.panel.LocalTaskChainState
 import com.aliothmoon.maameow.presentation.view.panel.RegularHourMinuteSection
 import com.aliothmoon.maameow.presentation.view.panel.RegularInfrastCountdownBadge
 import kotlinx.coroutines.delay
@@ -23,7 +24,8 @@ internal fun RegularFightScheduleSection(
     store: RegularCountdownStore = koinInject(),
 ) {
     val all by store.items.collectAsStateWithLifecycle()
-    val items = all.filter { it.module == RegularCountdownModule.FIGHT }
+    val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
+    val items = all.filter { it.module == RegularCountdownModule.FIGHT && it.belongsToProfile(profileId) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(items.isNotEmpty()) {
         while (items.isNotEmpty()) { now = System.currentTimeMillis(); delay(1_000L) }
@@ -31,7 +33,7 @@ internal fun RegularFightScheduleSection(
     Column {
         CheckBoxWithLabel(checked = config.regularScheduleEnabled, label = stringResource(R.string.regular_fight_schedule_enable),
             onCheckedChange = { enabled ->
-                if (!enabled) store.clearModule(RegularCountdownModule.FIGHT)
+                if (!enabled) store.clearModule(RegularCountdownModule.FIGHT, profileId.orEmpty())
                 onConfigChange(config.copy(regularScheduleEnabled = enabled))
             })
         RegularFightScheduleTimes(config, onConfigChange)
@@ -43,6 +45,7 @@ internal fun RegularFightScheduleSection(
 @Composable
 private fun RegularFightScheduleTimes(config: FightConfig, onConfigChange: (FightConfig) -> Unit) {
     val scope = rememberCoroutineScope()
+    val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
     val store: RegularCountdownStore = koinInject()
     RegularHourMinuteSection(title = stringResource(R.string.regular_fight_schedule_time_slot, 1), hour = config.regularScheduleHour1,
         minute = config.regularScheduleMinute1, minuteStep = 1, minuteMax = 59,
@@ -50,7 +53,7 @@ private fun RegularFightScheduleTimes(config: FightConfig, onConfigChange: (Figh
         onChange = { h, m -> onConfigChange(config.copy(regularScheduleHour1 = h, regularScheduleMinute1 = m)) })
     CheckBoxWithLabel(checked = config.regularSchedule2Enabled, label = stringResource(R.string.regular_fight_schedule_time_slot, 2),
         enabled = config.regularScheduleEnabled, onCheckedChange = { enabled ->
-            if (!enabled) scope.launch { store.removeItems(setOf("FIGHT_SCHEDULE_2")) }
+            if (!enabled) scope.launch { store.removeItems(setOf("FIGHT_SCHEDULE_2"), profileId) }
             onConfigChange(config.copy(regularSchedule2Enabled = enabled))
         })
     RegularHourMinuteSection(title = stringResource(R.string.regular_fight_schedule_time_slot, 2), hour = config.regularScheduleHour2,

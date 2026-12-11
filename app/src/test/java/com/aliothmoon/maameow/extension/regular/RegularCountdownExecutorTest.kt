@@ -25,6 +25,9 @@ class RegularCountdownExecutorTest {
         var resumeRogue = false
         var showing = false
         var awake = true
+        val activeProfile = MutableStateFlow("regular-profile")
+        var savedProfiles: List<TaskProfile>? = null
+        var rogueProfile: String? = null
         val items = MutableStateFlow<List<RegularCountdownItem>>(emptyList())
         val state = MutableStateFlow(MaaExecutionState.IDLE)
         val policy = MutableStateFlow(RegularSchedulePolicy(silentStartWhenInUse = true))
@@ -45,6 +48,10 @@ class RegularCountdownExecutorTest {
         val wake = mockk<WakeUnlockEngine>(relaxed = true)
         val credentials = mockk<WakeCredentialSource>()
         val started = mutableListOf<String>()
+        val startedProfiles = mutableListOf<String?>()
+        val startedLimits = mutableListOf<Int?>()
+        val startedConfigs = mutableListOf<RecruitConfig>()
+        val startedClients = mutableListOf<String>()
         var onStart: suspend (String) -> StartTaskChainUseCase.Result = {
             StartTaskChainUseCase.Result.SuccessWithoutCore(null)
         }
@@ -62,13 +69,15 @@ class RegularCountdownExecutorTest {
             every { store.isRegularRoguelikeRunning = any() } answers { rogueRunning = firstArg() }
             every { store.resumeRoguelikeAfterPreempt } answers { resumeRogue }
             every { store.resumeRoguelikeAfterPreempt = any() } answers { resumeRogue = firstArg() }
-            coEvery { store.removeItems(any()) } coAnswers {
+            every { store.regularRoguelikeProfileId } answers { rogueProfile }
+            coEvery { store.removeItems(any(), any()) } coAnswers {
                 val ids = firstArg<Set<String>>()
-                items.value = items.value.filterNot { it.id in ids }
+                val profileId = secondArg<String?>()
+                items.value = items.value.filterNot { it.id in ids && (profileId == null || it.profileId == profileId) }
             }
             coEvery { store.upsertItems(any()) } coAnswers {
                 val added = firstArg<List<RegularCountdownItem>>()
-                items.value = items.value.filterNot { old -> added.any { it.id == old.id } } + added
+                items.value = items.value.filterNot { old -> added.any { it.profileId == old.profileId && it.id == old.id } } + added
             }
         }
 
@@ -76,7 +85,9 @@ class RegularCountdownExecutorTest {
         private fun bindEffects() {
             every { chain.isLoaded } returns MutableStateFlow(true)
             every { chain.chain } returns nodes
-            every { chain.profileId } returns MutableStateFlow("regular-profile")
+            every { chain.profileId } returns activeProfile
+            every { chain.profiles } answers { MutableStateFlow(savedProfiles ?: listOf(
+                TaskProfile("regular-profile", "regular", nodes.value))) }
             every { chain.activeRunDurationLimitMinutes } returns null
             every { settings.runMode } returns MutableStateFlow(RunMode.BACKGROUND)
             every { settings.closeAppOnTaskEnd } returns MutableStateFlow(false)
@@ -91,7 +102,10 @@ class RegularCountdownExecutorTest {
                 val selected = firstArg<List<TaskChainNode>>()
                 assertEquals("wake", selected.first().name)
                 assertEquals(listOf(0, 1), selected.map { it.order })
-                assertEquals("regular-profile", thirdArg<com.aliothmoon.maameow.domain.usecase.TaskStartContext>().profileId)
+                startedClients += (selected.first().config as WakeUpConfig).clientType
+                startedProfiles += thirdArg<com.aliothmoon.maameow.domain.usecase.TaskStartContext>().profileId
+                startedLimits += secondArg<Int?>()
+                selected.mapNotNull { it.config as? RecruitConfig }.forEach { startedConfigs += it }
                 val target = selected.last().name
                 started += target
                 onStart(target)
@@ -141,7 +155,9 @@ class RegularCountdownExecutorTest {
         }
         f.onStart = { target ->
             if (target == "rogue") {
-                assertTrue(f.rogueRunning)
+                assertFalse(f.rogueRunning)
+                // 续跑链中的唤醒仍不是肉鸽；这里模拟真实肉鸽节点随后开始的生命周期通知。
+                f.rogueRunning = true
                 f.state.value = MaaExecutionState.RUNNING
                 StartTaskChainUseCase.Result.Success
             } else StartTaskChainUseCase.Result.SuccessWithoutCore(null)
@@ -237,4 +253,65 @@ class RegularCountdownExecutorTest {
         assertEquals(1, f.items.value.size)
         verify(exactly = 1) { f.scheduler.syncAsync() }
     }
+
+    /** A 档条目在浏览 B 档时仍使用 A 的节点、客户端和时长，不消费 B 的同名条目。 */
+    @Test fun countdownKeepsOriginalProfileAcrossGlobalSwitch() = runTest {
+        val f = Fixture()
+        fun profile(id: String, count: Int, limit: Int) = TaskProfile(id, id,
+            listOf(TaskChainNode(name = "wake", config = WakeUpConfig(clientType = if (id == "A") "Official" else "YoStarEN")),
+                TaskChainNode(name = "recruit-$id", config = RecruitConfig(maxRecruitTimes = count))), limit)
+        f.savedProfiles = listOf(profile("A", 2, 11), profile("B", 7, 22))
+        f.policy.value = f.policy.value.copy(closeGameAfterTask = true)
+        f.activeProfile.value = "B"
+        f.items.value = listOf(f.item("RECRUIT_0").copy(profileId = "A"),
+            f.item("RECRUIT_0", at = 120_001L).copy(profileId = "B"))
+        val executor = f.executor()
+        executor.execute(RegularCountdownModule.RECRUIT, 0)
+        assertEquals(listOf("recruit-A"), f.started)
+        assertEquals("B", f.items.value.single().profileId)
+        f.activeProfile.value = "A"
+        f.now = 120_001L
+        executor.execute(RegularCountdownModule.RECRUIT, 0)
+        assertEquals(listOf("A", "B"), f.startedProfiles)
+        assertEquals(listOf("Official", "YoStarEN"), f.startedClients)
+        coVerify(exactly = 1) { f.composition.closeGame(com.aliothmoon.maameow.constant.Packages["Official"]!!) }
+        coVerify(exactly = 1) { f.composition.closeGame(com.aliothmoon.maameow.constant.Packages["YoStarEN"]!!) }
+        assertEquals(listOf(11, 22), f.startedLimits)
+        assertEquals(listOf(2, 7), f.startedConfigs.map { it.maxRecruitTimes })
+    }
+
+    /** 链含肉鸽但前置模块还在执行时，不具备肉鸽抢占资格，保留到期项等待后续重排。 */
+    @Test fun nonRoguelikePhaseDoesNotPreemptCurrentChain() = runTest {
+        val f = Fixture()
+        f.state.value = MaaExecutionState.RUNNING
+        f.rogueRunning = false
+        val due = listOf(f.item("r"))
+        f.items.value = due
+        f.executor().execute(RegularCountdownModule.RECRUIT, 0)
+        assertTrue(f.started.isEmpty())
+        assertEquals(due, f.items.value)
+        assertFalse(f.resumeRogue)
+        coVerify(exactly = 0) { f.composition.stop(any()) }
+    }
+
+    /** 已删除的显式档案不可偷偷回退，空档案字段才沿用默认档兼容旧条目。 */
+    @Test fun missingExplicitProfileIsNotReplacedWithCurrentProfile() = runTest {
+        val f = Fixture()
+        f.items.value = listOf(f.item("deleted").copy(profileId = "deleted"))
+        val executor = f.executor()
+        executor.execute(RegularCountdownModule.RECRUIT, 0)
+        assertTrue(f.started.isEmpty())
+        f.items.value = listOf(f.item("legacy").copy(profileId = ""))
+        executor.execute(RegularCountdownModule.RECRUIT, 0)
+        assertEquals(listOf("regular-profile"), f.startedProfiles)
+    }
+
+
+    /** 旧持久化 JSON 无新增字段时仍能解码；只给旧数据保留当前默认档语义。 */
+    @Test fun legacyJsonUsesCompatibleProfileDefault() {
+        val old = """{"id":"old","module":"RECRUIT","slotIndex":0,"triggerAtMs":1,"recordedAtMs":0}"""
+        val item = com.aliothmoon.maameow.utils.JsonUtils.common.decodeFromString<RegularCountdownItem>(old)
+        assertEquals("default", item.profileId)
+    }
+
 }
