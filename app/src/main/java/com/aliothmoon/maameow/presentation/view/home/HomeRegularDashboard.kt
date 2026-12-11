@@ -100,8 +100,8 @@ private fun HomeDroneWarning(
     Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.errorContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)) {
-        Text(stringResource(com.aliothmoon.maameow.presentation.view.panel.droneWarningResource(decision.warning), decision.threshold),
-            modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error,
+        Text(com.aliothmoon.maameow.presentation.view.panel.formatDroneWarning(decision),
+            modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onErrorContainer,
             style = MaterialTheme.typography.bodyMedium)
     }
 }

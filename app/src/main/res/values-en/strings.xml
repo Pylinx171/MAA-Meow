@@ -3269,8 +3269,8 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="regular_drone_shard">Originium shard</string>
     <string name="regular_drone_record">Battle record</string>
     <string name="regular_drone_chip">Chip pack</string>
-    <string name="regular_drone_depot_due">Today’s depot scan is due. The depot will be scanned before drone acceleration.</string>
-    <string name="regular_drone_product_due">Facility product unknown. Please rescan products.</string>
-    <string name="regular_drone_change_product">Change the factory product to match the trading post input.</string>
-    <string name="regular_drone_low_stock">Below the configured threshold (&lt;%1$d). Please use drones manually.</string>
+    <string name="regular_drone_depot_due">Today’s depot stock has not been updated. It will be updated automatically before drone acceleration.</string>
+    <string name="regular_drone_product_due">The product of %1$s is unknown. Please rescan facility products.</string>
+    <string name="regular_drone_change_product">%1$s orders consume %2$s (stock %3$d &lt; threshold %4$d), but fallback %5$s produces %6$s. Please change its product.</string>
+    <string name="regular_drone_low_stock">%1$s orders consume %2$s (stock %3$d &lt; threshold %4$d). No fallback facility is available. Please replenish stock or change the fallback.</string>
 </resources>

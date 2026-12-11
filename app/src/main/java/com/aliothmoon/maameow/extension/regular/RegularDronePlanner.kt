@@ -12,7 +12,11 @@ object RegularDronePlanner {
     /** 警告使用语义枚举，界面按当前语言渲染，不把中文写死在业务决策里。 */
     enum class Warning { NONE, DEPOT, PRODUCT, CHANGE_PRODUCT, LOW_STOCK }
     /** 无目标表示本轮跳过，仅返回可展示的原因和相关阈值。 */
-    data class Decision(val roomKey: String? = null, val warning: Warning = Warning.NONE, val threshold: Int = 0)
+    data class Decision(
+        val roomKey: String? = null, val warning: Warning = Warning.NONE, val threshold: Int = 0,
+        val targetRoomName: String = "", val targetProduct: String = "", val currentStock: Int = 0,
+        val fallbackRoomName: String = "", val fallbackProduct: String = "",
+    )
 
     fun itemId(product: String): String? = when (product) {
         "Money", "PureGold" -> "3003"
@@ -41,28 +45,41 @@ object RegularDronePlanner {
     ): Decision {
         if (!config.regularDroneEnabled) return Decision()
         val main = targetRoomKey(config, rooms)
-        val room = rooms.firstOrNull { it.roomKey == main } ?: return Decision(warning = Warning.PRODUCT)
+        val context = Decision(targetRoomName = roomDisplayName(rooms, main))
+        val room = rooms.firstOrNull { it.roomKey == main } ?: return context.copy(warning = Warning.PRODUCT)
         if (main.startsWith("制造站#")) return Decision(main)
-        if (!main.startsWith("贸易站#")) return Decision(warning = Warning.PRODUCT)
-        if (needsDailyDepotRefresh(config, rooms, depot, yjToday, yjZone)) return Decision(warning = Warning.DEPOT)
-        val item = itemId(room.product) ?: return Decision(warning = Warning.PRODUCT)
+        if (!main.startsWith("贸易站#")) return context.copy(warning = Warning.PRODUCT)
+        if (needsDailyDepotRefresh(config, rooms, depot, yjToday, yjZone)) return context.copy(warning = Warning.DEPOT)
+        val item = itemId(room.product) ?: return context.copy(warning = Warning.PRODUCT)
         if (depot.countOf(item) >= config.regularDroneTargetThreshold.coerceAtLeast(0)) return Decision(main)
-        return fallback(config, rooms, depot, item)
+        return fallback(config, rooms, depot, item, context.copy(
+            targetProduct = room.product, currentStock = depot.countOf(item),
+            threshold = config.regularDroneTargetThreshold))
     }
 
     /** 贸易不足时仅允许匹配消耗品的制造站，或库存达标的备选贸易站。 */
-    private fun fallback(config: InfrastConfig, rooms: List<InfrastRoomTeams>, depot: DepotSnapshot, item: String): Decision {
+    private fun fallback(
+        config: InfrastConfig, rooms: List<InfrastRoomTeams>, depot: DepotSnapshot,
+        item: String, context: Decision,
+    ): Decision {
         val key = config.regularDroneFallbackRoomKey
         val room = rooms.firstOrNull { it.roomKey == key }
         if (key.startsWith("制造站#")) {
             return if (room != null && itemId(room.product) == item) Decision(key)
-            else Decision(warning = Warning.CHANGE_PRODUCT, threshold = config.regularDroneTargetThreshold)
+            else context.copy(warning = Warning.CHANGE_PRODUCT,
+                fallbackRoomName = roomDisplayName(rooms, key), fallbackProduct = room?.product.orEmpty())
         }
         if (key.startsWith("贸易站#") && room != null) {
-            val fallbackItem = itemId(room.product) ?: return Decision(warning = Warning.PRODUCT)
+            val fallbackContext = Decision(targetRoomName = roomDisplayName(rooms, key), targetProduct = room.product,
+                threshold = config.regularDroneFallbackThreshold)
+            val fallbackItem = itemId(room.product) ?: return fallbackContext.copy(warning = Warning.PRODUCT)
             if (depot.countOf(fallbackItem) >= config.regularDroneFallbackThreshold.coerceAtLeast(0)) return Decision(key)
-            return Decision(warning = Warning.LOW_STOCK, threshold = config.regularDroneFallbackThreshold)
+            return fallbackContext.copy(warning = Warning.LOW_STOCK, currentStock = depot.countOf(fallbackItem))
         }
-        return Decision(warning = Warning.LOW_STOCK, threshold = config.regularDroneTargetThreshold)
+        return context.copy(warning = Warning.LOW_STOCK)
     }
+
+    /** 显示扫描到的设施名，缺失时移除内部编号分隔符。 */
+    private fun roomDisplayName(rooms: List<InfrastRoomTeams>, key: String): String =
+        rooms.firstOrNull { it.roomKey == key }?.displayName?.takeIf { it.isNotBlank() } ?: key.replace("#", "")
 }

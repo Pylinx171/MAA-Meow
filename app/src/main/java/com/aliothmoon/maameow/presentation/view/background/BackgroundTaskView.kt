@@ -1057,7 +1057,7 @@ fun BackgroundTaskView(
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent()
-                                        when (val pinch = pinchExit.onPointerChanges(event.changes)) {
+                                        when (val pinch = pinchExit.onPointerChanges(event.changes, size.width.toFloat())) {
                                             is FullscreenPinchExitTracker.UpdateResult.Triggered -> {
                                                 Timber.i(
                                                     "FullscreenPinchExit: triggered span=%.1f->%.1f scale=%.2f",

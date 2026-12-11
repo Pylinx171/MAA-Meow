@@ -110,11 +110,15 @@ internal fun droneProductLabel(product: String): String = stringResource(when (p
     else -> R.string.regular_drone_unknown
 })
 
-/** 警告统一按最新决策渲染，供首页与执行日志使用同一套三语文案。 */
-internal fun droneWarningResource(warning: RegularDronePlanner.Warning): Int = when (warning) {
-    RegularDronePlanner.Warning.DEPOT -> R.string.regular_drone_depot_due
-    RegularDronePlanner.Warning.PRODUCT -> R.string.regular_drone_product_due
-    RegularDronePlanner.Warning.CHANGE_PRODUCT -> R.string.regular_drone_change_product
-    RegularDronePlanner.Warning.LOW_STOCK -> R.string.regular_drone_low_stock
-    RegularDronePlanner.Warning.NONE -> R.string.regular_drone_unknown
+/** 用决策携带的真实设施、产物和库存渲染三语警告，避免用户猜测缺货位置。 */
+@Composable
+internal fun formatDroneWarning(decision: RegularDronePlanner.Decision): String = when (decision.warning) {
+    RegularDronePlanner.Warning.DEPOT -> stringResource(R.string.regular_drone_depot_due)
+    RegularDronePlanner.Warning.PRODUCT -> stringResource(R.string.regular_drone_product_due, decision.targetRoomName)
+    RegularDronePlanner.Warning.CHANGE_PRODUCT -> stringResource(R.string.regular_drone_change_product,
+        decision.targetRoomName, droneProductLabel(decision.targetProduct), decision.currentStock,
+        decision.threshold, decision.fallbackRoomName, droneProductLabel(decision.fallbackProduct))
+    RegularDronePlanner.Warning.LOW_STOCK -> stringResource(R.string.regular_drone_low_stock,
+        decision.targetRoomName, droneProductLabel(decision.targetProduct), decision.currentStock, decision.threshold)
+    RegularDronePlanner.Warning.NONE -> ""
 }

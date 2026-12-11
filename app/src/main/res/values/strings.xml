@@ -3327,8 +3327,8 @@
     <string name="regular_drone_shard">源石碎片</string>
     <string name="regular_drone_record">作战记录</string>
     <string name="regular_drone_chip">芯片组</string>
-    <string name="regular_drone_depot_due">今日仓库待识别，无人机加速前将先更新仓库</string>
-    <string name="regular_drone_product_due">设施产物待识别，请重新识别产物</string>
-    <string name="regular_drone_change_product">请更换制造站产物，以匹配贸易站消耗品</string>
-    <string name="regular_drone_low_stock">低于所设阈值（&lt;%1$d），请手动执行无人机加速</string>
+    <string name="regular_drone_depot_due">今日仓库库存尚未更新，无人机加速前将先自动更新数据</string>
+    <string name="regular_drone_product_due">当前%1$s产物待识别，请重新识别设施产物</string>
+    <string name="regular_drone_change_product">当前%1$s订单消耗%2$s（目前 %3$d &lt; %4$d 阈值），而备选%5$s产物为%6$s，请及时更换</string>
+    <string name="regular_drone_low_stock">当前%1$s订单消耗%2$s（目前 %3$d &lt; %4$d 阈值），无可用备选设施，请及时补充库存或更换备选</string>
 </resources>

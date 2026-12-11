@@ -38,42 +38,21 @@ internal class FullscreenPinchExitTracker(
     private var eligible: Boolean = false
     private var suppressed: Boolean = false
 
-    fun onPointerChanges(changes: List<PointerInputChange>): UpdateResult {
-        var firstId = NO_POINTER
-        var firstPos = Offset.Zero
-        var secondId = NO_POINTER
-        var secondPos = Offset.Zero
-        var pressedCount = 0
-
-        for (i in changes.indices) {
-            val change = changes[i]
-            if (!change.pressed) continue
-            pressedCount++
-            when (pressedCount) {
-                1 -> {
-                    firstId = change.id.value
-                    firstPos = change.position
-                }
-
-                2 -> {
-                    secondId = change.id.value
-                    secondPos = change.position
-                }
-            }
-        }
-
+    /** 左右边缘保留给普通操作；省略宽度时兼容原来的全区域识别。 */
+    fun onPointerChanges(changes: List<PointerInputChange>, containerWidthPx: Float = 0f): UpdateResult {
+        val pressed = changes.filter { it.pressed }
         if (suppressed) {
-            if (pressedCount == 0) {
-                reset()
-            }
+            if (pressed.isEmpty()) reset()
             return UpdateResult.Suppressed
         }
-
-        if (pressedCount != 2) {
+        if (pressed.size != 2) {
             clearPair()
             return UpdateResult.PassThrough
         }
-
+        val firstId = pressed[0].id.value
+        val firstPos = pressed[0].position
+        val secondId = pressed[1].id.value
+        val secondPos = pressed[1].position
         val currentSpan = distancePx(firstPos, secondPos)
         val samePair = (firstId == trackedFirstId && secondId == trackedSecondId) ||
             (firstId == trackedSecondId && secondId == trackedFirstId)
@@ -82,10 +61,15 @@ internal class FullscreenPinchExitTracker(
             trackedFirstId = firstId
             trackedSecondId = secondId
             initialSpanPx = currentSpan
-            eligible = currentSpan >= minStartSpanPx
+            eligible = currentSpan >= minStartSpanPx &&
+                isInActiveZone(firstPos, containerWidthPx) && isInActiveZone(secondPos, containerWidthPx)
             return UpdateResult.PassThrough
         }
 
+        // 同一组手指移入边缘时立即透传，保留普通双指操作。
+        if (!isInActiveZone(firstPos, containerWidthPx) || !isInActiveZone(secondPos, containerWidthPx)) {
+            return UpdateResult.PassThrough
+        }
         if (!eligible || initialSpanPx <= 0f) {
             return UpdateResult.PassThrough
         }
@@ -106,6 +90,11 @@ internal class FullscreenPinchExitTracker(
         return UpdateResult.PassThrough
     }
 
+    /** 区域边界包含在内，未指定有效宽度时不限制。 */
+    private fun isInActiveZone(pos: Offset, containerWidthPx: Float): Boolean =
+        containerWidthPx <= 0f || pos.x in (containerWidthPx * EDGE_EXCLUSION_RATIO)..
+            (containerWidthPx * (1f - EDGE_EXCLUSION_RATIO))
+
     private fun clearPair() {
         trackedFirstId = NO_POINTER
         trackedSecondId = NO_POINTER
@@ -123,6 +112,7 @@ internal class FullscreenPinchExitTracker(
 
         val MIN_START_SPAN_DP = 64.dp
         val MIN_SHRINK_DISTANCE_DP = 40.dp
+        const val EDGE_EXCLUSION_RATIO = 0.20f
         const val DEFAULT_TRIGGER_SCALE = 0.75f
 
         fun create(density: Density): FullscreenPinchExitTracker = with(density) {
