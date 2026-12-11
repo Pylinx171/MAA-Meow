@@ -146,6 +146,7 @@ class TaskChainHandler(
      * TaskChainError (10000): 任务链错误
      */
     fun onTaskChainError(details: JSONObject) {
+        clearRegularRoguelikeState()
         val taskId = details.getIntValue("taskid", 0)
         subTaskHandler.clearThemeTarget(taskId)
         statusTracker.updateStatus(taskId, TaskRunStatus.ERROR)
@@ -247,6 +248,7 @@ class TaskChainHandler(
      * TaskChainStopped (10004): 任务链停止（用户手动停止）
      */
     fun onTaskChainStopped() {
+        clearRegularRoguelikeState()
         clearSessionScopedState()
         sessionLogger.append(str("TaskStopped"), LogLevel.INFO)
         achievementReporter.reportTaskStopped()
@@ -262,6 +264,7 @@ class TaskChainHandler(
      * 附带任务总耗时和理智恢复时间信息
      */
     fun onAllTasksCompleted(asStopped: Boolean = false, screenshot: NotificationImage? = null) {
+        clearRegularRoguelikeState()
         // 名单挂在 statusTracker 上，clearSessionScopedState 会清掉，先取快照
         val failedTaskNames = failedTaskNames()
         clearSessionScopedState()
@@ -319,6 +322,16 @@ class TaskChainHandler(
 
         callbackScope.launch {
             taskChainState.clearRecruitUseExpeditedFlags()
+        }
+    }
+
+    /** 抢占方已先清运行标记，此处只清自然结束或出错的肉鸽会话。 */
+    private fun clearRegularRoguelikeState() {
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        if (store.isRegularRoguelikeRunning) {
+            store.isRegularRoguelikeRunning = false
+            store.resumeRoguelikeAfterPreempt = false
         }
     }
 

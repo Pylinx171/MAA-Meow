@@ -936,13 +936,17 @@ class MaaCompositionService(
         if (kind == RunKind.AUX) dropsRefresher.clear()
         val mode = appSettings.runMode.value
         val displayBackend = appSettings.virtualDisplayBackend.value
-        sessionLogger.startSession(tasks.map { it.type.value })
+        // 先钉住本轮归属再开日志；绝不能用上一轮 executionState 推断下一轮渠道。
+        val runProfileId = profileId?.takeIf { it.isNotEmpty() } ?: taskChainState.profileId.value
+        val logChannel = if (TaskChainState.ownerOfProfile(runProfileId)?.isRegularWeeding == true)
+            LogChannel.REGULAR else LogChannel.ONE_CLICK
+        sessionLogger.startSession(tasks.map { it.type.value }, logChannel)
         // 凭这行能从会话日志找到遥测里的那一轮
         telemetry.onRunStarted(kind, tasks, launchSource, coldWake)
             ?.let { sessionLogger.appendToFileOnly("[Telemetry] run_id=$it") }
         subTaskHandler.resetSessionState()
         // 使用启动瞬间捕获的配置档钉住记账目标，缺省时退回当前活跃档（如工具箱/抄作业）
-        subTaskHandler.beginSession(profileId?.takeIf { it.isNotEmpty() } ?: taskChainState.profileId.value)
+        subTaskHandler.beginSession(runProfileId)
         toolboxResultCollector.onSessionStart()
         onSessionStarted?.invoke()
         sessionLogger.appendAndWait(startMessage, LogLevel.INFO)

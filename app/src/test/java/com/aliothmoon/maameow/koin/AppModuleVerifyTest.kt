@@ -36,6 +36,10 @@ class AppModuleVerifyTest {
                 definition<com.aliothmoon.maameow.extension.regular.RegularCallbackRouter>(
                     kotlinx.coroutines.CoroutineScope::class, Function0::class, Function2::class,
                 ),
+                // 系统状态探针、应用退出及默认时钟/等待函数由模块内联提供。
+                definition<com.aliothmoon.maameow.extension.regular.RegularCountdownExecutor>(
+                    Function0::class, Function2::class,
+                ),
                 // 彩蛋触发参数按构建类型内联，不进依赖图
                 definition<PallasDrunkState>(PallasDebugEasterEgg::class),
             ),

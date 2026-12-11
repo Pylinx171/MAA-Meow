@@ -27,7 +27,9 @@ class ScheduleTriggerHandler(
         const val DEFAULT_READ_TIMEOUT_MS = 5_000L
     }
 
+    /** 先检查定期互斥，再按原策略读取、校验并执行普通定时任务。 */
     suspend fun handle(strategyId: String, scheduledTimeMs: Long, retryCount: Int = 0) {
+        if (isBlockedByRegularWeeding(strategyId)) return
         val strategy = try {
             withTimeout(readTimeoutMs) { repository.getById(strategyId) }
         } catch (e: Exception) {
@@ -82,5 +84,15 @@ class ScheduleTriggerHandler(
         val request = LaunchIntentMapper.fromStrategy(strategy, scheduledTimeMs)
         launchPipeline.execute(request).join()
         Timber.i("Schedule pipeline finished: %s", request.requestId)
+    }
+
+    /** 互斥：定期除草存在活跃倒计时任务时暂停原定时模块的触发。 */
+    private suspend fun isBlockedByRegularWeeding(strategyId: String): Boolean {
+        val regularStore = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return false
+        regularStore.awaitLoaded()
+        if (regularStore.items.value.isEmpty() && !regularStore.isCountdownExecuting) return false
+        Timber.i("Skip legacy schedule %s: regular weeding countdown is active", strategyId)
+        return true
     }
 }

@@ -52,6 +52,7 @@ import org.koin.android.ext.koin.androidLogger
 import org.koin.core.context.startKoin
 import org.koin.core.logger.Level
 
+/** 应用启动入口：初始化仓库，并恢复普通定时与定期除草闹钟的互斥状态。 */
 class MaaApplication : Application() {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -108,6 +109,7 @@ class MaaApplication : Application() {
         LocaleBootstrap.syncApplicationResources(this)
     }
 
+    /** 主进程就绪后启动仓库与后台协调器，不在子进程重复初始化。 */
     private fun postCreateApplication() {
         telemetry.setup()
         applicationScope.launch { get<ProcessExitRecorder>().recordSelf() }
@@ -124,6 +126,7 @@ class MaaApplication : Application() {
         gameMuteCoordinator.startAutoRestore()
         depotRepository.start()
         operBoxRepository.start()
+        get<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>().start()
         get<YituliuTokenRepository>().start()
         cleanCachedUpdateApks()
         get<ShizukuDownMonitor>().start(applicationScope)
@@ -152,12 +155,13 @@ class MaaApplication : Application() {
                 applicationScope.launch {
                     scheduleRepository.isLoaded.first { it }
                     scheduleAlarmManager.reconcile(scheduleRepository.strategies.value)
+                    get<com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler>().sync()
                 }
             }
         })
         applicationScope.launch {
             scheduleRepository.isLoaded.first { it }
-            scheduleAlarmManager.rescheduleAll(scheduleRepository.strategies.value)
+            get<com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler>().sync()
             initialSyncDone.set(true)
             // 遥测没就绪时的上报会被丢
             withTimeoutOrNull(10_000L) { telemetry.awaitConfigured() }

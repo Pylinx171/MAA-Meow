@@ -299,13 +299,43 @@ val appModule = module {
         )
     }
     singleOf(::AppTerminator)
-    // 两页任务链使用独立键空间；本阶段只注册存储，不启动定期调度。
+    // 两页使用独立键空间；定期调度器随进程启动注册存储回调。
     single { TaskChainState(get(), get(), get()) }
     single(org.koin.core.qualifier.named("regularWeeding"), createdAtStart = true) {
         TaskChainState(get(), get(), get(), "regular_weeding_")
     }
     single(createdAtStart = true) {
         com.aliothmoon.maameow.extension.regular.RegularCountdownStore(get())
+    }
+    single(createdAtStart = true) {
+        com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler(get(), get(), get(), get())
+    }
+    single {
+        val appContext: Context = get()
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        com.aliothmoon.maameow.extension.regular.RegularCountdownExecutor(
+            context = appContext,
+            regularChainState = get(org.koin.core.qualifier.named("regularWeeding")),
+            store = get(),
+            scheduler = get(),
+            startTaskChain = get(),
+            compositionService = get(),
+            appSettings = get(),
+            screenSaver = get(),
+            screenPower = get(),
+            wakeUnlockEngine = get(),
+            wakeCredentials = get(),
+            launchMainIntent = {
+                android.content.Intent(appContext, com.aliothmoon.maameow.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+            },
+            screenInteractive = { pm.isInteractive },
+            keyguardLocked = { km.isKeyguardLocked },
+            terminateApp = { sleep -> get<AppTerminator>().exit(sleep) },
+        )
     }
     singleOf(::ConfigBackupManager)
     singleOf(::MaaPathConfig)

@@ -161,13 +161,21 @@ class AnalyzeTaskChainUseCase(
         )
     }
 
-    /** 本阶段仅基建使用独立定期实现，其他节点仍走原配置生成器。 */
+    /** 四项定期任务走独立复制的实现；原任务链继续使用原配置类。 */
     private fun pageTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
         val config = ctx.node.config
-        return if (TaskChainState.ownerOfProfile(ctx.profileId.orEmpty())?.isRegularWeeding == true &&
-            config is com.aliothmoon.maameow.data.model.InfrastConfig)
-            com.aliothmoon.maameow.extension.regular.RegularInfrastTask(config).toTaskParams(ctx)
-        else config.toTaskParams(ctx)
+        if (TaskChainState.ownerOfProfile(ctx.profileId.orEmpty())?.isRegularWeeding != true)
+            return config.toTaskParams(ctx)
+        return when (config) {
+            is WakeUpConfig -> com.aliothmoon.maameow.extension.regular.RegularWakeUpTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.RecruitConfig ->
+                com.aliothmoon.maameow.extension.regular.RegularRecruitTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.FightConfig ->
+                com.aliothmoon.maameow.extension.regular.RegularFightTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.InfrastConfig ->
+                com.aliothmoon.maameow.extension.regular.RegularInfrastTask(config).toTaskParams(ctx)
+            else -> config.toTaskParams(ctx)
+        }
     }
 
     /** 去掉相邻重复 DEPOT；中间有其它任务则保留（库存可能已变）。 */

@@ -23,6 +23,7 @@ import timber.log.Timber
  * 往前调时到点的闹钟会立刻补发，这时重排反而会把它换成下一次
  */
 class BootReceiver : BroadcastReceiver() {
+    /** 广播期间异步恢复闹钟，并始终归还 pendingResult。 */
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in RESTORE_ACTIONS) return
         Timber.i("Schedule restore triggered by: %s", intent.action)
@@ -54,6 +55,12 @@ class BootReceiver : BroadcastReceiver() {
                     alarmManager.rescheduleAll(strategies)
                     Timber.i("Schedule restore complete: %d strategies", strategies.size)
                 }
+                // 同步恢复定期除草倒计时闹钟与双向互斥状态
+                runCatching {
+                    GlobalContext.get()
+                        .get<com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler>()
+                        .sync()
+                }.onFailure { Timber.w(it, "Regular countdown restore failed") }
             } catch (e: Exception) {
                 Timber.e(e, "Schedule restore failed")
                 runCatching { alarmManager.scheduleResync() }
