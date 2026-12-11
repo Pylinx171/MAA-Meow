@@ -17,6 +17,7 @@ class PrepareTaskStartUseCase(
     private val analyzeTaskChainUseCase: AnalyzeTaskChainUseCase,
     private val checkGameReadiness: CheckGameReadinessUseCase,
 ) {
+    /** 先分析实际执行链，再按手动启动确认策略检查就绪状态；硬性阻断原样返回。 */
     suspend operator fun invoke(
         chain: List<TaskChainNode>,
         context: TaskStartContext,
@@ -37,8 +38,17 @@ class PrepareTaskStartUseCase(
             return TaskStartDecision.Ready(plan)
         }
 
+        // 仅启用的唤醒节点能为手动启动确认警告；计划任务与硬性阻断仍走原检查。
+        val readinessContext = if (context.mode == TaskStartMode.MANUAL && chain.any {
+                it.enabled && (it.config as? WakeUpConfig)?.ignoreStartupWarnings == true
+            }
+        ) {
+            context.copy(acknowledgements = context.acknowledgements + TaskStartAcknowledgement.entries)
+        } else {
+            context
+        }
         return when (val readiness =
-            checkGameReadiness(plan.clientType, plan.launchesGame, context)) {
+            checkGameReadiness(plan.clientType, plan.launchesGame, readinessContext)) {
             is GameReadiness.Ready ->
                 TaskStartDecision.Ready(plan.copy(gameAliveBeforeStart = readiness.gameAliveBeforeStart))
 

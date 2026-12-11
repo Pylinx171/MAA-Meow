@@ -33,7 +33,7 @@ import org.koin.compose.koinInject
  * 开始唤醒配置面板
  *
  * see StartUpSettingsUserControl.xaml
- * 包含客户端类型选择功能
+ * 配置客户端、账号切换与启动警告确认策略；不直接启动游戏。
  */
 @Composable
 fun WakeUpConfigPanel(
@@ -97,6 +97,11 @@ fun WakeUpConfigPanel(
             checked = config.startGameEnabled,
             onCheckedChange = { onConfigChange(config.copy(startGameEnabled = it)) },
             label = stringResource(R.string.panel_wakeup_launch_game)
+        )
+        CheckBoxWithLabel(
+            checked = config.ignoreStartupWarnings,
+            onCheckedChange = { onConfigChange(config.copy(ignoreStartupWarnings = it)) },
+            label = stringResource(R.string.panel_wakeup_ignore_startup_warnings)
         )
     }
 }

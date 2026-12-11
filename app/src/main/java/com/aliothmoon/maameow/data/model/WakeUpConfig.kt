@@ -45,7 +45,10 @@ data class WakeUpConfig(
      *
      * 仅 [ACCOUNT_SWITCH_CLIENT_TYPES] 内的客户端生效，其他服将忽略该字段
      */
-    val accountName: String = ""
+    val accountName: String = "",
+
+    /** 仅手动启动时跳过可确认警告，不跳过后台目标屏等硬性检查。 */
+    val ignoreStartupWarnings: Boolean = false,
 ) : TaskParamProvider {
     companion object {
         /**

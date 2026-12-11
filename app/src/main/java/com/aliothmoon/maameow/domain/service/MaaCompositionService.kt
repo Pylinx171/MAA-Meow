@@ -15,6 +15,7 @@ import com.aliothmoon.maameow.constant.VirtualDisplayUpgradeOutcome
 import com.aliothmoon.maameow.data.model.LogLevel
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
+import com.aliothmoon.maameow.domain.launch.prepareRunningWakeUpGame
 import com.aliothmoon.maameow.domain.models.RemoteBackend
 import com.aliothmoon.maameow.domain.models.RunDurationLimit
 import com.aliothmoon.maameow.domain.models.RunMode
@@ -1010,8 +1011,25 @@ class MaaCompositionService(
                         clientType,
                         displayBackend,
                     )?.let { return@useRemoteService it }
+                    // 仅任务链复用已运行的游戏；保留唤醒后续步骤，显示失败则停止本轮。
+                    val gamePackage = Packages[clientType]
+                    val tasksToStart = if (kind == RunKind.CHAIN && gamePackage != null) {
+                        prepareRunningWakeUpGame(tasks, service, gamePackage, mode) {
+                            telemetry.onRemoteCallStuck(it.call, it.threadDump)
+                        } ?: return@useRemoteService failStart(
+                            context.getString(R.string.runlog_running_game_show_failed), "GAME_DISPLAY_ERROR",
+                            StartResult.StartError,
+                        )
+                    } else {
+                        tasks
+                    }
+                    if (tasksToStart !== tasks) {
+                        sessionLogger.appendAndWait(
+                            context.getString(R.string.runlog_reuse_running_game), LogLevel.INFO,
+                        )
+                    }
                     val result = appendTasksAndStart(
-                        maa, tasks, fallbacks, successMessage, mode, runDurationLimitMinutes,
+                        maa, tasksToStart, fallbacks, successMessage, mode, runDurationLimitMinutes,
                     )
                     if (result is StartResult.Success) {
                         taskChainState.saveLastUsedClientType(clientType)

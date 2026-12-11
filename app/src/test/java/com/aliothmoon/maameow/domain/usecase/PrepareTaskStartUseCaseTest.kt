@@ -29,6 +29,7 @@ import org.junit.Test
 
 /**
  * 关注「链分析 + 就绪性闸门」的组合与决策映射；闸门自身的判定矩阵见 [CheckGameReadinessUseCaseTest]。
+ * 忽略警告不能绕过后台目标屏的硬性检查。
  */
 class PrepareTaskStartUseCaseTest {
 
@@ -62,14 +63,20 @@ class PrepareTaskStartUseCaseTest {
         metadataGate = mockk { coEvery { awaitCurrent(any()) } returns true },
     )
 
-    private fun useCase(aliveStatus: Int) = PrepareTaskStartUseCase(
+    /** 注入确定性设备状态，验证警告确认与目标屏检查彼此独立。 */
+    private fun useCase(
+        aliveStatus: Int,
+        eyeProtection: Boolean = false,
+        onBackgroundDisplay: Boolean? = null,
+    ) = PrepareTaskStartUseCase(
         analyzeTaskChainUseCase = analyzeTaskChainUseCase,
         checkGameReadiness = CheckGameReadinessUseCase(
-            appAliveChecker = FakeAppAliveChecker(aliveStatus),
+            appAliveChecker = FakeAppAliveChecker(aliveStatus, onBackgroundDisplay),
             appSettings = mockk<AppSettingsManager> {
                 every { runMode } returns MutableStateFlow(RunMode.BACKGROUND)
             },
             achievementReporter = mockk<AchievementReporter>(relaxed = true),
+            isEyeProtectionEnabled = { eyeProtection },
         ),
     )
 
@@ -185,6 +192,37 @@ class PrepareTaskStartUseCaseTest {
         )
     }
 
+    /** 开关默认保留护眼确认，显式启用后仅对本轮手动启动跳过。 */
+    @Test
+    fun enabledWakeUpCanSkipTheEyeProtectionDialog() = runBlocking {
+        val prepare = useCase(AppAliveStatus.ALIVE, eyeProtection = true)
+        val context = TaskStartContext(mode = TaskStartMode.MANUAL)
+        val wakeUp = TaskChainNode(name = "开始唤醒", enabled = true, config = WakeUpConfig())
+
+        assertEquals(
+            TaskStartDecision.RequiresConfirmation(TaskStartAcknowledgement.EYE_PROTECTION_ENABLED),
+            prepare(listOf(wakeUp), context),
+        )
+        val configured = wakeUp.copy(config = WakeUpConfig(ignoreStartupWarnings = true))
+        assertTrue(prepare(listOf(configured), context) is TaskStartDecision.Ready)
+    }
+
+    /** 即使确认所有警告，存活游戏位于错误屏幕时仍必须阻断。 */
+    @Test
+    fun ignoringWarningsKeepsBackgroundDisplayChecks() = runBlocking {
+        val prepare = useCase(AppAliveStatus.ALIVE, onBackgroundDisplay = false)
+        val wakeUp = TaskChainNode(
+            name = "开始唤醒",
+            enabled = true,
+            config = WakeUpConfig(startGameEnabled = false, ignoreStartupWarnings = true),
+        )
+
+        assertEquals(
+            TaskStartDecision.Blocked(TaskStartDecisionReason.GAME_NOT_ON_BACKGROUND_DISPLAY),
+            prepare(listOf(wakeUp), TaskStartContext(mode = TaskStartMode.MANUAL)),
+        )
+    }
+
     @Test
     fun runFromNode_skippingEnabledWakeUp_saysSkippedInsteadOfNotEnabled() = runBlocking {
         val wakeUp = TaskChainNode(
@@ -228,9 +266,13 @@ class PrepareTaskStartUseCaseTest {
         assertEquals(listOf(PlanSideTask.OPER_BOX_YITULIU), plan.sideTasks)
     }
 
-    private class FakeAppAliveChecker(private val status: Int) : AppAliveChecker {
+    /** 仅回放存活及目标屏状态，不模拟真实设备交互。 */
+    private class FakeAppAliveChecker(
+        private val status: Int,
+        private val onBackgroundDisplay: Boolean?,
+    ) : AppAliveChecker {
         override suspend fun isAppAlive(packageName: String): Int = status
-        override suspend fun isAppOnBackgroundDisplay(packageName: String): Boolean? = null
+        override suspend fun isAppOnBackgroundDisplay(packageName: String): Boolean? = onBackgroundDisplay
     }
 
 }
