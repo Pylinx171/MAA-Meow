@@ -15,7 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 FORK = "Pylinx171/MAA-Meow"
 UPSTREAM = "https://github.com/Aliothmoon/MAA-Meow.git"
-APP_BRANCH = "pylinx171"
+APP_BRANCH = "main"
 UPDATE_BRANCH = "pylinx-updates"
 CANDIDATE = "pylinx-release-candidate"
 APP_ID = "com.aliothmoon.maameow.pylinx171"

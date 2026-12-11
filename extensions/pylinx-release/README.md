@@ -4,9 +4,9 @@
 
 ## 自动审查与分支保护
 
-`pylinx/automated-review` 是 `pylinx171` 的必需检查。定时更新检查候选 App 提交与 MaaCore 版本差异，限制构建入口、发布配置、可执行文件和高风险模式的变更，并用固定版本的 Gitleaks 扫描新增内容。通过后才把候选提交、审核后的构建计划和固定的 MaaCore 提交交给无签名 Secrets 的构建任务。发布任务会独立核对构建计划、APK 签名和制品哈希。审查失败时会停止并发送邮件。
+`pylinx/automated-review` 是 `main` 的必需检查。定时更新检查候选 App 提交与 MaaCore 版本差异，限制构建入口、发布配置、可执行文件和高风险模式的变更，并用固定版本的 Gitleaks 扫描新增内容。通过后才把候选提交、审核后的构建计划和固定的 MaaCore 提交交给无签名 Secrets 的构建任务。发布任务会独立核对构建计划、APK 签名和制品哈希。审查失败时会停止并发送邮件。
 
-针对 `pylinx171` 的 PR 也会自动检查。审查任务从目标分支加载工具，只读取 PR 提交中的 Git 对象。推送新提交后会重新检查。外部 PR 仍需要有人决定是否合并，定时任务只自动接收指定上游的正式版本。自动检查只能发现其规则覆盖的问题。
+针对 `main` 的 PR 也会自动检查。审查任务从目标分支加载工具，只读取 PR 提交中的 Git 对象。推送新提交后会重新检查。外部 PR 仍需要有人决定是否合并，定时任务只自动接收指定上游的正式版本。自动检查只能发现其规则覆盖的问题。
 
 ## GitHub 一次性配置
 
@@ -18,10 +18,10 @@
 brew install gh
 gh auth login --hostname github.com --git-protocol https --web --scopes workflow
 gh auth setup-git
-git push -u origin pylinx171
+git push -u origin main
 ```
 
-到 [仓库 Settings](https://github.com/Pylinx171/MAA-Meow/settings) 的 General 页面，将 Default branch 改为 `pylinx171`。到 [Actions](https://github.com/Pylinx171/MAA-Meow/actions) 启用 fork 的工作流。GitHub 定时工作流只从默认分支运行。仓库原 `main` 仍可用于查看上游。若 `pylinx171` 启用了分支保护，检查是否允许工作流身份快进写入该分支。[GitHub 默认分支文档](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) · [定时触发](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+到 [仓库 Settings](https://github.com/Pylinx171/MAA-Meow/settings) 的 General 页面，将 Default branch 改为 `main`。到 [Actions](https://github.com/Pylinx171/MAA-Meow/actions) 启用 fork 的工作流。GitHub 定时工作流只从默认分支运行。查看上游请使用 `Aliothmoon/MAA-Meow:main`。若 `main` 启用了分支保护，检查是否允许工作流身份快进写入该分支。[GitHub 默认分支文档](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) · [定时触发](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 ### 2. 配置签名 Secrets
 
@@ -55,12 +55,12 @@ base64 < "$HOME/.android/debug.keystore" | tr -d '\n' | gh secret set PYLINX_KEY
 
 ### 4. 验证并发布
 
-1. 在 [Pylinx171 auto release](https://github.com/Pylinx171/MAA-Meow/actions/workflows/pylinx-release.yml) 选择 Run workflow 和 `pylinx171`，勾选 `test_email`。确认收到测试邮件。
+1. 在 [Pylinx171 auto release](https://github.com/Pylinx171/MAA-Meow/actions/workflows/pylinx-release.yml) 选择 Run workflow 和 `main`，勾选 `test_email`。确认收到测试邮件。
 2. 再运行一次，两个复选框都留空。确认同步、接入检查、ARM64 定制 MaaCore、Android 回归测试和打包通过。
 3. 再运行一次，勾选 `publish`。确认 GitHub Release 有签名 APK 和 MaaResource ZIP，[静态更新清单](https://raw.githubusercontent.com/Pylinx171/MAA-Meow/pylinx-updates/update.json) 指向该版本。
 4. 手动安装第一个 fork Release 的 APK 覆盖当前测试版。以后在首页检查 App 或 MAA 资源更新，即使用同一份 fork 清单。
 
-如遇代码冲突或自动审查失败，Actions 和邮件会标出对应文件。普通修复可提交到分支并向 `pylinx171` 发 PR，自动检查通过后合并并重跑发布。对安全审查自身、构建入口或签名发布配置的维护需要仓库所有者明确处理分支保护。出现 MaaCore 接入校验失败时，按 `stage.py` 的错误调整对应接入点。自动流程从被同步的上游提交记录识别 MaaCore 版本。如果上游改变了版本声明方式，手动运行时可填写 `maa_core`，例如 `v6.23.2`。
+如遇代码冲突或自动审查失败，Actions 和邮件会标出对应文件。普通修复可提交到分支并向 `main` 发 PR，自动检查通过后合并并重跑发布。对安全审查自身、构建入口或签名发布配置的维护需要仓库所有者明确处理分支保护。出现 MaaCore 接入校验失败时，按 `stage.py` 的错误调整对应接入点。自动流程从被同步的上游提交记录识别 MaaCore 版本。如果上游改变了版本声明方式，手动运行时可填写 `maa_core`，例如 `v6.23.2`。
 
 ## 产物和测试范围
 

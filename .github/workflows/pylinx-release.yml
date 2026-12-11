@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: '19 1 * * *'
   pull_request_target:
-    branches: [pylinx171]
+    branches: [main]
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   review:
-    if: github.repository == 'Pylinx171/MAA-Meow' && github.ref == 'refs/heads/pylinx171' && !inputs.test_email
+    if: github.repository == 'Pylinx171/MAA-Meow' && github.ref == 'refs/heads/main' && !inputs.test_email
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -380,7 +380,7 @@ jobs:
   notify:
     needs: [review, record, build, publish]
     if: >-
-      always() && github.repository == 'Pylinx171/MAA-Meow' && github.ref == 'refs/heads/pylinx171' &&
+      always() && github.repository == 'Pylinx171/MAA-Meow' && github.ref == 'refs/heads/main' &&
       github.event_name != 'pull_request_target' &&
       (inputs.test_email || needs.review.outputs.warned == 'true' || needs.build.outputs.warned == 'true' ||
        needs.review.result == 'failure' || needs.record.result == 'failure' ||
