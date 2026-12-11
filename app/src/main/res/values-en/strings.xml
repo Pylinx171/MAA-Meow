@@ -3164,4 +3164,8 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="panel_log_channel_regular">Regular</string>
     <string name="panel_log_channel_one_click">One-Click</string>
     <string name="panel_userdata_update_infrast_teams">Base Teams Recognition</string>
+    <string name="clue_reciprocity_sent_with_clue_log">Sent Clue %1$d to %2$s (%3$s)</string>
+    <string name="clue_reciprocity_sent_log">Sent clue to %1$s (%2$s)</string>
+    <string name="clue_reciprocity_mode_reciprocate">reciprocate</string>
+    <string name="clue_reciprocity_mode_fallback">fallback</string>
 </resources>

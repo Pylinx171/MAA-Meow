@@ -3222,4 +3222,8 @@
     <string name="panel_log_channel_regular">定期除草</string>
     <string name="panel_log_channel_one_click">一键割草</string>
     <string name="panel_userdata_update_infrast_teams">队伍识别</string>
+    <string name="clue_reciprocity_sent_with_clue_log">已赠送线索 %1$d 给 %2$s（%3$s）</string>
+    <string name="clue_reciprocity_sent_log">已赠送线索给 %1$s（%2$s）</string>
+    <string name="clue_reciprocity_mode_reciprocate">回赠</string>
+    <string name="clue_reciprocity_mode_fallback">兜底</string>
 </resources>

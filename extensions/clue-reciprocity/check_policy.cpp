@@ -1,0 +1,73 @@
+#include "core/ClueReciprocityPolicy.h"
+
+#include <cassert>
+
+int main()
+{
+    using namespace asst::clue_reciprocity;
+    const std::vector<Gift> gifts { { "Doctor#1234", {} } };
+    const std::vector<Recipient> recipients {
+        { "Online#5678", true, true },
+        { "Doctor#1234", true, false },
+        { "Doctor#7777", true, true },
+    };
+    assert(ClueReciprocityPolicy::recipient(recipients, gifts, 9, true) == 1);
+    assert(ClueReciprocityPolicy::recipient(recipients, gifts, 3, true) == 1);
+
+    const std::vector<Recipient> without_sender {
+        { "Doctor#1234", false, true },
+        { "Yesterday#6789", true, false },
+        { "Online#5678", true, true },
+    };
+    assert(!ClueReciprocityPolicy::recipient(without_sender, gifts, 8, true));
+    assert(!ClueReciprocityPolicy::recipient(without_sender, gifts, 9, false));
+    assert(ClueReciprocityPolicy::recipient(without_sender, gifts, 9, true) == 2);
+    assert(!ClueReciprocityPolicy::same_player("Doctor#1234", "Doctor#7777"));
+
+    // 规则 6：已赠送未回赠记录消账（2 条收到 1 条回赠后剩 1 条）与兜底降权
+    std::vector<SentRecord> pending {
+        { "FriendA#1001", "2026-12-01" },
+        { "FriendA#1001", "2026-12-02" },
+        { "FriendB#1002", "2026-12-03" },
+    };
+    assert(ClueReciprocityPolicy::unreciprocated_count("FriendA#1001", pending) == 2);
+    assert(ClueReciprocityPolicy::consume_one_sent_record(pending, "FriendA#1001"));
+    assert(ClueReciprocityPolicy::unreciprocated_count("FriendA#1001", pending) == 1);
+
+    const std::vector<Recipient> fallback_candidates {
+        { "FriendA#1001", true, true }, // 1 条未回赠
+        { "FriendC#1003", true, true }, // 0 条未回赠（最优先）
+        { "FriendB#1002", true, true }, // 1 条未回赠
+    };
+    const auto decision = ClueReciprocityPolicy::choose_recipient(fallback_candidates, {}, pending, 9, true);
+    assert(decision.has_value());
+    assert(decision->kind == SendDecisionKind::FallbackOnlineToday);
+    assert(decision->index == 1);
+
+    // 全都有未回赠时选次数最少的
+    pending.push_back({ "FriendC#1003", "2026-12-04" });
+    pending.push_back({ "FriendC#1003", "2026-12-04" });
+    const auto decision2 = ClueReciprocityPolicy::choose_recipient(fallback_candidates, {}, pending, 9, true);
+    assert(decision2.has_value());
+    assert(decision2->index == 0);
+
+    // 未回赠欠账消账与同轮避重：送完 1 条后减 1，同轮优先分给另一位未回赠好友
+    std::vector<Gift> owed {
+        { "Doctor#1234", {} },
+        { "Doctor#1234", {} },
+        { "Doctor#7777", {} },
+    };
+    assert(ClueReciprocityPolicy::unreturned_gift_count("Doctor#1234", owed) == 2);
+    assert(ClueReciprocityPolicy::consume_one_gift(owed, "Doctor#1234"));
+    assert(ClueReciprocityPolicy::unreturned_gift_count("Doctor#1234", owed) == 1);
+    const auto spread = ClueReciprocityPolicy::choose_recipient(
+        recipients, owed, {}, 5, false, { "Doctor#1234" });
+    assert(spread.has_value());
+    assert(spread->kind == SendDecisionKind::Reciprocate);
+    assert(spread->index == 2);
+    // 全页扫完无其他未回赠好友时，仍可回退给同轮已送过但仍有欠账的好友
+    const auto repeat_ok = ClueReciprocityPolicy::choose_recipient(
+        { { "Doctor#1234", true, false } }, owed, {}, 5, true, { "Doctor#1234" });
+    assert(repeat_ok.has_value());
+    assert(repeat_ok->index == 0);
+}
