@@ -8,17 +8,17 @@
     "versionCode": 1016,
     "abi": "arm64-v8a",
     "asset": {
-      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/pylinx-v0.29.0-1016/MaaMeow-pylinx171-arm64-v8a.apk",
+      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.0-1016/MaaMeow-v0.29.0-1016-arm64-v8a.apk",
       "sha256": "83a4b154258428efe4ba33be0956d272d206fd98040412873e9936d478906594"
     },
-    "releaseNote": "Upstream MaaMeow v0.29.0 · MaaCore v6.23.2 · Pylinx171"
+    "releaseNote": "MaaMeow v0.29.0 (1016) · MaaCore v6.23.2"
   },
   "resource": {
     "core": "v6.23.2",
     "coreCommit": "7980fa9260dd472e4c66098ba2366919986f1e25",
     "version": "2026-11-24 02:54:06.000",
     "asset": {
-      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/pylinx-v0.29.0-1016/MaaResource.zip",
+      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.0-1016/MaaResource.zip",
       "sha256": "4a6c0ee17dc1c94f6fb485425c2ec6b488fcce803748a8b5f69706aeb3643da8"
     }
   }
