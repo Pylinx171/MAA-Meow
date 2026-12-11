@@ -3219,4 +3219,5 @@
 
     <string name="panel_log_channel_regular">정기 작업</string>
     <string name="panel_log_channel_one_click">원클릭</string>
+    <string name="panel_userdata_update_infrast_teams">기반시설 편성 인식</string>
 </resources>

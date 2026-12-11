@@ -54,6 +54,7 @@ import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.data.preferences.UnlockGestureStore
 import com.aliothmoon.maameow.data.repository.CopilotRepository
 import com.aliothmoon.maameow.data.repository.DepotRepository
+import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
 import com.aliothmoon.maameow.data.repository.YituliuTokenRepository
 import com.aliothmoon.maameow.data.resource.ActivityManager
@@ -298,7 +299,14 @@ val appModule = module {
         )
     }
     singleOf(::AppTerminator)
-    singleOf(::TaskChainState)
+    // 两页任务链使用独立键空间；本阶段只注册存储，不启动定期调度。
+    single { TaskChainState(get(), get(), get()) }
+    single(org.koin.core.qualifier.named("regularWeeding"), createdAtStart = true) {
+        TaskChainState(get(), get(), get(), "regular_weeding_")
+    }
+    single(createdAtStart = true) {
+        com.aliothmoon.maameow.extension.regular.RegularCountdownStore(get())
+    }
     singleOf(::ConfigBackupManager)
     singleOf(::MaaPathConfig)
     singleOf(::CoreDataPusher)
@@ -364,6 +372,7 @@ val appModule = module {
     // 仓库 / 干员箱持久化（按配置档分片）
     single { DepotRepository.create(get(), get()) }
     single { OperBoxRepository.create(get(), get()) }
+    single { InfrastTeamRepository.create(get(), get()) }
     single { YituliuTokenRepository.create(get(), get(), get()) }
 
     // 回调处理链

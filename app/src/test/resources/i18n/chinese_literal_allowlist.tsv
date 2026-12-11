@@ -201,3 +201,19 @@ data/repository/CopilotRepository.kt	重命名 ${tmp.name} 失败
 data/resource/BackgroundImageStore.kt	重命名背景文件失败
 domain/service/MaaResourceLoader.kt	资源未就绪，请重新初始化
 manager/RemoteServiceManager.kt	still CONNECTING after ${timeoutMs}ms (backend=$backend attempt=$attempt) — 服务进程疑似启动失败/未回投 binder，见 service_boot_debug.log
+
+# 定期除草内部设施 ID、默认键值与调度标签
+data/model/InfrastConfig.kt	制造站#1
+data/model/InfrastConfig.kt	贸易站#1
+extension/regular/RegularDronePlanner.kt	制造站#
+extension/regular/RegularDronePlanner.kt	贸易站#
+extension/regular/RegularDronePlanner.kt	贸易站#1
+extension/regular/RegularFiammettaPlanner.kt	菲亚换心情($targetName)
+extension/regular/RegularFiammettaPlanner.kt	菲亚梅塔
+extension/regular/RegularFightSchedule.kt	理智作战时间 ${index + 1}
+extension/regular/RegularInfrastShiftPlanner.kt	二队换班时间 ${index + 1}
+extension/regular/RegularInfrastShiftPlanner.kt	制造站
+extension/regular/RegularInfrastShiftPlanner.kt	换回一队($names)
+extension/regular/RegularInfrastShiftPlanner.kt	控制中枢
+extension/regular/RegularInfrastShiftPlanner.kt	礼尚往来·开启交流
+extension/regular/RegularInfrastShiftPlanner.kt	贸易站

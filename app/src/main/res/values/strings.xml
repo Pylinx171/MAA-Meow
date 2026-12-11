@@ -3221,4 +3221,5 @@
 
     <string name="panel_log_channel_regular">定期除草</string>
     <string name="panel_log_channel_one_click">一键割草</string>
+    <string name="panel_userdata_update_infrast_teams">队伍识别</string>
 </resources>

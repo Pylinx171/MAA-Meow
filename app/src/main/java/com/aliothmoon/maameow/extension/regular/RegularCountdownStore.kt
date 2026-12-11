@@ -1,0 +1,304 @@
+package com.aliothmoon.maameow.extension.regular
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.aliothmoon.maameow.utils.JsonUtils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import timber.log.Timber
+
+/**
+ * 定期除草默认定时策略与各模块倒计时任务的独立持久化仓库。
+ * 独立于原「定时」模块 [com.aliothmoon.maameow.schedule.data.ScheduleStrategyRepository]，
+ * 通过 [hasActiveCountdowns] 向导航栏、定时页面与闹钟调度器广播互斥状态。
+ */
+class RegularCountdownStore(
+    private val context: Context,
+) {
+    companion object {
+        private val Context.regularStore: DataStore<Preferences> by preferencesDataStore(
+            name = "regular_weeding_countdown",
+        )
+        private val KEY_POLICY = stringPreferencesKey("policy_v1")
+        private val KEY_ITEMS = stringPreferencesKey("items_v1")
+        private val KEY_PAUSED = booleanPreferencesKey("paused_v1")
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private val json = JsonUtils.common
+
+    private val _policy = MutableStateFlow(RegularSchedulePolicy())
+    val policy: StateFlow<RegularSchedulePolicy> = _policy.asStateFlow()
+
+    private val _items = MutableStateFlow<List<RegularCountdownItem>>(emptyList())
+    val items: StateFlow<List<RegularCountdownItem>> = _items.asStateFlow()
+
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
+    private val _paused = MutableStateFlow(false)
+
+    /** 定期除草是否处于用户手动暂停态；暂停期间计时器继续走时但归零后不触发。 */
+    val isPaused: StateFlow<Boolean> = _paused.asStateFlow()
+
+    /** 是否存在至少一条活跃倒计时任务；为 true 时锁定原「定时」模块并暂停旧定时闹钟。 */
+    val hasActiveCountdowns: StateFlow<Boolean> = _items
+        .map { it.isNotEmpty() }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** 倒计时列表变更后通知调度器刷新闹钟与互斥状态（避免 Koin 循环依赖，由应用启动注册）。 */
+    @Volatile
+    var onItemsChanged: ((List<RegularCountdownItem>) -> Unit)? = null
+
+    /** 暂停状态变更后通知调度器撤掉或重挂闹钟（并在恢复时立即触发已归零任务）。 */
+    @Volatile
+    var onPauseChanged: ((Boolean, List<RegularCountdownItem>) -> Unit)? = null
+
+    /** 当前正由 [RegularCountdownExecutor] 触发执行的基建倒计时条目（仅内存态）。 */
+    @Volatile
+    var activeInfrastTrigger: RegularCountdownItem? = null
+
+    /** 理智定时执行中临时放行作战参数，普通启动只挂定时。 */
+    @Volatile var isCountdownExecuting: Boolean = false
+
+    @Volatile var activeFightTrigger: RegularCountdownItem? = null
+
+    /** 肉鸽仅在本进程实际执行时置位；抢占标记跨停止回调保留。 */
+    @Volatile var isRegularRoguelikeRunning: Boolean = false
+    @Volatile var resumeRoguelikeAfterPreempt: Boolean = false
+
+    init {
+        scope.launch { loadFromDisk() }
+    }
+
+    /** 等待磁盘数据首次加载完成，供闹钟冷启动与开机重排调用。 */
+    suspend fun awaitLoaded() {
+        _isLoaded.first { it }
+    }
+
+    /** 更新定期除草「开始唤醒」下方的默认定时触发策略。 */
+    fun updatePolicy(transform: (RegularSchedulePolicy) -> RegularSchedulePolicy) {
+        scope.launch {
+            awaitLoaded()
+            mutex.withLock {
+                val updated = transform(_policy.value)
+                if (updated == _policy.value) return@withLock
+                _policy.value = updated
+                persistPolicy(updated)
+            }
+        }
+    }
+
+    /**
+     * 整体替换指定模块的倒计时列表（例如公招结束后重新扫描四栏位结果）。
+     * 其他模块的倒计时条目保持原样不受影响。
+     */
+    suspend fun replaceModuleItems(
+        module: RegularCountdownModule,
+        newModuleItems: List<RegularCountdownItem>,
+    ) {
+        awaitLoaded()
+        val snapshot = mutex.withLock {
+            val merged = (_items.value.filterNot { it.module == module } + newModuleItems)
+                .sortedBy { it.triggerAtMs }
+            _items.value = merged
+            persistItems(merged)
+            merged
+        }
+        Timber.i("定期除草更新倒计时 module=%s count=%d total=%d", module, newModuleItems.size, snapshot.size)
+        onItemsChanged?.invoke(snapshot)
+    }
+
+    /** 清除指定模块中已到期（<= thresholdMs）的倒计时条目，避免重复触发。 */
+    suspend fun pruneExpired(module: RegularCountdownModule, thresholdMs: Long) {
+        awaitLoaded()
+        val snapshot = mutex.withLock {
+            val remaining = _items.value.filterNot { it.module == module && it.triggerAtMs <= thresholdMs }
+            if (remaining.size == _items.value.size) return
+            _items.value = remaining
+            persistItems(remaining)
+            remaining
+        }
+        onItemsChanged?.invoke(snapshot)
+    }
+
+    /** 消费本轮真正执行的条目，保留同模块其他时间点，防止双时刻相互吞掉。 */
+    suspend fun removeItems(ids: Set<String>) {
+        awaitLoaded()
+        val snapshot = mutex.withLock {
+            val remaining = _items.value.filterNot { it.id in ids }
+            _items.value = remaining
+            persistItems(remaining)
+            remaining
+        }
+        onItemsChanged?.invoke(snapshot)
+    }
+
+    /** 按 id 增量插入或更新倒计时条目，保留同一模块下其他 id 的条目（如收菜与定时换班共存）。 */
+    suspend fun upsertItems(newItems: List<RegularCountdownItem>) {
+        if (newItems.isEmpty()) return
+        awaitLoaded()
+        val replaceIds = newItems.mapTo(HashSet()) { it.id }
+        val snapshot = mutex.withLock {
+            val merged = (_items.value.filterNot { it.id in replaceIds } + newItems)
+                .sortedBy { it.triggerAtMs }
+            _items.value = merged
+            persistItems(merged)
+            merged
+        }
+        Timber.i("定期除草增量更新倒计时 count=%d total=%d", newItems.size, snapshot.size)
+        onItemsChanged?.invoke(snapshot)
+    }
+
+    /** 按 actionType 清理指定模块下的特定子类型条目（例如换班全部完成后清理旧 SHIFT_BACK）。 */
+    suspend fun replaceModuleActionItems(
+        module: RegularCountdownModule,
+        actionType: String,
+        newItems: List<RegularCountdownItem>,
+    ) {
+        awaitLoaded()
+        val snapshot = mutex.withLock {
+            val remaining = _items.value.filterNot { it.module == module && it.actionType == actionType }
+            val merged = (remaining + newItems).sortedBy { it.triggerAtMs }
+            _items.value = merged
+            persistItems(merged)
+            merged
+        }
+        onItemsChanged?.invoke(snapshot)
+    }
+
+    /** 仅当用户取消勾选「定时换班」时清理基建换班相关活跃倒计时（保留收菜、菲亚与礼尚往来条目）。 */
+    fun clearInfrastShiftCountdowns() {
+        clearInfrastCountdownsByType(setOf("SHIFT_OUT", "SHIFT_BACK", "SHIFT_BACK_RESCAN"))
+    }
+
+    /** 仅当用户取消勾选定期除草「礼尚往来」时清理礼尚往来相关活跃倒计时。 */
+    fun clearInfrastClueCountdowns() {
+        clearInfrastCountdownsByType(setOf("CLUE_POLL", "CLUE_EXCHANGE"))
+    }
+
+    /** 仅当用户取消勾选定期除草「二队换班」时清理二队换班活跃倒计时。 */
+    fun clearInfrastSecondaryShiftCountdowns() {
+        clearInfrastCountdownsByType(setOf("SECONDARY_SHIFT"))
+    }
+
+    /** 仅移除指定基建子类型，保留其他模块和其他时刻。 */
+    private fun clearInfrastCountdownsByType(types: Set<String>) {
+        scope.launch {
+            awaitLoaded()
+            val snapshot = mutex.withLock {
+                val remaining = _items.value.filterNot {
+                    it.module == RegularCountdownModule.INFRAST && it.actionType in types
+                }
+                if (remaining.size == _items.value.size) return@withLock null
+                _items.value = remaining
+                persistItems(remaining)
+                remaining
+            } ?: return@launch
+            onItemsChanged?.invoke(snapshot)
+        }
+    }
+
+    /** 清空指定模块的全部倒计时，便于用户手动停止跟踪或解除定时模块锁定。 */
+    fun clearModule(module: RegularCountdownModule) {
+        scope.launch { replaceModuleItems(module, emptyList()) }
+    }
+
+    /** 切换定期除草暂停状态；暂停后不触发到期任务，恢复时通知调度器立即排队执行已归零任务。 */
+    fun setPaused(paused: Boolean) {
+        scope.launch {
+            awaitLoaded()
+            val snapshot = mutex.withLock {
+                if (_paused.value == paused) return@withLock null
+                _paused.value = paused
+                persistPaused(paused)
+                _items.value
+            } ?: return@launch
+            Timber.i("定期除草暂停状态变更 paused=%s count=%d", paused, snapshot.size)
+            onPauseChanged?.invoke(paused, snapshot)
+        }
+    }
+
+    /** 判断是否存在距当前时间 <= windowMs 即将触发的定期除草倒计时（暂停态下视为无即将触发）。 */
+    fun hasTaskStartingWithin(
+        windowMs: Long = 2 * 60_000L,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = !_paused.value && isAnyRegularCountdownWithin(_items.value, windowMs, nowMs)
+
+    /** 清空全部模块的倒计时任务并释放原「定时」模块锁定，同时复位暂停态。 */
+    fun clearAll() {
+        isRegularRoguelikeRunning = false
+        resumeRoguelikeAfterPreempt = false
+        scope.launch {
+            awaitLoaded()
+            val snapshot: List<RegularCountdownItem> = mutex.withLock {
+                val hadItems = _items.value.isNotEmpty()
+                val wasPaused = _paused.value
+                if (!hadItems && !wasPaused) return@withLock emptyList<RegularCountdownItem>()
+                _items.value = emptyList()
+                _paused.value = false
+                persistItems(emptyList())
+                persistPaused(false)
+                emptyList()
+            }
+            onItemsChanged?.invoke(snapshot)
+        }
+    }
+
+    /** 首次加载完成后才放行写入，避免默认空状态覆盖磁盘倒计时。 */
+    private suspend fun loadFromDisk() {
+        runCatching {
+            val prefs = context.regularStore.data.first()
+            prefs[KEY_POLICY]?.let { raw ->
+                runCatching { json.decodeFromString<RegularSchedulePolicy>(raw) }
+                    .onSuccess { _policy.value = it }
+            }
+            prefs[KEY_ITEMS]?.let { raw ->
+                runCatching { json.decodeFromString<List<RegularCountdownItem>>(raw) }
+                    .onSuccess { _items.value = it.sortedBy { item -> item.triggerAtMs } }
+            }
+            _paused.value = prefs[KEY_PAUSED] == true
+        }.onFailure { Timber.w(it, "读取定期除草倒计时配置失败") }
+        _isLoaded.value = true
+        onItemsChanged?.invoke(_items.value)
+    }
+
+    /** 仅更新策略键，不改动已有倒计时。 */
+    private suspend fun persistPolicy(value: RegularSchedulePolicy) {
+        context.regularStore.edit { it[KEY_POLICY] = json.encodeToString(value) }
+    }
+
+    /** 持久化本次锁内合并后的完整条目列表。 */
+    private suspend fun persistItems(list: List<RegularCountdownItem>) {
+        context.regularStore.edit { it[KEY_ITEMS] = json.encodeToString(list) }
+    }
+
+    /** 独立保存暂停标记，不修改条目的绝对触发时间。 */
+    private suspend fun persistPaused(paused: Boolean) {
+        context.regularStore.edit { it[KEY_PAUSED] = paused }
+    }
+}
+
+/** 纯函数判断倒计时列表中是否存在距今 <= windowMs 即将启动的任务。 */
+fun isAnyRegularCountdownWithin(
+    items: List<RegularCountdownItem>,
+    windowMs: Long = 2 * 60_000L,
+    nowMs: Long = System.currentTimeMillis(),
+): Boolean = items.any { it.triggerAtMs - nowMs <= windowMs }

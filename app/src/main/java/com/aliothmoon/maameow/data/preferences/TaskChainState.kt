@@ -52,26 +52,52 @@ import java.util.Locale
 import java.util.UUID
 
 
+/** 任务链与配置档持久化；不同页面使用独立键空间，执行回调按配置档归属路由。 */
 class TaskChainState(
     private val context: Context,
     private val appSettings: AppSettingsManager,
     private val achievementRepository: AchievementRepository,
+    private val storagePrefix: String = "",
 ) {
+    /** 唯一由存储命名空间判定页面身份，不受当前浏览页签影响。 */
+    val isRegularWeeding: Boolean get() = storagePrefix == "regular_weeding_"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val json = JsonUtils.common
 
     companion object {
+        private val instances = java.util.concurrent.CopyOnWriteArrayList<TaskChainState>()
+        private val _profileDeleted = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+        /** 库存等共享分片必须同时认可两个页面的配置档，不能误删另一页的数据。 */
+        fun ownerOfProfile(profileId: String): TaskChainState? =
+            instances.firstOrNull { state -> state.profiles.value.any { it.id == profileId } }
+
+        /** 任一页面的配置档未加载完成时，禁止把未知归属视为已删除。 */
+        fun hasPendingLoads(): Boolean = instances.any { !it.isLoaded.value }
+
+        /** 本轮回调固定归属；仅显式选择执行配置档时更新。 */
+        @Volatile
+        var executionState: TaskChainState? = null
+            private set
+
+        /** 由会话启动入口显式选择本轮归属，切换页签不改变记账目标。 */
+        fun selectExecution(profileId: String) {
+            executionState = ownerOfProfile(profileId)
+            Timber.i("任务回调归属 profile=%s namespace=%s", profileId, executionState?.storagePrefix)
+        }
+
         private val Context.store: DataStore<Preferences> by preferencesDataStore(
             name = "task_chain"
         )
 
-        private val PROFILES_KEY = stringPreferencesKey("profiles")
-        private val ACTIVE_PROFILE_KEY = stringPreferencesKey("active_profile_id")
-
         private const val MAX_PROFILE_NAME_LENGTH = 20
     }
+
+    private val PROFILES_KEY = stringPreferencesKey("${storagePrefix}profiles")
+    private val ACTIVE_PROFILE_KEY = stringPreferencesKey("${storagePrefix}active_profile_id")
+    private val REGULAR_DEFAULTS_KEY = androidx.datastore.preferences.core.booleanPreferencesKey("regular_defaults_v1")
 
     private val _chain = MutableStateFlow(buildDefaultChain())
     val chain: StateFlow<List<TaskChainNode>> = _chain.asStateFlow()
@@ -90,7 +116,6 @@ class TaskChainState(
     var profileListRecreated: Boolean = false
         private set
 
-    private val _profileDeleted = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val profileDeleted: SharedFlow<String> = _profileDeleted.asSharedFlow()
 
     /**
@@ -212,18 +237,23 @@ class TaskChainState(
         }
     }
 
+    /** 仅写入当前键空间；定期默认迁移标记与配置一起落盘。 */
     private suspend fun sync() {
         context.store.edit { prefs ->
             prefs[PROFILES_KEY] = json.encodeToString<List<TaskProfile>>(_profiles.value)
             prefs[ACTIVE_PROFILE_KEY] = _profileId.value
+            if (isRegularWeeding) prefs[REGULAR_DEFAULTS_KEY] = true
         }
     }
 
     init {
+        instances.add(this)
         syncScope.launch { doConsume() }
         scope.launch {
             try {
                 val prefs = context.store.data.first()
+                // 默认迁移只执行一次；后续读取保留用户选择，不重新覆盖配置。
+                val adoptRegularDefaults = isRegularWeeding && prefs[REGULAR_DEFAULTS_KEY] != true
                 val storedActiveId = prefs[ACTIVE_PROFILE_KEY]
 
                 val decodedProfiles = prefs[PROFILES_KEY]?.let {
@@ -235,18 +265,23 @@ class TaskChainState(
 
                 val needsDefaultProfile = storedProfiles.isNullOrEmpty()
 
-                val profiles = storedProfiles?.takeIf { it.isNotEmpty() } ?: listOf(
+                val profiles = (storedProfiles?.takeIf { it.isNotEmpty() } ?: listOf(
                     TaskProfile(
                         name = defaultProfileName(1),
                         chain = buildDefaultChain(),
                     )
-                )
+                )).let { loaded -> if (adoptRegularDefaults) loaded.map { profile ->
+                    profile.copy(chain = profile.chain.map { node -> node.copy(
+                        enabled = if (node.config is WakeUpConfig) true else node.enabled,
+                        config = regularDefaults(node.config),
+                    ) })
+                } else loaded }
 
                 val activeProfile =
                     profiles.firstOrNull { it.id == storedActiveId } ?: profiles.first()
 
                 // 迁出生息演算会换成新列表
-                val needsSync = needsDefaultProfile || storedActiveId != activeProfile.id ||
+                val needsSync = adoptRegularDefaults || needsDefaultProfile || storedActiveId != activeProfile.id ||
                         storedProfiles !== decodedProfiles
 
                 locked {
@@ -268,13 +303,14 @@ class TaskChainState(
     }
 
 
+    /** 在本页插入新节点，仅定期页面应用其独立默认值。 */
     suspend fun addNode(typeInfo: TaskTypeInfo, afterIndex: Int = -1): String {
         val nodeId = mutate {
             val node = TaskChainNode(
                 id = UUID.randomUUID().toString(),
                 name = defaultTaskName(typeInfo),
                 enabled = true,
-                config = typeInfo.defaultConfig()
+                config = regularDefaults(typeInfo.defaultConfig())
             )
             if (afterIndex < 0 || afterIndex >= it.size) {
                 it.add(node)
@@ -663,19 +699,30 @@ class TaskChainState(
         }
     }
 
+    /** 构造本页默认链，原页面默认配置不受定期页规则影响。 */
     private fun buildDefaultChain(): List<TaskChainNode> {
         return TaskTypeInfo.entries.filter { it.inDefaultChain }.mapIndexed { index, info ->
             TaskChainNode(
                 name = defaultTaskName(info),
                 enabled = info.enabledByDefault,
                 order = index,
-                config = info.defaultConfig()
+                config = regularDefaults(info.defaultConfig())
             )
         }
     }
 
     private fun localizedContext(): Context =
         contextFor(resolveSelectedLanguage(appSettings.language.value).tag)
+
+    /** 只为定期除草的新建节点和一次性默认迁移设值，后续保存不会覆盖用户选择。 */
+    private fun regularDefaults(config: TaskParamProvider): TaskParamProvider {
+        if (!isRegularWeeding) return config
+        return when (config) {
+            is WakeUpConfig -> config.copy(clientType = "Official", startGameEnabled = true, ignoreStartupWarnings = true)
+            is RecruitConfig -> config.copy(chooseLevel3Hour = 7, chooseLevel3Min = 40)
+            else -> config
+        }
+    }
 
     private fun contextFor(tag: String): Context =
         context.createConfigurationContext(

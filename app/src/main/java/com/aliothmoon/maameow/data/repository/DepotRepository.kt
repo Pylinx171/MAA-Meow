@@ -1,5 +1,7 @@
 package com.aliothmoon.maameow.data.repository
 
+import kotlinx.coroutines.flow.map
+
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -45,6 +47,9 @@ class DepotRepository(
     )
 
     val snapshot: StateFlow<DepotSnapshot> get() = shards.snapshot
+
+    /** 配置组件按显式配置档订阅库存，另一页面的库存更新不会串入当前界面。 */
+    fun snapshotsFor(profileId: String) = shards.all.map { it[profileId] ?: DepotSnapshot() }
 
     val isLoaded: StateFlow<Boolean> get() = shards.isLoaded
 
@@ -100,8 +105,10 @@ class DepotRepository(
         if (profileId.isNullOrEmpty()) snapshot.value
         else shards.all.value[profileId] ?: DepotSnapshot()
 
+    /** 读取本轮配置档库存，不能因切换页面使用当前浏览档的数据。 */
     fun countOf(itemId: String, profileId: String?): Int = snapshotOf(profileId).countOf(itemId)
 
+    /** 判断显式配置档是否已有同步快照，缺档视为未同步。 */
     fun hasSynced(profileId: String?): Boolean = snapshotOf(profileId).hasSynced
 
     private fun shouldExclude(itemId: String): Boolean =

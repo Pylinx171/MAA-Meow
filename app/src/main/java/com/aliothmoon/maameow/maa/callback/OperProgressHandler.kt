@@ -18,15 +18,20 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
+/** 干员培养回调按本轮任务的配置归属落盘，两个除草页面不会互相覆盖。 */
 class OperProgressHandler(
     private val context: Context,
     private val logger: MaaSessionLogger,
     private val tracker: TaskChainStatusTracker,
-    private val chainState: TaskChainState,
+    chainState: TaskChainState,
     private val resourceDataManager: ResourceDataManager,
     private val appSettings: AppSettingsManager,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
+    private val originalChainState = chainState
+    private val chainState: TaskChainState
+        get() = TaskChainState.executionState ?: originalChainState
+
     private data class Update(val nodeId: String, val results: List<OperProgressResult>, val removeFinished: Boolean)
     private val updates = Channel<Update>(Channel.UNLIMITED)
 
@@ -45,6 +50,7 @@ class OperProgressHandler(
         }
     }
 
+    /** 将识别结果写回本轮执行页面所属的配置档。 */
     fun onExtraInfo(message: JSONObject) {
         val details = message.getJSONObject("details") ?: return
         val taskId = message.getIntValue("taskid", 0)

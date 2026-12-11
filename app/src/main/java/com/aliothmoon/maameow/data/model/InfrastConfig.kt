@@ -232,9 +232,87 @@ data class InfrastConfig(
      *
      * 列表为空表示 UI 尚未成功解析配置文件，此时自动切换流程会跳过。
      */
-    val customPlanNames: List<String> = emptyList()
+    val customPlanNames: List<String> = emptyList(),
+
+    // ============ 定期除草专用：一键收菜配置（不影响「一键长草」） ============
+
+    /** 定期除草：是否开启基建一键收菜 */
+    val regularHarvestEnabled: Boolean = true,
+
+    /** 定期除草：一键收菜轮询间隔（分钟，默认 180 分钟 = 3 小时，最小 10 分钟） */
+    val regularHarvestIntervalMinutes: Int = 180,
+
+    // ============ 定期除草专用：定时换班配置 ============
+
+    /** 定期除草：是否开启每日定时换班 */
+    val regularShiftEnabled: Boolean = false,
+
+    /** 定期除草：每日定时换班小时（24 小时制 0..23） */
+    val regularShiftHour: Int = 8,
+
+    /** 定期除草：每日定时换班分钟（0..59） */
+    val regularShiftMinute: Int = 0,
+
+    // ============ 定期除草专用：菲亚换心情配置 ============
+
+    /** 定期除草：是否开启菲亚梅塔换心情（仅干员箱拥有菲亚梅塔时展示） */
+    val regularFiammettaEnabled: Boolean = false,
+
+    /** 定期除草：菲亚梅塔优先换心情目标干员 1 */
+    val regularFiammettaTarget1: String = "",
+
+    /** 定期除草：菲亚梅塔交替换心情目标干员 2 */
+    val regularFiammettaTarget2: String = "",
+
+    // ============ 定期除草专用：礼尚往来配置 ============
+
+    /** 定期除草：是否开启会客室礼尚往来 */
+    val regularClueReciprocityEnabled: Boolean = false,
+
+    /** 定期除草：礼尚往来轮询间隔（分钟，默认 180 分钟 = 3 小时，最小 10 分钟） */
+    val regularCluePollIntervalMinutes: Int = 180,
+
+    /** 定期除草：每日开启线索交流小时（24 小时制 0..23） */
+    val regularClueExchangeHour: Int = 8,
+
+    /** 定期除草：每日开启线索交流分钟（0..59） */
+    val regularClueExchangeMinute: Int = 0,
+
+    // ============ 定期除草专用：无人机加速配置 ============
+
+    /** 定期除草：是否开启无人机加速（跟随一键收菜周期顺便执行） */
+    val regularDroneEnabled: Boolean = false,
+
+    /** 定期除草：无人机加速是否仅在主力一队在岗时执行 */
+    val regularDronePrimaryOnly: Boolean = true,
+
+    /** 定期除草：无人机加速目标设施 roomKey（如 "贸易站#1" / "制造站#2"） */
+    val regularDroneTargetRoomKey: String = "贸易站#1",
+
+    /** 主目标库存不足时尝试的备选设施；旧档自动采用默认值。 */
+    val regularDroneFallbackRoomKey: String = "制造站#1",
+
+    /** 贸易站对应消耗品的最低库存，等于阈值仍允许加速。 */
+    val regularDroneTargetThreshold: Int = 100,
+    val regularDroneFallbackThreshold: Int = 100,
+
+    // ============ 定期除草专用：二队换班配置 ============
+
+    /** 定期除草：是否开启非主力一队基建的每日定时换班 */
+    val regularSecondaryShiftEnabled: Boolean = false,
+
+    /** 定期除草：二队定时换班小时（24 小时制 0..23） */
+    val regularSecondaryShiftHour: Int = 8,
+
+    /** 定期除草：二队定时换班分钟（0..59） */
+    val regularSecondaryShiftMinute: Int = 0,
+    /** 二队换班第二时刻默认开启，独立于第一时刻滚动。 */
+    val regularSecondaryShift2Enabled: Boolean = true,
+    val regularSecondaryShiftHour2: Int = 22,
+    val regularSecondaryShiftMinute2: Int = 0
 ) : TaskParamProvider, WeeklyScheduled {
 
+    /** 保留原基建参数生成路径，定期扩展字段由独立任务读取。 */
     override fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
         val threshold = dormThreshold / 100.0
         val paramsJson = buildJsonObject {

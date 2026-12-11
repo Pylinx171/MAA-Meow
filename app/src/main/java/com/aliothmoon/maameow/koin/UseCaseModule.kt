@@ -34,6 +34,8 @@ val useCaseModule = module {
             metadataGate = get(),
             relocatePath = get<MaaPathConfig>()::toCorePath,
             awaitHotUpdate = { hotUpdate.awaitFresh(it) },
+            // 参数生成前统一等待基建分片，避免冷启动使用空快照。
+            infrastTeamRepository = get(),
         )
     }
     factory {

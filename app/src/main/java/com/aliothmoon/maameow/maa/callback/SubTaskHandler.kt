@@ -48,12 +48,17 @@ class SubTaskHandler(
     private val resourceDataManager: ResourceDataManager,
     private val toolboxResultCollector: ToolboxResultCollector,
     private val notificationCenter: MaaNotificationCenter,
-    private val chainState: TaskChainState,
+    chainState: TaskChainState,
     private val activityManager: ActivityManager,
     private val achievementRepository: AchievementRepository,
     private val depotRepository: DepotRepository,
     private val statusTracker: TaskChainStatusTracker,
 ) {
+    private val originalChainState = chainState
+    /** 回调绑定到实际启动页面，浏览页签不会改变本轮记账目标。 */
+    private val chainState: TaskChainState
+        get() = TaskChainState.executionState ?: originalChainState
+
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val resources = applicationContext.resources
     private val packageName = applicationContext.packageName

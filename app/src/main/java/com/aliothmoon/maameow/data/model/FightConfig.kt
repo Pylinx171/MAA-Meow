@@ -38,6 +38,13 @@ enum class StageResetMode {
  */
 @Serializable
 data class FightConfig(
+    /** 定期除草专属每日双时刻启动器；旧配置默认不启用。 */
+    val regularScheduleEnabled: Boolean = false,
+    val regularScheduleHour1: Int = 8,
+    val regularScheduleMinute1: Int = 0,
+    val regularSchedule2Enabled: Boolean = true,
+    val regularScheduleHour2: Int = 20,
+    val regularScheduleMinute2: Int = 0,
     // ============ 常规设置 - 理智消耗 ============
 
     /**
@@ -307,6 +314,7 @@ data class FightConfig(
         return true
     }
 
+    /** 按现有作战配置生成参数；定期时间字段只供独立规划使用。 */
     override fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
         val stage = getExecutingStage(ctx.activityManager)
             ?: run {

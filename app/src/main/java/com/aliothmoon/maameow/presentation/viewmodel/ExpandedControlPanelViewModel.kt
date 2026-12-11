@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import timber.log.Timber
 
 
+/** 悬浮任务页的编辑、预检与启动入口；执行回调按本轮配置档归属记账。 */
 class ExpandedControlPanelViewModel(
     val chainState: TaskChainState,
     private val application: Context,
@@ -311,38 +312,15 @@ class ExpandedControlPanelViewModel(
         launchManualStart(TaskStartContext(mode = TaskStartMode.MANUAL, fromNodeId = nodeId))
     }
 
+    /** 捕获本轮配置档归属与时长，再异步执行原有启动流程。 */
     private fun launchManualStart(context: TaskStartContext) {
         viewModelScope.launch {
             // 与链同时取，准备期间切换配置不串
             val runProfileId = context.profileId ?: chainState.profileId.value
+            // 异步预检前固定执行归属；回调不能跟随用户后续浏览的配置档。
+            TaskChainState.selectExecution(runProfileId)
             val profileRunDurationLimit = chainState.activeRunDurationLimitMinutes
-            val plan = when (
-                val decision = prepareTaskStart(
-                    chain = chainState.chain.value,
-                    context = context.copy(profileId = runProfileId),
-                )
-            ) {
-                is TaskStartDecision.Ready -> {
-                    pendingStartContext = null
-                    decision.plan
-                }
-
-                is TaskStartDecision.Blocked -> {
-                    pendingStartContext = null
-                    val message = decision.message
-                    Timber.w("Validation failed: %s", message.resolve(application))
-                    showDialog(application.createStartBlockedDialog(message))
-                    return@launch
-                }
-
-                is TaskStartDecision.RequiresConfirmation -> {
-                    pendingStartContext = context.acknowledged(decision.acknowledgement)
-                    showDialog(
-                        application.createStartWarningDialog(decision.acknowledgement, decision.message)
-                    )
-                    return@launch
-                }
-            }
+            val plan = preparePlan(context.copy(profileId = runProfileId)) ?: return@launch
 
             if (plan.params.isEmpty()) {
                 // 只有旁路任务，不起 Core；界面上没运行态，靠 Toast 报开始与结果
@@ -383,6 +361,37 @@ class ExpandedControlPanelViewModel(
                 // 失败时通过 StateFlow 通知 UI 展示 OverlayDialog
                 Timber.w("Start failed: %s", message.resolve(application))
                 showDialog(application.createStartFailedDialog(message))
+            }
+        }
+    }
+
+    /** 只映射原有预检结果与确认提示，不改变任务页锁或启动流程。 */
+    private suspend fun preparePlan(context: TaskStartContext): com.aliothmoon.maameow.domain.usecase.TaskChainPlan? {
+        return when (
+            val decision = prepareTaskStart(
+                chain = chainState.chain.value,
+                context = context,
+            )
+        ) {
+            is TaskStartDecision.Ready -> {
+                pendingStartContext = null
+                decision.plan
+            }
+
+            is TaskStartDecision.Blocked -> {
+                pendingStartContext = null
+                val message = decision.message
+                Timber.w("Validation failed: %s", message.resolve(application))
+                showDialog(application.createStartBlockedDialog(message))
+                null
+            }
+
+            is TaskStartDecision.RequiresConfirmation -> {
+                pendingStartContext = context.acknowledged(decision.acknowledgement)
+                showDialog(
+                    application.createStartWarningDialog(decision.acknowledgement, decision.message)
+                )
+                null
             }
         }
     }

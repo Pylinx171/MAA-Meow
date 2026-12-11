@@ -3163,4 +3163,5 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
 
     <string name="panel_log_channel_regular">Regular</string>
     <string name="panel_log_channel_one_click">One-Click</string>
+    <string name="panel_userdata_update_infrast_teams">Base Teams Recognition</string>
 </resources>

@@ -35,11 +35,16 @@ class TaskChainHandler(
     private val statusTracker: TaskChainStatusTracker,
     private val notificationCenter: MaaNotificationCenter,
     private val subTaskHandler: SubTaskHandler,
-    private val taskChainState: TaskChainState,
+    taskChainState: TaskChainState,
     private val achievementRepository: AchievementRepository,
     private val achievementReporter: AchievementReporter,
     private val dropsRefresher: FightDropsRefresher,
 ) {
+    private val originalChainState = taskChainState
+    /** 任务完成后只更新本次会话所属页面的配置。 */
+    private val taskChainState: TaskChainState
+        get() = TaskChainState.executionState ?: originalChainState
+
     // 回调路径用于 suspend 的 TaskChainState 更新；独立于任一生命周期
     private val callbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

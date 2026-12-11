@@ -27,6 +27,7 @@ import kotlinx.serialization.KSerializer
 import timber.log.Timber
 import java.io.IOException
 
+/** 按配置档保存共享识别数据；配置档归属覆盖一键长草和定期除草两个键空间。 */
 class ProfileShardStore<T : Any>(
     private val store: DataStore<Preferences>,
     private val taskChainState: TaskChainState,
@@ -87,7 +88,7 @@ class ProfileShardStore<T : Any>(
 
     /** 写指定档；已删的档丢弃，免得留下孤儿分片 */
     fun mutate(profileId: String, transform: (T) -> T): T? {
-        if (taskChainState.profiles.value.none { it.id == profileId }) {
+        if (profileExistence(profileId) == false) {
             Timber.w("配置档不存在，跳过写入: %s%s", keyPrefix, profileId)
             return null
         }
@@ -159,6 +160,8 @@ class ProfileShardStore<T : Any>(
      * 写路径只拦确定已删的，删除路径只跳过确定还在的，容错方向相反所以用三态
      */
     private fun profileExistence(profileId: String): Boolean? {
+        if (TaskChainState.ownerOfProfile(profileId) != null) return true
+        if (TaskChainState.hasPendingLoads()) return null
         val knownProfiles = runCatching { taskChainState.profiles.value }.getOrNull() ?: return null
         if (!taskChainState.isLoaded.value || knownProfiles.isEmpty()) return null
         return knownProfiles.any { it.id == profileId }
@@ -193,6 +196,7 @@ class ProfileShardStore<T : Any>(
         }
     }
 
+    /** 加载分片并按双页配置档归属对账；加载期未知归属不作删除依据。 */
     private suspend fun load() {
         val prefs = try {
             store.data.first()

@@ -29,6 +29,7 @@ import com.aliothmoon.maameow.utils.i18n.UiText
 import com.aliothmoon.maameow.utils.i18n.uiTextOf
 import kotlinx.coroutines.flow.first
 
+/** 按页面所属配置档分析任务链；等待关联仓库加载后再生成参数。 */
 class AnalyzeTaskChainUseCase(
     private val taskChainState: TaskChainState,
     private val resourceDataManager: ResourceDataManager,
@@ -41,6 +42,7 @@ class AnalyzeTaskChainUseCase(
     private val metadataGate: GameMetadataGate,
     private val relocatePath: (String) -> String = { it },
     private val awaitHotUpdate: suspend (clientType: String) -> Unit = {},
+    private val infrastTeamRepository: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository? = null,
 ) {
     /**
      * 先等 depot/operBox 分片装载；config 的 toTaskParams 仍是非 suspend
@@ -56,6 +58,7 @@ class AnalyzeTaskChainUseCase(
         val runProfileId = profileId?.takeIf { it.isNotEmpty() } ?: taskChainState.profileId.value
         depotRepository.isLoaded.first { it }
         operBoxRepository.isLoaded.first { it }
+        infrastTeamRepository?.isLoaded?.first { it }
 
         // 链级前提看 chainNodes，本轮实际下发的任务看 runNodes
         val chainNodes = chain.filter { it.enabled }.sortedBy { it.order }
@@ -74,7 +77,9 @@ class AnalyzeTaskChainUseCase(
         }
 
 
-        val clientType = taskChainState.clientType
+        // 显式客户端优先，其次按本轮配置档归属读取，避免浏览其他页面串服。
+        val clientType = list.firstOrNull()
+            ?: TaskChainState.ownerOfProfile(runProfileId)?.clientType ?: taskChainState.clientType
         // 关卡开放、干员名都要等元数据，超时按缺数据降级
         awaitHotUpdate(clientType)
         metadataGate.awaitCurrent()
@@ -116,6 +121,7 @@ class AnalyzeTaskChainUseCase(
                 operBoxUseYituliuApi = appSettingsManager.operBoxUseYituliuApi.value,
                 relocatePath = relocatePath,
                 profileId = runProfileId,
+                infrastTeamRepository = infrastTeamRepository,
             )
             val expandedNode = node.config.toTaskParams(ctx).mapIndexed { index, task ->
                 task.copy(slot = TaskSlot(node.id, index))
