@@ -93,6 +93,33 @@ def output(name, value):
             stream.write(f"{name}={value}\n")
 
 
+def next_version_code(fork_remote, index):
+    """从本地与远端标签推导下一个单调递增的 Android versionCode。"""
+    tags = remote_refs(fork_remote, "refs/tags/v*", "refs/tags/pylinx-v*")
+    codes = [
+        int(match[1]) for tag in tags
+        if (match := re.fullmatch(r"refs/tags/(?:pylinx-)?v\d+\.\d+\.\d+-(\d+)", tag))
+    ]
+    previous_code = index["app"]["versionCode"] if index else 0
+    return max([1010, previous_code, *codes]) + 1
+
+
+def build_release_plan(base, upstream, stable, core, index, code):
+    """组装本次发布所需的版本与基线元数据。"""
+    return {
+        "baseCommit": base,
+        "sourceCommit": git("rev-parse", "HEAD"),
+        "upstreamCommit": upstream,
+        "upstreamTag": stable,
+        "core": core,
+        "previousCore": index["resource"]["core"] if index else "v6.23.1",
+        "previousCoreCommit": index["resource"].get("coreCommit") if index else None,
+        "versionName": stable[1:],
+        "versionCode": code,
+        "tag": f"{stable}-{code}",
+    }
+
+
 def prepare(args):
     index = read_index(args.fork)
     base = git("rev-parse", "HEAD")
@@ -104,7 +131,6 @@ def prepare(args):
     core = args.maa_core or core_for_commit(upstream)
     if not re.fullmatch(CORE_TAG, core):
         raise ValueError("Invalid MaaCore tag")
-
     if index:
         if index["upstreamTag"] == stable and index["upstreamCommit"] != upstream:
             raise ValueError(f"Upstream tag {stable} moved after the last release")
@@ -140,30 +166,12 @@ def prepare(args):
             git("restore", "--source", base, "--staged", "--worktree", ":(top).github/workflows/")
         git(*author, "commit", "-m", f"chore(upstream): 合并 MAA-Meow {stable}", capture=False)
 
-    tags = remote_refs(args.fork, "refs/tags/pylinx-v*")
-    codes = [
-        int(match[1]) for tag in tags
-        if (match := re.fullmatch(r"refs/tags/pylinx-v\d+\.\d+\.\d+-(\d+)", tag))
-    ]
-    previous_code = index["app"]["versionCode"] if index else 0
-    code = max([1010, previous_code, *codes]) + 1
-    version_name = stable[1:]
-    plan = {
-        "baseCommit": base,
-        "sourceCommit": git("rev-parse", "HEAD"),
-        "upstreamCommit": upstream,
-        "upstreamTag": stable,
-        "core": core,
-        "previousCore": index["resource"]["core"] if index else "v6.23.1",
-        "previousCoreCommit": index["resource"].get("coreCommit") if index else None,
-        "versionName": version_name,
-        "versionCode": code,
-        "tag": f"pylinx-{stable}-{code}",
-    }
+    code = next_version_code(args.fork, index)
+    plan = build_release_plan(base, upstream, stable, core, index, code)
     args.plan.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     output("build", "true")
     output("core", core)
-    output("version_name", version_name)
+    output("version_name", plan["versionName"])
     output("version_code", code)
     print(f"Prepared {stable} / MaaCore {core} / Android versionCode {code}")
 
@@ -244,7 +252,7 @@ def make_index(plan, apk, resource):
             "versionCode": plan["versionCode"],
             "abi": "arm64-v8a",
             "asset": asset(apk),
-            "releaseNote": f"Upstream MaaMeow {plan['upstreamTag']} · MaaCore {plan['core']} · Pylinx171",
+            "releaseNote": f"MaaMeow {plan['upstreamTag']} ({plan['versionCode']}) · MaaCore {plan['core']}",
         },
         "resource": {
             "core": plan["core"],
@@ -297,7 +305,7 @@ def publish(args):
     tag = plan["tag"]
     git("push", "--atomic", "origin", f"{candidate}:{ref}", f"{candidate}:refs/tags/{tag}", capture=False)
     run("gh", "release", "create", tag, str(apk), str(resource), "--repo", FORK, "--verify-tag",
-        "--draft", "--title", f"Pylinx171 {plan['versionName']} ({plan['versionCode']})",
+        "--draft", "--title", f"{plan['upstreamTag']} ({plan['versionCode']})",
         "--notes", index["app"]["releaseNote"], capture=False)
     release = json.loads(run(
         "gh", "api", f"repos/{FORK}/releases?per_page=100", "--paginate",

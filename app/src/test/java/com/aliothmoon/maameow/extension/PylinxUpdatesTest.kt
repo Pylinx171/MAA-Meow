@@ -16,19 +16,20 @@ class PylinxUpdatesTest {
     private val manifest = """
         {
           "schema":1,
-          "app":{"versionName":"0.28.2","versionCode":1011,"abi":"arm64-v8a",
-                 "asset":{"url":"https://github.com/Pylinx171/MAA-Meow/releases/download/pylinx-v0.28.2-1011/app.apk","sha256":"$hash"}},
+          "app":{"versionName":"0.29.0","versionCode":1016,"abi":"arm64-v8a",
+                 "asset":{"url":"https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.0-1016/MaaMeow-v0.29.0-1016-arm64-v8a.apk","sha256":"$hash"}},
           "resource":{"core":"v6.23.2","version":"2026-11-23 12:34:56.000",
-                 "asset":{"url":"https://github.com/Pylinx171/MAA-Meow/releases/download/pylinx-v0.28.2-1011/resource.zip","sha256":"$hash"}}
+                 "asset":{"url":"https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.0-1016/MaaResource.zip","sha256":"$hash"}}
         }
     """.trimIndent()
 
     @Test
     fun forkIndexContainsExpectedVersions() {
         val index = PylinxUpdates.parseIndex(manifest)
-        assertEquals(1011, index.app.versionCode)
+        assertEquals(1016, index.app.versionCode)
         assertEquals("v6.23.2", index.resource.core)
         assertEquals(hash, index.resource.asset.sha256)
+        assertEquals("v0.29.0 (1016)", formatPylinxDisplayVersion("0.29.0", 1016))
     }
 
     @Test

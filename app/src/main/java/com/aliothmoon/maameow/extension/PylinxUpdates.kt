@@ -21,6 +21,13 @@ import java.io.IOException
 import java.net.URI
 import java.security.MessageDigest
 
+/** Pylinx171 fork 仓库主页地址。 */
+internal const val PYLINX_REPO_URL = "https://github.com/Pylinx171/MAA-Meow"
+
+/** 格式化 fork 展示版本号，保留括号内的本地迭代号。 */
+internal fun formatPylinxDisplayVersion(versionName: String, versionCode: Int): String =
+    "v${versionName.removePrefix("v")} ($versionCode)"
+
 internal class PylinxUpdates(private val http: HttpClientHelper) {
     suspend fun checkApp(): UpdateCheckResult = check { index ->
         if (index.app.versionCode > BuildConfig.VERSION_CODE && index.app.abi in Build.SUPPORTED_ABIS) {

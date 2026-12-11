@@ -347,6 +347,8 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.PYLINX_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.PYLINX_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.PYLINX_KEY_ALIAS }}
+          VERSION_NAME: ${{ needs.review.outputs.version_name }}
+          VERSION_CODE: ${{ needs.review.outputs.version_code }}
         run: |
           if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_PASSWORD" || -z "$KEY_ALIAS" ]]; then
             echo '::error::Configure the four Pylinx signing Secrets before enabling publication'
@@ -360,16 +362,18 @@ jobs:
           "$tools/zipalign" -f -P 16 4 "$RUNNER_TEMP/pylinx-build/app-unsigned.apk" "$RUNNER_TEMP/pylinx-aligned.apk"
           "$tools/apksigner" sign --ks "$key" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
-            --out "$RUNNER_TEMP/MaaMeow-pylinx171-arm64-v8a.apk" "$RUNNER_TEMP/pylinx-aligned.apk"
+            --out "$RUNNER_TEMP/MaaMeow-v${VERSION_NAME}-${VERSION_CODE}-arm64-v8a.apk" "$RUNNER_TEMP/pylinx-aligned.apk"
 
       - name: Publish release assets, then switch the update index
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REVIEW_PLAN: ${{ needs.review.outputs.reviewed_plan }}
+          VERSION_NAME: ${{ needs.review.outputs.version_name }}
+          VERSION_CODE: ${{ needs.review.outputs.version_code }}
         run: |
           printf '%s\n' "$REVIEW_PLAN" > "$RUNNER_TEMP/pylinx-reviewed.json"
           python3 extensions/pylinx-release/pipeline.py publish \
-            --artifacts "$RUNNER_TEMP/pylinx-build" --apk "$RUNNER_TEMP/MaaMeow-pylinx171-arm64-v8a.apk" \
+            --artifacts "$RUNNER_TEMP/pylinx-build" --apk "$RUNNER_TEMP/MaaMeow-v${VERSION_NAME}-${VERSION_CODE}-arm64-v8a.apk" \
             --approved "$RUNNER_TEMP/pylinx-reviewed.json" \
             --build-tools "$ANDROID_HOME/build-tools/37.0.0"
 

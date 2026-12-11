@@ -134,6 +134,7 @@ import com.aliothmoon.maameow.domain.models.VirtualDisplayBackend
 import com.aliothmoon.maameow.domain.service.AchievementReporter
 import com.aliothmoon.maameow.domain.service.ResourceInitService
 import com.aliothmoon.maameow.domain.state.ResourceInitState
+import com.aliothmoon.maameow.extension.PYLINX_REPO_URL
 import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.manager.ShizukuInstallHelper
 import com.aliothmoon.maameow.presentation.StaySober
@@ -1214,7 +1215,11 @@ fun SettingsView(
                                     .clickable {
                                         Misc.openUriSafely(
                                             context,
-                                            "https://github.com/Aliothmoon/MAA-Meow"
+                                            if (BuildConfig.PYLINX_FORK_BUILD) {
+                                                PYLINX_REPO_URL
+                                            } else {
+                                                "https://github.com/Aliothmoon/MAA-Meow"
+                                            }
                                         )
                                     }
                                     .padding(vertical = MaaDesignTokens.Spacing.listItemVertical),
