@@ -26,6 +26,7 @@ import com.aliothmoon.maameow.domain.service.GameFpsWatcher
 import com.aliothmoon.maameow.domain.service.GameMuteCoordinator
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.ScreenPowerController
 import com.aliothmoon.maameow.domain.service.TaskEndRegistry
 import com.aliothmoon.maameow.domain.models.RunMode
@@ -127,6 +128,10 @@ class BackgroundTaskViewModel(
     private val _state = MutableStateFlow(BackgroundTaskState())
     val state: StateFlow<BackgroundTaskState> = _state.asStateFlow()
     val logs: StateFlow<List<LogItem>> = sessionLogger.logs
+    /** 独立日志渠道与最近启动渠道，仅暴露展示数据，不改变任务调度。 */
+    val oneClickLogs: StateFlow<List<LogItem>> = sessionLogger.oneClickLogs
+    val regularLogs: StateFlow<List<LogItem>> = sessionLogger.regularLogs
+    val activeLogChannel: StateFlow<LogChannel> = sessionLogger.activeLogChannel
 
     private val previewSurface = PreviewSurfaceHandover()
     val previewSurfaceEpoch: StateFlow<Int> = previewSurface.surfaceEpoch
@@ -746,8 +751,18 @@ class BackgroundTaskViewModel(
         }
     }
 
-    fun onClearLogs() {
-        sessionLogger.clearRuntimeLogs()
+    /** 只清空指定渠道；未指定时沿用当前运行渠道。 */
+    fun onClearLogs(channel: LogChannel? = null) {
+        when (channel) {
+            LogChannel.ONE_CLICK -> sessionLogger.clearOneClickLogs()
+            LogChannel.REGULAR -> sessionLogger.clearRegularLogs()
+            null -> sessionLogger.clearRuntimeLogs()
+        }
+    }
+
+    /** 日志面板重新可见时补查游戏日，清除休眠期间跨日的旧数据。 */
+    fun onRefreshRegularLogDay() {
+        sessionLogger.refreshRegularDayIfNeeded()
     }
 
     fun onToggleGameSound() {

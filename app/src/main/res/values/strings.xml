@@ -3218,4 +3218,7 @@
     <string name="oper_progress_result_recognition">识别或操作失败</string>
     <string name="oper_progress_log_detail">%1$s：%2$s%3$s</string>
     <string name="oper_progress_log_summary">干员培养本轮处理结果：成功 %1$d，失败 %2$d，跳过 %3$d（专精启动也计入成功）</string>
+
+    <string name="panel_log_channel_regular">定期除草</string>
+    <string name="panel_log_channel_one_click">一键割草</string>
 </resources>

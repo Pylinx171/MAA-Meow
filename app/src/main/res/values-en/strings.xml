@@ -3160,4 +3160,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="oper_progress_result_recognition">Recognition or operation failed</string>
     <string name="oper_progress_log_detail">%1$s: %2$s%3$s</string>
     <string name="oper_progress_log_summary">Operator training results: %1$d successful, %2$d failed, %3$d skipped (starting mastery also counts as success).</string>
+
+    <string name="panel_log_channel_regular">Regular</string>
+    <string name="panel_log_channel_one_click">One-Click</string>
 </resources>

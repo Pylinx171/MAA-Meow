@@ -5,6 +5,9 @@ object LogConfig {
     /** 内存中最大运行时日志条数 */
     const val MAX_RUNTIME_LOG_COUNT = 750
 
+    /** 定期除草当日内存中最大保留日志条数 */
+    const val MAX_REGULAR_DAILY_LOG_COUNT = 3000
+
     /** 任务日志保留天数 */
     const val MAX_TASK_LOG_DAYS = 30
 

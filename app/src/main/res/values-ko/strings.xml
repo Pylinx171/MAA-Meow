@@ -3216,4 +3216,7 @@
     <string name="panel_depot_unplanned_empty">모든 물품에 계획이 등록되어 있습니다</string>
     <string name="panel_depot_plan_removed">「%1$s」 삭제됨</string>
     <string name="panel_depot_undo_remove">실행 취소</string>
+
+    <string name="panel_log_channel_regular">정기 작업</string>
+    <string name="panel_log_channel_one_click">원클릭</string>
 </resources>

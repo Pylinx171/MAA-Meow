@@ -110,6 +110,7 @@ import com.aliothmoon.maameow.constant.DefaultDisplayConfig
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
+import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.UnifiedStateDispatcher
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
 import com.aliothmoon.maameow.extension.FullscreenPinchExitTracker
@@ -823,12 +824,21 @@ fun BackgroundTaskView(
                                             }
 
                                             3 -> {
-                                                val runtimeLogs by viewModel.logs.collectWhilePageVisible()
+                                                val activeChannel by viewModel.activeLogChannel.collectWhilePageVisible()
+                                                var selectedChannel by remember { mutableStateOf(activeChannel) }
+                                                LaunchedEffect(activeChannel) { selectedChannel = activeChannel }
+                                                LaunchedEffect(selectedChannel) {
+                                                    if (selectedChannel == LogChannel.REGULAR) viewModel.onRefreshRegularLogDay()
+                                                }
+                                                val regularLogs by viewModel.regularLogs.collectWhilePageVisible()
+                                                val oneClickLogs by viewModel.oneClickLogs.collectWhilePageVisible()
                                                 LogPanel(
-                                                    logs = runtimeLogs,
-                                                    running = isTaskActive,
-                                                    onClearLogs = { viewModel.onClearLogs() },
+                                                    logs = if (selectedChannel == LogChannel.REGULAR) regularLogs else oneClickLogs,
+                                                    running = isTaskActive && selectedChannel == activeChannel,
+                                                    onClearLogs = { viewModel.onClearLogs(selectedChannel) },
                                                     onExportLogs = { showLogExportSheet = true },
+                                                    selectedChannel = selectedChannel,
+                                                    onSelectChannel = { selectedChannel = it },
                                                 )
                                             }
                                         }
