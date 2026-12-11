@@ -82,6 +82,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -90,6 +91,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -110,6 +112,7 @@ import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.UnifiedStateDispatcher
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
+import com.aliothmoon.maameow.extension.FullscreenPinchExitTracker
 import com.aliothmoon.maameow.manager.PermissionManager
 import com.aliothmoon.maameow.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maameow.presentation.LocalInputFocusManager
@@ -924,6 +927,7 @@ fun BackgroundTaskView(
 
             var fullscreenContainerSize by remember { mutableStateOf(IntSize.Zero) }
             val cutoutInsets = currentCutoutSafeInsetsPx()
+            val hapticFeedback = LocalHapticFeedback.current
 
             Box(
                 modifier = Modifier
@@ -938,10 +942,33 @@ fun BackgroundTaskView(
                         .fillMaxSize()
                         .pointerInput(Unit) {
                             val slots = PreviewPointerSlots()
+                            val pinchExit = FullscreenPinchExitTracker.create(this)
                             try {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent()
+                                        when (val pinch = pinchExit.onPointerChanges(event.changes, size.width.toFloat())) {
+                                            is FullscreenPinchExitTracker.UpdateResult.Triggered -> {
+                                                Timber.i(
+                                                    "FullscreenPinchExit: triggered span=%.1f->%.1f scale=%.2f",
+                                                    pinch.initialSpanPx,
+                                                    pinch.currentSpanPx,
+                                                    pinch.scale,
+                                                )
+                                                viewModel.onTouchCancel()
+                                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                event.changes.forEach { it.consume() }
+                                                viewModel.onExitFullscreenMonitor()
+                                                continue
+                                            }
+
+                                            FullscreenPinchExitTracker.UpdateResult.Suppressed -> {
+                                                event.changes.forEach { it.consume() }
+                                                continue
+                                            }
+
+                                            FullscreenPinchExitTracker.UpdateResult.PassThrough -> Unit
+                                        }
                                         for (change in event.changes) {
                                             val pointerId = change.id.value
                                             val down = change.changedToDownIgnoreConsumed()
