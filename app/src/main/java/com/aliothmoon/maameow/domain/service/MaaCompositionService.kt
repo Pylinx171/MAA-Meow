@@ -818,6 +818,7 @@ class MaaCompositionService(
             val taskId = maa.AppendTask(t.type.value, t.params)
             if (taskId > 0) {
                 taskChainStatusTracker.register(taskId, t.type.value, t.slot, t.logName)
+                t.afterDepotParams?.let { subTaskHandler.registerDroneRefresh(taskId, it) }
                 telemetry.onTaskRegistered(taskId, t.params)
                 t.slot?.let { dropsRefresher.bind(it, taskId) }
                 return@forEach

@@ -217,3 +217,28 @@ extension/regular/RegularInfrastShiftPlanner.kt	换回一队($names)
 extension/regular/RegularInfrastShiftPlanner.kt	控制中枢
 extension/regular/RegularInfrastShiftPlanner.kt	礼尚往来·开启交流
 extension/regular/RegularInfrastShiftPlanner.kt	贸易站
+extension/regular/RegularCallbackRouter.kt	一键收菜
+extension/regular/RegularCallbackRouter.kt	制造站
+extension/regular/RegularCallbackRouter.kt	无人机加速
+extension/regular/RegularCallbackRouter.kt	贸易站
+extension/regular/RegularInfrastCallbackHandler.kt	二队换班完成：已轮换 $swapped 个非主力基建
+extension/regular/RegularInfrastCallbackHandler.kt	基建换下一队完成：本次 ${swapped.size} 间，待换回 ${mergedPending.size} 间，生成 ${items.size} 条倒计时
+extension/regular/RegularInfrastCallbackHandler.kt	基建换回一队完成，2 分钟后顺延换下剩余 ${pending.size} 个设施
+extension/regular/RegularInfrastCallbackHandler.kt	基建队伍识别完成：${rooms.size} 个设施，${dormCount} 个宿舍（${dormCapacity} 空位）
+extension/regular/RegularInfrastCallbackHandler.kt	定时换班(换下)
+extension/regular/RegularInfrastCallbackHandler.kt	宿舍全员休息且恢复临近次日换班，已延后至换回后
+extension/regular/RegularInfrastCallbackHandler.kt	宿舍全员休息中暂无空位，已预约 30 分钟后重试
+extension/regular/RegularInfrastCallbackHandler.kt	换回一队
+extension/regular/RegularInfrastCallbackHandler.kt	换回候选主队
+extension/regular/RegularInfrastCallbackHandler.kt	未找到菲亚梅塔或目标干员（$targetOp），已预约稍后重试
+extension/regular/RegularInfrastCallbackHandler.kt	礼尚往来
+extension/regular/RegularInfrastCallbackHandler.kt	菲亚换心情完成（$targetOp），已预约下一轮：$nextTargetName
+extension/regular/RegularInfrastCallbackHandler.kt	菲亚换心情完成（$targetOp），恢复时间临近次日换班，已延后至换回后
+extension/regular/RegularInfrastCallbackHandler.kt	菲亚梅塔仍在宿舍休息且恢复临近次日换班，已延后至换回后
+extension/regular/RegularInfrastCallbackHandler.kt	菲亚梅塔仍在宿舍休息，已顺延至恢复后继续换心情
+extension/regular/RegularInfrastCallbackHandler.kt	重扫宿舍完成：已换回 ${swapped.size} 间，剩余 ${remaining.size} 间继续休息
+extension/regular/RegularInfrastCallbackHandler.kt	顺延换下一队
+extension/regular/RegularInfrastSchedule.kt	一键收菜
+extension/regular/RegularInfrastSchedule.kt	无人机加速
+extension/regular/RegularInfrastSchedule.kt	检查宿舍并补换一队
+extension/regular/RegularInfrastSchedule.kt	礼尚往来·轮询

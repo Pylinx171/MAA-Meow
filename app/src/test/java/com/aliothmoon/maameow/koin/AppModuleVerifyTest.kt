@@ -31,6 +31,11 @@ class AppModuleVerifyTest {
             injections = injectedParameters(
                 definition<LaunchPipeline>(Function0::class, Function1::class, Function2::class),
                 definition<ScheduleWaker>(Function0::class, Function1::class),
+                // 默认时钟、后台协程与远端参数函数由模块内联提供，不从 Koin 解析。
+                definition<com.aliothmoon.maameow.extension.regular.RegularInfrastCallbackHandler>(Function0::class),
+                definition<com.aliothmoon.maameow.extension.regular.RegularCallbackRouter>(
+                    kotlinx.coroutines.CoroutineScope::class, Function0::class, Function2::class,
+                ),
                 // 彩蛋触发参数按构建类型内联，不进依赖图
                 definition<PallasDrunkState>(PallasDebugEasterEgg::class),
             ),

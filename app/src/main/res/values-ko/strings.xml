@@ -3224,4 +3224,6 @@
     <string name="clue_reciprocity_sent_log">%1$s에게 단서를 보냈습니다(%2$s)</string>
     <string name="clue_reciprocity_mode_reciprocate">답례</string>
     <string name="clue_reciprocity_mode_fallback">보충</string>
+    <string name="regular_harvest_queue_rotated_log">수확 중 대기열 교대를 감지하여 교대 및 숙소 보충을 완료했습니다</string>
+    <string name="regular_infrast_shift_out_label">예약 교대(휴식)</string>
 </resources>

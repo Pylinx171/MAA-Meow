@@ -24,6 +24,7 @@ import com.aliothmoon.maameow.data.resource.ResourceDataManager
 import com.aliothmoon.maameow.data.resource.ServerTimezone
 import com.aliothmoon.maameow.domain.service.MaaNotificationCenter
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
+import com.aliothmoon.maameow.extension.regular.RegularCallbackRouter
 import com.aliothmoon.maameow.utils.i18n.formatToolboxSyncTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +54,7 @@ class SubTaskHandler(
     private val achievementRepository: AchievementRepository,
     private val depotRepository: DepotRepository,
     private val statusTracker: TaskChainStatusTracker,
+    private val regularCallbacks: RegularCallbackRouter? = null,
 ) {
     private val originalChainState = chainState
     /** 回调绑定到实际启动页面，浏览页签不会改变本轮记账目标。 */
@@ -111,6 +113,7 @@ class SubTaskHandler(
 
     /** 每次新 session 开始时调用，重置跨任务状态 */
     fun resetSessionState() {
+        regularCallbacks?.resetSession()
         pendingFight = PendingFightState()
         themeTargets.clear()
         medicineUsedTotal = 0
@@ -128,7 +131,11 @@ class SubTaskHandler(
      * [onTaskChainStart] 的懒采集兜底不走预检的入口
      */
     fun beginSession(profileId: String) {
-        if (runProfileId == null && profileId.isNotEmpty()) runProfileId = profileId
+        if (runProfileId == null && profileId.isNotEmpty()) {
+            runProfileId = profileId
+            TaskChainState.selectExecution(profileId)
+            regularCallbacks?.bindSession(profileId)
+        }
     }
 
     /** 新任务链开始，上一链的主题目标与设施行标识不再有效 */
@@ -141,8 +148,12 @@ class SubTaskHandler(
             runProfileId = runCatching {
                 chainState.profileId.value.ifEmpty { null }
             }.getOrNull()
+            runProfileId?.let { regularCallbacks?.bindSession(it) }
         }
     }
+
+    /** 参数登记仅转发，实际刷新由独立回调模块处理。 */
+    fun registerDroneRefresh(taskId: Int, params: () -> String) { regularCallbacks?.registerDroneRefresh(taskId, params) }
 
     fun clearThemeTarget(taskId: Int) {
         themeTargets.remove(taskId)
@@ -613,7 +624,10 @@ class SubTaskHandler(
         val subDetails = details.getJSONObject("details")
         when (taskchain) {
             "Depot" -> {
-                toolboxResultCollector.onDepotResult(subDetails, runProfileId)?.delta()?.let(::appendDepotDelta)
+                toolboxResultCollector.onDepotResult(subDetails, runProfileId)?.let { result ->
+                    result.delta()?.let(::appendDepotDelta)
+                    regularCallbacks?.onDepotWritten(true)
+                }
                 return
             }
 
@@ -631,6 +645,7 @@ class SubTaskHandler(
         }
 
         val what = details.getString("what") ?: return
+        if (regularCallbacks?.onExtraInfo(what, subDetails) == true) return
 
         // 材料合成整组消息（与 WPF ProcMaterialSynthesisMsg 一致，按前缀路由）
         if (what.startsWith("MaterialSynthesis")) {

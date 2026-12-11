@@ -386,6 +386,9 @@ val appModule = module {
     singleOf(::TaskChainStatusTracker)
     singleOf(::FightDropsRefresher)
     singleOf(::TaskChainHandler)
+    // 依赖只向仓库与日志层下沉，禁止通过构造函数反向解析组合服务。
+    single { com.aliothmoon.maameow.extension.regular.RegularInfrastCallbackHandler(get(), get(), get(), get()) }
+    single { com.aliothmoon.maameow.extension.regular.RegularCallbackRouter(get(), get(), get(), get(), get(), get()) }
     singleOf(::SubTaskHandler)
     single<AppAliveChecker> { RemoteAppAliveChecker() }
     singleOf(::AppWatchdog)

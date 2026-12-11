@@ -3168,4 +3168,6 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="clue_reciprocity_sent_log">Sent clue to %1$s (%2$s)</string>
     <string name="clue_reciprocity_mode_reciprocate">reciprocate</string>
     <string name="clue_reciprocity_mode_fallback">fallback</string>
+    <string name="regular_harvest_queue_rotated_log">Queue rotation detected during harvest; rotated and refilled dorms</string>
+    <string name="regular_infrast_shift_out_label">Scheduled Shift (Out)</string>
 </resources>

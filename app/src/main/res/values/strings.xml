@@ -3226,4 +3226,6 @@
     <string name="clue_reciprocity_sent_log">已赠送线索给 %1$s（%2$s）</string>
     <string name="clue_reciprocity_mode_reciprocate">回赠</string>
     <string name="clue_reciprocity_mode_fallback">兜底</string>
+    <string name="regular_harvest_queue_rotated_log">收菜检测到队列轮换，已自动轮换并补满宿舍</string>
+    <string name="regular_infrast_shift_out_label">定时换班(换下)</string>
 </resources>

@@ -248,6 +248,15 @@ object RegularInfrastShiftPlanner {
         return target.toInstant().toEpochMilli()
     }
 
+    /** 基建每日调度入口，保留调用点并委托增量补挂。 */
+    suspend fun armDailyShiftIfEnabled(
+        context: android.content.Context,
+        chain: List<com.aliothmoon.maameow.data.model.TaskChainNode>,
+        profileId: String?,
+        repo: InfrastTeamRepository,
+        store: RegularCountdownStore,
+    ): Boolean? = RegularInfrastSchedule.armMissing(context, chain, profileId, repo, store)
+
     /** 解析无人机加速目标房间与（可选）主力一队干员列表；无效配置返回 null。 */
     data class DroneAssistTarget(
         val facility: String,
