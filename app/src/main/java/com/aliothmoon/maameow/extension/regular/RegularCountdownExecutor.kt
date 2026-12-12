@@ -334,7 +334,9 @@ class RegularCountdownExecutor(
     ) {
         if (saverEngaged && screenSaver.isShowing()) screenSaver.hide()
         val background = appSettings.runMode.value != RunMode.FOREGROUND
-        if (background && policy.closeGameAfterTask && !appSettings.closeAppOnTaskEnd.value) {
+        // 批次可能跨过启用或关停时刻，结束时读取最新开关而非启动快照。
+        val latestPolicy = store.refreshCloseGameSchedule(nowMillis())
+        if (background && latestPolicy.closeGameAfterTask && !appSettings.closeAppOnTaskEnd.value) {
             val pkg = com.aliothmoon.maameow.constant.Packages[clientType.orEmpty()]
             if (!pkg.isNullOrEmpty()) {
                 runCatching { compositionService.closeGame(pkg) }

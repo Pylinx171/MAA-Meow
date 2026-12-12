@@ -101,4 +101,21 @@ class RegularComprehensivePolicyTest {
         val filtered = RegularPriorityPolicy.filterNodesForRestartFlow(nodes, active)
         assertEquals(listOf("唤醒", "奖励", "肉鸽"), RegularPriorityPolicy.sortRegularChainByPriority(filtered).map { it.name })
     }
+    /** 默认跨夜窗口在边界精确切换，并始终保留下一日事件。 */
+    @Test fun `close game boundaries switch at 23 and 07 in local time`() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        fun at(hour: Int, minute: Int = 0) = java.time.LocalDate.of(2026, 12, 12)
+            .atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
+        val cfg = RegularSchedulePolicy()
+        for ((time, expected) in listOf(at(0) to true, at(6, 59) to true,
+            at(7) to false, at(22, 59) to false, at(23) to true)) {
+            val events = cfg.closeGameBoundaries(time, zone)
+            assertEquals(expected, events.last { it.first <= time }.second)
+            assertTrue(events.first { it.first > time }.first > time)
+        }
+        assertTrue(cfg.copy(closeGameDisableHour = 23).closeGameBoundaries(at(12), zone).isEmpty())
+        val daytime = cfg.copy(closeGameEnableHour = 7, closeGameDisableHour = 23)
+        assertTrue(daytime.closeGameBoundaries(at(12), zone).last { it.first <= at(12) }.second)
+    }
+
 }

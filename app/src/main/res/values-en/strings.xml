@@ -3285,4 +3285,8 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="home_regular_recruit_idle">Idle</string>
     <string name="home_regular_infrast_title">Base Task Countdowns</string>
     <string name="home_regular_infrast_empty">No base countdowns</string>
+    <string name="regular_close_game_enable_time">Enable time</string>
+    <string name="regular_close_game_disable_time">Disable time</string>
+    <string name="regular_close_game_time_hint">Repeats daily in the phone’s local time. Checks Close game at the enable time and unchecks it at the disable time. Applies after tasks finish; it does not close the game immediately.</string>
+    <string name="regular_close_game_time_conflict">Enable and disable times must be different.</string>
 </resources>

@@ -210,6 +210,7 @@ private fun RegularPolicyAfterGroup(
             modifier = Modifier.padding(start = 16.dp),
         )
     }
+    RegularCloseGameTimes(policy, onUpdate)
     CheckBoxWithLabel(
         checked = policy.closeGameAfterTask,
         onCheckedChange = { v -> onUpdate { it.copy(closeGameAfterTask = v) } },
@@ -221,6 +222,35 @@ private fun RegularPolicyAfterGroup(
         onCheckedChange = { v -> onUpdate { it.copy(exitAppAfterTask = v) } },
         label = stringResource(R.string.schedule_exit_app_after_task),
         subtitle = stringResource(R.string.schedule_exit_app_tip),
+    )
+}
+
+/** 两个每日时刻仅切换勾选状态，不直接中止游戏或改动任务倒计时。 */
+@Composable
+private fun RegularCloseGameTimes(
+    policy: RegularSchedulePolicy,
+    onUpdate: ((RegularSchedulePolicy) -> RegularSchedulePolicy) -> Unit,
+) {
+    RegularHourMinuteSection(
+        title = stringResource(R.string.regular_close_game_enable_time),
+        hour = policy.closeGameEnableHour, minute = policy.closeGameEnableMinute,
+        minuteStep = 1, minuteMax = 59, enabled = true, locked = false,
+        onChange = { h, m -> onUpdate { it.copy(closeGameEnableHour = h,
+            closeGameEnableMinute = m, closeGameAppliedBoundary = "") } },
+    )
+    RegularHourMinuteSection(
+        title = stringResource(R.string.regular_close_game_disable_time),
+        hour = policy.closeGameDisableHour, minute = policy.closeGameDisableMinute,
+        minuteStep = 1, minuteMax = 59, enabled = true, locked = false,
+        onChange = { h, m -> onUpdate { it.copy(closeGameDisableHour = h,
+            closeGameDisableMinute = m, closeGameAppliedBoundary = "") } },
+    )
+    val sameTime = policy.closeGameEnableHour == policy.closeGameDisableHour &&
+        policy.closeGameEnableMinute == policy.closeGameDisableMinute
+    Text(
+        stringResource(if (sameTime) R.string.regular_close_game_time_conflict else R.string.regular_close_game_time_hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (sameTime) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 

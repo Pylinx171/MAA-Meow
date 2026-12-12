@@ -46,6 +46,7 @@ class RegularCountdownScheduler(
     private val showIntent: PendingIntent by lazy { mainActivityPendingIntent(context) }
 
     init {
+        store.onPolicyChanged = { syncAsync() }
         store.onItemsChanged = { syncAsync() }
         store.onPauseChanged = { paused, _ -> onPauseStateChanged(paused) }
     }
@@ -58,6 +59,7 @@ class RegularCountdownScheduler(
     /** 等待加载并串行读取最新快照；旧通知不携带状态，避免异步重排回滚新状态。 */
     suspend fun sync() = syncMutex.withLock {
         store.awaitLoaded()
+        RegularCloseGameReceiver.sync(context, store)
         syncInternal()
     }
 

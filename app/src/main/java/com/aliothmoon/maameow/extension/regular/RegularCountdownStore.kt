@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
+import java.io.File
 
 /**
  * 定期除草默认定时策略与各模块倒计时任务的独立持久化仓库。
@@ -67,6 +68,9 @@ class RegularCountdownStore(
     @Volatile
     var onItemsChanged: ((List<RegularCountdownItem>) -> Unit)? = null
 
+    /** 策略时间变化后重挂独立切换闹钟，不依赖倒计时任务是否启用。 */
+    @Volatile var onPolicyChanged: (() -> Unit)? = null
+
     /** 暂停状态变更后通知调度器撤掉或重挂闹钟（并在恢复时立即触发已归零任务）。 */
     @Volatile
     var onPauseChanged: ((Boolean, List<RegularCountdownItem>) -> Unit)? = null
@@ -105,7 +109,37 @@ class RegularCountdownStore(
                 _policy.value = updated
                 persistPolicy(updated)
             }
+            onPolicyChanged?.invoke()
         }
+    }
+
+    /** 到点或冷启动时补齐最近一次切换，手动改选不会被相同事件覆盖。 */
+    suspend fun refreshCloseGameSchedule(nowMs: Long = System.currentTimeMillis()): RegularSchedulePolicy {
+        awaitLoaded()
+        return mutex.withLock {
+            val current = _policy.value
+            val zone = java.time.ZoneId.systemDefault()
+            val event = current.closeGameBoundaries(nowMs, zone).lastOrNull { it.first <= nowMs }
+                ?: return@withLock current
+            val key = "$zone:${event.first}:${event.second}"
+            if (current.closeGameAppliedBoundary == key) return@withLock current
+            val updated = current.copy(closeGameAfterTask = event.second, closeGameAppliedBoundary = key)
+            persistPolicy(updated)
+            _policy.value = updated
+            recordCloseGameSwitch(nowMs, updated)
+            updated
+        }
+    }
+
+    /** 保留有界的正式包切换证据，便于核对实际投递延迟与开关状态。 */
+    private fun recordCloseGameSwitch(now: Long, policy: RegularSchedulePolicy) {
+        runCatching {
+            val file = File(context.getExternalFilesDir(null) ?: context.filesDir,
+                "Maa/debug/regular_close_game.log")
+            file.parentFile?.mkdirs()
+            if (file.length() > 65_536L) file.writeText("")
+            file.appendText("actual=$now boundary=${policy.closeGameAppliedBoundary} checked=${policy.closeGameAfterTask}\n")
+        }.onFailure { Timber.w(it, "记录关闭游戏切换证据失败") }
     }
 
     /**

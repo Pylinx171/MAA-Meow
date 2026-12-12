@@ -62,6 +62,7 @@ class RegularCountdownExecutorTest {
         private fun bindStore() {
             every { store.items } returns items
             every { store.policy } returns policy
+            coEvery { store.refreshCloseGameSchedule(any()) } coAnswers { policy.value }
             every { store.isPaused } answers { MutableStateFlow(paused) }
             every { store.isCountdownExecuting } answers { executing }
             every { store.isCountdownExecuting = any() } answers { executing = firstArg() }
@@ -312,6 +313,21 @@ class RegularCountdownExecutorTest {
         val old = """{"id":"old","module":"RECRUIT","slotIndex":0,"triggerAtMs":1,"recordedAtMs":0}"""
         val item = com.aliothmoon.maameow.utils.JsonUtils.common.decodeFromString<RegularCountdownItem>(old)
         assertEquals("default", item.profileId)
+    }
+
+    /** 批次运行中跨过开关边界时，收尾只使用当前策略，覆盖两个方向。 */
+    @Test fun finishingBatchReadsLatestCloseGameState() = runTest {
+        for (initial in listOf(false, true)) {
+            val f = Fixture()
+            f.policy.value = f.policy.value.copy(closeGameAfterTask = initial)
+            f.items.value = listOf(f.item("RECRUIT_0"))
+            f.onStart = {
+                f.policy.value = f.policy.value.copy(closeGameAfterTask = !initial)
+                StartTaskChainUseCase.Result.SuccessWithoutCore(null)
+            }
+            f.executor().execute(RegularCountdownModule.RECRUIT, 0)
+            coVerify(exactly = if (initial) 0 else 1) { f.composition.closeGame(any()) }
+        }
     }
 
 }

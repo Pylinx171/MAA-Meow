@@ -42,9 +42,6 @@ object UiUsageConstants {
         "琴柳", "承曦格雷伊", "温蒂", "槐琥", "至简", "旅骨",
     )
 
-    /** 与 core DefaultFiammettaTargets 一致 */
-    val defaultFiammettaTargets = listOf("清流", "可露希尔", "但书")
-
     /** 与 core MaxConfiguredTargets 一致 */
     const val MAX_FIAMMETTA_TARGETS = 3
 

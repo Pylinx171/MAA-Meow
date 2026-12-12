@@ -1,6 +1,8 @@
 package com.aliothmoon.maameow.extension.regular
 
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * 定期除草的默认定时触发策略，对应「开始唤醒」下方的三组配置（触发时 / 运行期间 / 结束后）。
@@ -22,9 +24,32 @@ data class RegularSchedulePolicy(
     val skipAutoSleepIfAwake: Boolean = false,
     /** 结束后：自然结束后关闭游戏（仅后台模式，全局开关优先） */
     val closeGameAfterTask: Boolean = false,
+    /** 每天按手机本地时间切换关闭游戏；同一时刻视为无效配置。 */
+    val closeGameEnableHour: Int = 23,
+    val closeGameEnableMinute: Int = 0,
+    val closeGameDisableHour: Int = 7,
+    val closeGameDisableMinute: Int = 0,
+    /** 最近应用的日界事件，允许手动勾选保持到下一个切换时刻。 */
+    val closeGameAppliedBoundary: String = "",
     /** 结束后：自然结束后退出 RemoteService 与应用 */
     val exitAppAfterTask: Boolean = false,
 )
+
+/** 生成前后相邻日的切换事件，按当地日历处理跨午夜和时区变更。 */
+internal fun RegularSchedulePolicy.closeGameBoundaries(
+    nowMs: Long, zone: ZoneId = ZoneId.systemDefault(),
+): List<Pair<Long, Boolean>> {
+    val enable = closeGameEnableHour.coerceIn(0, 23) * 60 + closeGameEnableMinute.coerceIn(0, 59)
+    val disable = closeGameDisableHour.coerceIn(0, 23) * 60 + closeGameDisableMinute.coerceIn(0, 59)
+    if (enable == disable) return emptyList()
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    return (-1L..1L).flatMap { offset ->
+        listOf(enable to true, disable to false).map { (minute, checked) ->
+            today.plusDays(offset).atTime(minute / 60, minute % 60)
+                .atZone(zone).toInstant().toEpochMilli() to checked
+        }
+    }.sortedBy { it.first }
+}
 
 /** 支持倒计时自动触发的定期除草业务模块；不同模块之间相互独立，不共用 2 分钟等待策略。 */
 @Serializable
