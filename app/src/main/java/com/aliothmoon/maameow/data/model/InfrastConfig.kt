@@ -196,7 +196,7 @@ data class InfrastConfig(
      * 菲亚梅塔恢复目标，最多 3 个，core 取其中心情最低者，顺序无关
      * 仅 [fiammettaRecoveryEnabled] 开启时生效，可选值见 [UiUsageConstants.fiammettaTargetValues]
      */
-    val fiammettaTargets: List<String> = UiUsageConstants.defaultFiammettaTargets,
+    val fiammettaTargets: List<String> = emptyList(),
 
     /** 红松骑士团跨设施组合 */
     val usePinusSylvestris: Boolean = false,
@@ -248,7 +248,7 @@ data class InfrastConfig(
     val regularShiftEnabled: Boolean = false,
 
     /** 定期除草：每日定时换班小时（24 小时制 0..23） */
-    val regularShiftHour: Int = 8,
+    val regularShiftHour: Int = 15,
 
     /** 定期除草：每日定时换班分钟（0..59） */
     val regularShiftMinute: Int = 0,
@@ -273,7 +273,7 @@ data class InfrastConfig(
     val regularCluePollIntervalMinutes: Int = 180,
 
     /** 定期除草：每日开启线索交流小时（24 小时制 0..23） */
-    val regularClueExchangeHour: Int = 8,
+    val regularClueExchangeHour: Int = 7,
 
     /** 定期除草：每日开启线索交流分钟（0..59） */
     val regularClueExchangeMinute: Int = 0,
