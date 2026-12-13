@@ -26,9 +26,10 @@ class InfrastCrossFacilityParamsTest {
     )
 
     @Test
-    fun defaults_matchUpstream() {
+    fun defaults_keepTargetsUnselectedAndMatchUpstreamFlags() {
         val json = paramsOf(InfrastConfig())
-        assertEquals(listOf("清流", "可露希尔", "但书"), fiammettaTargetsOf(json))
+        // 干员由玩家选择；保留其他上游参数默认值。
+        assertTrue(fiammettaTargetsOf(json).isEmpty())
         // 上游 v6.17.0-beta.9 起菲亚梅塔恢复默认关闭
         assertFalse(json.getValue("fiammetta_recovery_enabled").jsonPrimitive.boolean)
         // 与 WPF InfrastTask.DormTrustEnabled 默认值对齐
@@ -166,7 +167,7 @@ class InfrastCrossFacilityParamsTest {
     }
 
     @Test
-    fun fiammettaTargetOptions_matchUpstreamAndContainDefaults() {
+    fun fiammettaTargetOptions_matchUpstreamAndStartUnselected() {
         assertEquals(
             listOf(
                 "清流", "可露希尔", "但书", "巫恋", "龙舌兰", "歌蕾蒂娅",
@@ -174,9 +175,7 @@ class InfrastCrossFacilityParamsTest {
             ),
             UiUsageConstants.fiammettaTargetValues,
         )
-        assertTrue(
-            UiUsageConstants.fiammettaTargetValues.containsAll(UiUsageConstants.defaultFiammettaTargets)
-        )
+        assertTrue(InfrastConfig().fiammettaTargets.isEmpty())
         assertEquals(3, UiUsageConstants.MAX_FIAMMETTA_TARGETS)
     }
 
