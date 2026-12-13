@@ -22,7 +22,7 @@ def replace_once(text, old, new, path):
 
 
 def plan_app(root):
-    """分段接入应用设置与任务参数，使用启动时捕获的配置档。"""
+    """仅接入一键长草的原基建面板；定期除草保留独立面板与配置。"""
     config_path = root / PACKAGE / "presentation/view/panel/ConfigurationPanel.kt"
     panel_path = root / PACKAGE / "presentation/view/panel/InfrastConfigPanel.kt"
     analyze_path = root / PACKAGE / "domain/usecase/AnalyzeTaskChainUseCase.kt"
@@ -39,8 +39,8 @@ def plan_app(root):
     changes = {}
     changes[config_path] = replace_once(
         config_path.read_text(),
-        "is InfrastConfig -> InfrastConfigPanel(\n                            config = cfg, onConfigChange = onConfigChange",
-        """is InfrastConfig -> InfrastConfigPanel(
+        "} else InfrastConfigPanel(\n                            config = cfg, onConfigChange = onConfigChange",
+        """} else InfrastConfigPanel(
                             config = cfg, onConfigChange = onConfigChange,
                             reciprocityTaskId = selectedNode.id, reciprocityClientType = clientType""",
         config_path,

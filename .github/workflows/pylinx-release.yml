@@ -241,6 +241,7 @@ jobs:
         env:
           CORE: ${{ needs.review.outputs.core }}
         run: |
+          python3 -m unittest discover -s extensions/clue-reciprocity/tests -v
           git clone --depth 1 --branch "$CORE" https://github.com/MaaAssistantArknights/MaaAssistantArknights.git "$CORE_TREE"
           test "$(git -C "$CORE_TREE" rev-parse HEAD)" = "$(jq -er .coreCommit "$PLAN")"
           git -C "$CORE_TREE" submodule update --init --depth 1 src/MaaUtils
