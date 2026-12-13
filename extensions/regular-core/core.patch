@@ -1,0 +1,1086 @@
+--- a/src/MaaCore/Task/Infrast/InfrastDormTask.cpp
++++ b/src/MaaCore/Task/Infrast/InfrastDormTask.cpp
+@@ -40,14 +40,18 @@
+ constexpr size_t ActiveFacilityNumberLength = 4;
+ }
+ 
+-std::vector<std::string> asst::infrast::normalize_fiammetta_targets(const std::vector<std::string>& configured)
++std::vector<std::string> asst::infrast::normalize_fiammetta_targets(
++    const std::vector<std::string>& configured,
++    bool allow_any)
+ {
+     std::vector<std::string> result;
+     result.reserve(MaxConfiguredTargets);
+     auto append = [&](const auto& source) {
+         for (const std::string_view name : source) {
+-            if (std::ranges::find(SupportedFiammettaTargets, name) == SupportedFiammettaTargets.end() ||
+-                fiammetta_target_id(name).empty() || std::ranges::find(result, name) != result.end()) {
++            const bool in_allowlist =
++                allow_any || std::ranges::find(SupportedFiammettaTargets, name) != SupportedFiammettaTargets.end();
++            if (!in_allowlist || fiammetta_target_id(name).empty() ||
++                std::ranges::find(result, name) != result.end()) {
+                 continue;
+             }
+             result.emplace_back(name);
+@@ -62,7 +66,7 @@
+     else {
+         append(configured);
+     }
+-    if (result.empty()) {
++    if (result.empty() && !allow_any) {
+         append(DefaultFiammettaTargets);
+     }
+     return result;
+@@ -77,13 +81,15 @@
+ std::optional<size_t> asst::infrast::find_fiammetta_target(
+     const std::vector<DormSelectionCandidate>& first_page,
+     const std::vector<std::string>& fiammetta_targets,
+-    double mood_threshold)
+-{
+-    const auto normalized_targets = normalize_fiammetta_targets(fiammetta_targets);
++    double mood_threshold,
++    bool allow_any,
++    bool allow_selected)
++{
++    const auto normalized_targets = normalize_fiammetta_targets(fiammetta_targets, allow_any);
+     std::optional<size_t> result;
+     for (size_t index = 0; index < first_page.size(); ++index) {
+         const auto& candidate = first_page[index];
+-        if (candidate.selected || !candidate.available || candidate.mood_ratio >= mood_threshold ||
++        if ((!allow_selected && candidate.selected) || !candidate.available || candidate.mood_ratio >= mood_threshold ||
+             std::ranges::find(normalized_targets, candidate.name) == normalized_targets.end()) {
+             continue;
+         }
+@@ -94,15 +100,17 @@
+     return result;
+ }
+ 
+-std::optional<size_t> asst::infrast::find_full_mood_fiammetta(const std::vector<DormSelectionCandidate>& first_page)
++std::optional<size_t> asst::infrast::find_full_mood_fiammetta(
++    const std::vector<DormSelectionCandidate>& first_page,
++    bool allow_selected)
+ {
+     const auto& fiammetta_id_opt = BattleData.get_first_id(battle::Role::Sniper, "菲亚梅塔");
+     if (!fiammetta_id_opt) {
+         return std::nullopt;
+     }
+     const auto iter = std::ranges::find_if(first_page, [&](const DormSelectionCandidate& candidate) {
+-        return !candidate.selected && candidate.available && candidate.operator_id == *fiammetta_id_opt &&
+-               candidate.mood_ratio >= FullMoodThreshold;
++        return (allow_selected || !candidate.selected) && candidate.available &&
++               candidate.operator_id == *fiammetta_id_opt && candidate.mood_ratio >= FullMoodThreshold;
+     });
+     return iter == first_page.end()
+                ? std::nullopt
+@@ -137,6 +145,10 @@
+ {
+     if (m_cur_facility_index == 0) {
+         m_fiammetta_checked = false;
++        m_fiammetta_paired = false;
++    }
++    if (m_preferred_dorm_index > 0) {
++        m_cur_facility_index = std::clamp(m_preferred_dorm_index - 1, 0, m_max_num_of_dorm - 1);
+     }
+     // 空房间数组时整设施保持原样，不进任何宿舍；
+     // skip 与空意图不在设施入口判定，留在循环内进设施前按时序消费
+@@ -515,23 +527,33 @@
+     }
+ 
+     // 先确认配对二人都在场，任一不在场直接结束；都在场才清空保存重进点选。
++    // 清空前宿舍内既有驻守干员处于已选中状态，在场确认阶段需放行 allow_selected = true。
+     m_fiammetta_checked = true;
+     std::vector<infrast::Oper> target_opers;
+-    const DetectResult target_detect = detect_fiammetta_target(target_opers);
++    int target_swipes = 0;
++    const DetectResult target_detect = detect_fiammetta_target_with_swipe(target_opers, true, &target_swipes);
++    // 切换排序标签或退出前先滑回列表最左侧，避免第 1 页干员被滚出视野
++    if (target_swipes > 0) {
++        swipe_to_the_left_of_operlist(target_swipes + 1);
++    }
+     if (target_detect != DetectResult::Found) {
+         return target_detect == DetectResult::Error ? FiammettaSelectionResult::Error
+                                                     : FiammettaSelectionResult::NotFound;
+     }
+ 
+-    // 菲亚梅塔只在满心情时技能才有作用，按技能排序必然在第一页。
++    // 菲亚梅塔只在满心情时技能才有作用，按技能排序优先在第 1 页查找，未命中时再向后兜底翻页。
+     if (!ProcessTask(*this, { "InfrastOperListTabSkillUnClicked" }).run()) {
+         return FiammettaSelectionResult::Error;
+     }
+     std::vector<infrast::Oper> fiammetta_opers;
+-    const DetectResult fiammetta_detect = detect_full_mood_fiammetta(fiammetta_opers);
++    int fiammetta_swipes = 0;
++    const DetectResult fiammetta_detect = detect_full_mood_fiammetta_with_swipe(fiammetta_opers, true, &fiammetta_swipes);
+     if (fiammetta_detect != DetectResult::Found) {
++        if (fiammetta_swipes > 0) {
++            swipe_to_the_left_of_operlist(fiammetta_swipes + 1);
++        }
+         if (fiammetta_detect == DetectResult::NotFound) {
+-            Log.warn("full-mood Fiammetta was not found on the first page");
++            Log.warn("full-mood Fiammetta was not found after swiping pages");
+         }
+         if (!switch_to_low_mood_sort()) {
+             return FiammettaSelectionResult::Error;
+@@ -558,16 +580,23 @@
+ 
+     // 点选顺序决定进驻顺序，菲亚梅塔必须在目标后一位。
+     target_opers.clear();
+-    if (detect_fiammetta_target(target_opers) != DetectResult::Found) {
++    target_swipes = 0;
++    if (detect_fiammetta_target_with_swipe(target_opers, false, &target_swipes) != DetectResult::Found) {
++        if (target_swipes > 0) {
++            swipe_to_the_left_of_operlist(target_swipes + 1);
++        }
+         return FiammettaSelectionResult::Error;
+     }
+     ctrler()->click(target_opers.front().rect);
++    if (target_swipes > 0) {
++        swipe_to_the_left_of_operlist(target_swipes + 1);
++    }
+     if (!ProcessTask(*this, { "InfrastOperListTabSkillUnClicked" }).run()) {
+         discard_pending_selection();
+         return FiammettaSelectionResult::Error;
+     }
+     fiammetta_opers.clear();
+-    if (detect_full_mood_fiammetta(fiammetta_opers) != DetectResult::Found) {
++    if (detect_full_mood_fiammetta_with_swipe(fiammetta_opers, false) != DetectResult::Found) {
+         discard_pending_selection();
+         return FiammettaSelectionResult::Error;
+     }
+@@ -576,10 +605,57 @@
+     if (id_opt) {
+         stage_operator_selection(*id_opt);
+     }
++    m_fiammetta_paired = true;
+     return FiammettaSelectionResult::Selected;
+ }
+ 
+-asst::InfrastDormTask::DetectResult asst::InfrastDormTask::detect_fiammetta_target(std::vector<infrast::Oper>& opers)
++asst::InfrastDormTask& asst::InfrastDormTask::set_fiammetta_allow_any_target(bool enabled) noexcept
++{
++    m_fiammetta_allow_any_target = enabled;
++    return *this;
++}
++
++asst::InfrastDormTask& asst::InfrastDormTask::set_preferred_dorm_index(int index) noexcept
++{
++    m_preferred_dorm_index = index;
++    return *this;
++}
++
++asst::InfrastDormTask::DetectResult asst::InfrastDormTask::detect_fiammetta_target_with_swipe(
++    std::vector<infrast::Oper>& opers,
++    bool allow_selected,
++    int* out_swiped_pages)
++{
++    int swiped_pages = 0;
++    const DetectResult first = detect_fiammetta_target(opers, allow_selected);
++    if (first != DetectResult::NotFound || !m_fiammetta_allow_any_target) {
++        if (out_swiped_pages != nullptr) {
++            *out_swiped_pages = swiped_pages;
++        }
++        return first;
++    }
++    // 定期除草指定干员可能不在低心情第一页，最多向后翻 4 页定位
++    for (int page = 0; page < 4 && !need_exit(); ++page) {
++        swipe_of_operlist();
++        ++swiped_pages;
++        opers.clear();
++        const DetectResult res = detect_fiammetta_target(opers, allow_selected);
++        if (res != DetectResult::NotFound) {
++            if (out_swiped_pages != nullptr) {
++                *out_swiped_pages = swiped_pages;
++            }
++            return res;
++        }
++    }
++    if (out_swiped_pages != nullptr) {
++        *out_swiped_pages = swiped_pages;
++    }
++    return DetectResult::NotFound;
++}
++
++asst::InfrastDormTask::DetectResult asst::InfrastDormTask::detect_fiammetta_target(
++    std::vector<infrast::Oper>& opers,
++    bool allow_selected)
+ {
+     // 只识别当前第一页：恢复目标按低心情升序必然落在第一页。
+     InfrastOperImageAnalyzer analyzer(ctrler()->get_image());
+@@ -601,7 +677,7 @@
+             // 菲亚梅塔目标可能正在其他设施工作，识别阶段仍应允许将其选中。
+             .available = true,
+         };
+-        if (!candidate.selected && candidate.available && candidate.mood_ratio < m_mood_threshold) {
++        if ((allow_selected || !candidate.selected) && candidate.available && candidate.mood_ratio < m_mood_threshold) {
+             RegionOCRer name_analyzer(oper.name_img);
+             name_analyzer.set_replace(
+                 Task.get<OcrTaskInfo>("CharsNameOcrReplace")->replace_map,
+@@ -613,7 +689,8 @@
+         candidates.emplace_back(std::move(candidate));
+     }
+ 
+-    const auto target_index = infrast::find_fiammetta_target(candidates, m_fiammetta_targets, m_mood_threshold);
++    const auto target_index = infrast::find_fiammetta_target(
++        candidates, m_fiammetta_targets, m_mood_threshold, m_fiammetta_allow_any_target, allow_selected);
+     if (!target_index) {
+         return DetectResult::NotFound;
+     }
+@@ -622,7 +699,9 @@
+     return DetectResult::Found;
+ }
+ 
+-asst::InfrastDormTask::DetectResult asst::InfrastDormTask::detect_full_mood_fiammetta(std::vector<infrast::Oper>& opers)
++asst::InfrastDormTask::DetectResult asst::InfrastDormTask::detect_full_mood_fiammetta(
++    std::vector<infrast::Oper>& opers,
++    bool allow_selected)
+ {
+     // 只识别当前第一页：满心情菲亚梅塔按技能排序必然落在第一页。
+     InfrastOperImageAnalyzer analyzer(ctrler()->get_image());
+@@ -647,13 +726,45 @@
+             });
+     }
+ 
+-    const auto fiammetta_index = infrast::find_full_mood_fiammetta(candidates);
++    const auto fiammetta_index = infrast::find_full_mood_fiammetta(candidates, allow_selected);
+     if (!fiammetta_index) {
+         return DetectResult::NotFound;
+     }
+     // 把命中的干员挪到首位，供调用方直接点选。
+     std::swap(opers.front(), opers[*fiammetta_index]);
+     return DetectResult::Found;
++}
++
++asst::InfrastDormTask::DetectResult asst::InfrastDormTask::detect_full_mood_fiammetta_with_swipe(
++    std::vector<infrast::Oper>& opers,
++    bool allow_selected,
++    int* out_swiped_pages)
++{
++    int swiped_pages = 0;
++    const DetectResult first = detect_full_mood_fiammetta(opers, allow_selected);
++    if (first != DetectResult::NotFound) {
++        if (out_swiped_pages != nullptr) {
++            *out_swiped_pages = swiped_pages;
++        }
++        return first;
++    }
++    // 技能排序下若满心情菲亚梅塔被挤出首屏，最多向后翻 2 页兜底查找
++    for (int page = 0; page < 2 && !need_exit(); ++page) {
++        swipe_of_operlist();
++        ++swiped_pages;
++        opers.clear();
++        const DetectResult res = detect_full_mood_fiammetta(opers, allow_selected);
++        if (res != DetectResult::NotFound) {
++            if (out_swiped_pages != nullptr) {
++                *out_swiped_pages = swiped_pages;
++            }
++            return res;
++        }
++    }
++    if (out_swiped_pages != nullptr) {
++        *out_swiped_pages = swiped_pages;
++    }
++    return DetectResult::NotFound;
+ }
+ 
+ bool asst::InfrastDormTask::restore_list_sort_for_selection_phase(asst::infrast::CustomRoomConfig const& room_config)
+--- a/src/MaaCore/Task/Infrast/InfrastDormTask.h
++++ b/src/MaaCore/Task/Infrast/InfrastDormTask.h
+@@ -21,16 +21,22 @@
+     bool available = true;
+ };
+ 
+-std::vector<std::string> normalize_fiammetta_targets(const std::vector<std::string>& configured);
++std::vector<std::string> normalize_fiammetta_targets(
++    const std::vector<std::string>& configured,
++    bool allow_any = false);
+ 
+ std::string fiammetta_target_id(std::string_view name);
+ 
+ std::optional<size_t> find_fiammetta_target(
+     const std::vector<DormSelectionCandidate>& first_page,
+     const std::vector<std::string>& fiammetta_targets,
+-    double mood_threshold);
++    double mood_threshold,
++    bool allow_any = false,
++    bool allow_selected = false);
+ 
+-std::optional<size_t> find_full_mood_fiammetta(const std::vector<DormSelectionCandidate>& first_page);
++std::optional<size_t> find_full_mood_fiammetta(
++    const std::vector<DormSelectionCandidate>& first_page,
++    bool allow_selected = false);
+ } // namespace infrast
+ 
+ class InfrastDormTask final : public InfrastProductionTask
+@@ -45,6 +51,9 @@
+     InfrastDormTask& set_trust_enabled(bool trust_autofill_enabled) noexcept;
+     InfrastDormTask& set_prepare_phase(bool enabled) noexcept;
+     InfrastDormTask& set_fiammetta_targets(std::vector<std::string> targets) noexcept;
++    InfrastDormTask& set_fiammetta_allow_any_target(bool enabled) noexcept;
++    InfrastDormTask& set_preferred_dorm_index(int index) noexcept;
++    bool fiammetta_paired() const noexcept { return m_fiammetta_paired; }
+ 
+ private:
+     enum class FiammettaSelectionResult
+@@ -71,8 +80,16 @@
+     bool run_fiammetta_preparation();
+     FiammettaSelectionResult try_select_fiammetta_pair();
+     // 识别当前排序第一页的配对干员；命中者挪到 opers 首位供点选。
+-    DetectResult detect_fiammetta_target(std::vector<infrast::Oper>& opers);
+-    DetectResult detect_full_mood_fiammetta(std::vector<infrast::Oper>& opers);
++    DetectResult detect_fiammetta_target(std::vector<infrast::Oper>& opers, bool allow_selected = false);
++    DetectResult detect_fiammetta_target_with_swipe(
++        std::vector<infrast::Oper>& opers,
++        bool allow_selected = false,
++        int* out_swiped_pages = nullptr);
++    DetectResult detect_full_mood_fiammetta(std::vector<infrast::Oper>& opers, bool allow_selected = false);
++    DetectResult detect_full_mood_fiammetta_with_swipe(
++        std::vector<infrast::Oper>& opers,
++        bool allow_selected = false,
++        int* out_swiped_pages = nullptr);
+     bool restore_list_sort_for_selection_phase(asst::infrast::CustomRoomConfig const& room_config);
+     bool switch_to_mood_sort();
+     bool switch_to_skill_sort();
+@@ -96,6 +113,9 @@
+     SelectionPhase m_selection_phase = SelectionPhase::LowMood;
+     bool m_prepare_phase = false;
+     bool m_fiammetta_checked = false;
++    bool m_fiammetta_allow_any_target = false;
++    bool m_fiammetta_paired = false;
++    int m_preferred_dorm_index = 0;
+     std::vector<std::string> m_fiammetta_targets;
+ };
+ } // namespace asst
+--- a/src/MaaCore/Task/Infrast/InfrastProductionTask.cpp
++++ b/src/MaaCore/Task/Infrast/InfrastProductionTask.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cctype>
+ #include <ranges>
+ 
+ #include <calculator/calculator.hpp>
+@@ -52,6 +53,9 @@
+     {
+         json::value callback_info = basic_info_with_what("ProductOfFacility");
+         callback_info["details"]["product"] = m_product;
++        // 将产物绑定到设施序号，Android 按房间保存而非按最后一次回调猜测。
++        callback_info["details"]["facility"] = facility_name();
++        callback_info["details"]["index"] = m_cur_facility_index;
+         // 该回调注册了插件 DronesForShamareTaskPlugin
+         callback(AsstMsg::SubTaskExtraInfo, callback_info);
+     }
+@@ -309,6 +313,7 @@
+         if (!rect_move.empty()) {
+             add_button = add_button.move(rect_move);
+         }
++        m_cur_add_button = add_button;
+ 
+         MultiMatcher locked_analyzer(image);
+         locked_analyzer.set_task_info("InfrastOperLocked" + facility_name());
+@@ -1212,10 +1217,70 @@
+     return task_temp.run();
+ }
+ 
++bool asst::InfrastProductionTask::verify_current_room_primary_ops()
++{
++    if (m_drone_primary_ops.empty()) {
++        return true;
++    }
++    if (m_cur_add_button.empty()) {
++        LogInfo << "未找到干员列表入口，跳过无人机加速";
++        return false;
++    }
++    ctrler()->click(m_cur_add_button);
++    sleep(1200);
++
++    InfrastOperImageAnalyzer analyzer(ctrler()->get_image());
++    analyzer.set_to_be_calced(InfrastOperImageAnalyzer::ToBeCalced::All);
++    analyzer.set_facility(facility_name());
++    std::vector<std::string> on_duty_names;
++    if (analyzer.analyze()) {
++        const auto replace_info = Task.get<OcrTaskInfo>("CharsNameOcrReplace");
++        for (const auto& oper : analyzer.get_result()) {
++            if (!oper.selected) continue;
++            RegionOCRer name_analyzer(oper.name_img);
++            if (replace_info) {
++                name_analyzer.set_replace(replace_info->replace_map, replace_info->replace_full);
++            }
++            if (auto name = name_analyzer.analyze(); name && !name->text.empty()) {
++                on_duty_names.emplace_back(name->text);
++            }
++        }
++    }
++    // 仅单次点击左上角返回键退回当前设施生产详情页，避免 Infrast@ReturnButton 连点退回基建主页
++    ctrler()->click(Rect { 50, 22, 70, 30 });
++    sleep(1200);
++
++    auto strip_spaces = [](std::string s) {
++        std::erase_if(s, [](unsigned char ch) { return std::isspace(ch) != 0; });
++        return s;
++    };
++    size_t matched = 0;
++    for (const auto& expected : m_drone_primary_ops) {
++        const auto ce = strip_spaces(expected);
++        if (ce.empty()) continue;
++        if (std::ranges::any_of(on_duty_names, [&](const std::string& actual) {
++                const auto ca = strip_spaces(actual);
++                return ca == ce || ca.find(ce) != std::string::npos || ce.find(ca) != std::string::npos;
++            })) {
++            ++matched;
++        }
++    }
++    const size_t required = std::min<size_t>(2, m_drone_primary_ops.size());
++    if (matched >= required) {
++        LogInfo << "核对主力一队在岗成功（命中 " << matched << "/" << required << "），准备无人机加速";
++        return true;
++    }
++    LogInfo << "当前非主力一队在岗（命中 " << matched << "/" << required << "），跳过无人机加速";
++    return false;
++}
++
+ bool asst::InfrastProductionTask::try_use_custom_post_drone()
+ {
+     if (m_is_use_drones_from_custom && m_custom_drones_config.order == infrast::CustomDronesConfig::Order::Post &&
+         m_custom_drones_config.index == m_cur_facility_index) {
++        if (!m_drone_primary_ops.empty() && !verify_current_room_primary_ops()) {
++            return false;
++        }
+         return use_drone();
+     }
+     return false;
+--- a/src/MaaCore/Task/Infrast/InfrastProductionTask.h
++++ b/src/MaaCore/Task/Infrast/InfrastProductionTask.h
+@@ -18,6 +18,7 @@
+     std::string get_drones_usage_from_params() const noexcept;
+     void set_custom_drones_config(infrast::CustomDronesConfig drones_config);
+     void clear_custom_drones_config();
++    void set_drone_primary_ops(std::vector<std::string> ops) { m_drone_primary_ops = std::move(ops); }
+ 
+     void set_skip_shift(bool skip) noexcept { m_skip_shift = skip; }
+ 
+@@ -44,6 +45,8 @@
+     bool opers_choose();
+     size_t select_abyssal_hunters(const std::vector<std::string>& operator_ids);
+     bool use_drone();
++    // 核对当前房间在岗干员是否包含预设主力一队成员
++    bool verify_current_room_primary_ops();
+     // 空意图/编组失败保持原样的房间仍执行 Post 无人机，无人机不改变人员配置
+     bool try_use_custom_post_drone();
+     void set_product(std::string product_name) noexcept;
+@@ -60,6 +63,8 @@
+     // 来自自定义基建配置的无人机使用参数
+     bool m_is_use_drones_from_custom = false;
+     infrast::CustomDronesConfig m_custom_drones_config;
++    std::vector<std::string> m_drone_primary_ops;
++    Rect m_cur_add_button;
+     bool m_skip_shift = false;
+     bool m_pinus_sylvestris_enabled = false;
+     bool m_perception_information_enabled = false;
+--- a/src/MaaCore/Task/Infrast/InfrastReceptionTask.cpp
++++ b/src/MaaCore/Task/Infrast/InfrastReceptionTask.cpp
+@@ -38,7 +38,15 @@
+             m_clue_reciprocity_key,
+             m_clue_reciprocity_client,
+             m_clue_reciprocity_epoch,
+-            [this] { return get_self_clue(); });
++            [this] { return get_self_clue(); },
++            m_clue_reciprocity_allow_unlock,
++            [this](int clue, const std::string& recipient, std::string_view mode) {
++                json::value info = basic_info_with_what("ClueReciprocitySent");
++                info["details"]["clue"] = clue;
++                info["details"]["recipient"] = recipient;
++                info["details"]["mode"] = std::string(mode);
++                callback(AsstMsg::SubTaskExtraInfo, info);
++            });
+         if (need_exit()) {
+             return false;
+         }
+--- a/src/MaaCore/Task/Infrast/InfrastReceptionTask.h
++++ b/src/MaaCore/Task/Infrast/InfrastReceptionTask.h
+@@ -17,11 +17,12 @@
+ 
+     void set_send_clue(bool value) noexcept { m_send_clue = value; }
+ 
+-    void set_clue_reciprocity_config(std::string key, std::string client, long long epoch)
++    void set_clue_reciprocity_config(std::string key, std::string client, long long epoch, bool allow_unlock = true)
+     {
+         m_clue_reciprocity_key = std::move(key);
+         m_clue_reciprocity_client = std::move(client);
+         m_clue_reciprocity_epoch = epoch;
++        m_clue_reciprocity_allow_unlock = allow_unlock;
+     }
+ 
+ protected:
+@@ -49,6 +50,7 @@
+     std::string m_clue_reciprocity_key;
+     std::string m_clue_reciprocity_client;
+     long long m_clue_reciprocity_epoch = 0;
++    bool m_clue_reciprocity_allow_unlock = true;
+     bool m_receive_message_board = true;
+     bool m_enable_clue_exchange = true;
+     bool m_send_clue = true;
+--- a/src/MaaCore/Task/Interface/InfrastTask.cpp
++++ b/src/MaaCore/Task/Interface/InfrastTask.cpp
+@@ -14,6 +14,8 @@
+ #include "Task/Infrast/InfrastProcessingTask.h"
+ #include "Task/Infrast/InfrastReceptionTask.h"
+ #include "Task/Infrast/Pylinx/ClueReciprocityPlayerStore.h"
++#include "Task/Infrast/Pylinx/InfrastScheduledShiftTask.h"
++#include "Task/Infrast/Pylinx/InfrastTeamScanTask.h"
+ #include "Task/Infrast/InfrastRecycleTask.h"
+ #include "Task/Infrast/InfrastRewardRecycleProductTaskPlugin.h"
+ #include "Task/Infrast/InfrastTradeTask.h"
+@@ -79,12 +81,246 @@
+     // 上一轮已进驻的编组本轮将永远匹配不到；写入空集让首个编组房间重新收集。
+     // 默认模式（无编组）不读该键，无条件清空无影响
+     status()->set_str(Status::InfrastAvailableOpersForGroup, json::array().dumps());
+-    return InterfaceTask::run();
++    return finish_regular_infrast(InterfaceTask::run());
++}
++
++/** 仅封装宿舍补位原调用序列，仍使用未进驻筛选避免抽走在岗干员。 */
++void asst::InfrastTask::fill_regular_dorm_slots()
++{
++    m_task_data = std::make_shared<infrast::TaskData>();
++    m_info_task_ptr->set_task_data(m_task_data);
++    m_dorm_task_ptr_post->set_task_data(m_task_data);
++    m_dorm_task_ptr_post->set_default_mode(true);
++    m_dorm_task_ptr_post->set_mood_threshold(1.0);
++    m_dorm_task_ptr_post->set_notstationed_enabled(true);
++    m_dorm_task_ptr_post->set_trust_enabled(true);
++    m_info_task_ptr->run();
++    m_dorm_task_ptr_post->run();
++}
++
++/** 收菜后的队列轮换与完成通知保持原顺序。 */
++void asst::InfrastTask::finish_regular_harvest()
++{
++    if (pylinx::InfrastScheduledShiftTask(*this).handle_harvest_queue_rotation_and_rest() && !need_exit()) {
++        // 队列轮换后宿舍可能出现空缺，复用默认宿舍补满任务用空闲干员填满
++        fill_regular_dorm_slots();
++        callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("RegularHarvestQueueRotated"));
++    }
++    // 一键收菜完成后通知 Android 端写入下一轮轮询倒计时
++    json::value info = basic_info_with_what("RegularInfrastHarvestDone");
++    info["details"]["harvest_only"] = true;
++    callback(AsstMsg::SubTaskExtraInfo, info);
++
++}
++
++/** 入口只委托既有模式收尾，不把定期状态机堆入上游 run。 */
++bool asst::InfrastTask::finish_regular_infrast(bool ok)
++{
++    if (m_harvest_only && ok) finish_regular_harvest();
++    if (m_scan_teams && ok) {
++        // 队伍识别模式：扫描编辑队列与非工作区宿舍后回传 Android 持久化
++        json::value scan_details;
++        if (pylinx::InfrastTeamScanTask(*this).run(scan_details)) {
++            json::value info = basic_info_with_what("RegularInfrastTeamsScanned");
++            info["details"] = std::move(scan_details);
++            callback(AsstMsg::SubTaskExtraInfo, info);
++        } else {
++            return false;
++        }
++    }
++    if (ok && (m_scan_teams || m_scheduled_shift_mode == "scan_drone_products")) {
++        return scan_drone_products();
++    }
++    if (m_scheduled_shift_mode == "fiammetta_swap" && ok) {
++        return run_regular_fiammetta_swap();
++    }
++    if (m_scheduled_shift_mode == "clue_reciprocity") {
++        // 定期除草独立礼尚往来模式完成后通知 Android 端重排轮询与线索交流倒计时
++        json::value info = basic_info_with_what("RegularClueReciprocityDone");
++        info["details"]["allow_unlock"] = m_scheduled_shift_params.get("clue_reciprocity_allow_unlock", false);
++        info["details"]["ok"] = ok;
++        callback(AsstMsg::SubTaskExtraInfo, info);
++        return ok;
++    }
++    if (m_scheduled_shift_mode == "secondary_shift" && ok) {
++        json::value shift_details;
++        bool need_dorm_fill = false;
++        if (pylinx::InfrastScheduledShiftTask(*this).run(m_scheduled_shift_params, shift_details, need_dorm_fill)) {
++            json::value info = basic_info_with_what("RegularSecondaryShiftDone");
++            info["details"] = std::move(shift_details);
++            callback(AsstMsg::SubTaskExtraInfo, info);
++            return true;
++        }
++        return false;
++    }
++    if (!m_scheduled_shift_mode.empty() && ok) {
++        // 定时换班模式：执行一二队切换与宿舍扫描，并在存在空位时复用宿舍补满任务
++        json::value shift_details;
++        bool need_dorm_fill = false;
++        if (pylinx::InfrastScheduledShiftTask(*this).run(m_scheduled_shift_params, shift_details, need_dorm_fill)) {
++            json::value info = basic_info_with_what("RegularInfrastShiftResult");
++            info["details"] = std::move(shift_details);
++            callback(AsstMsg::SubTaskExtraInfo, info);
++            if (need_dorm_fill && !need_exit()) {
++                fill_regular_dorm_slots();
++            }
++        } else {
++            return false;
++        }
++    }
++    return ok;
++}
++
++bool asst::InfrastTask::run_regular_fiammetta_swap()
++{
++    const std::string target_op = m_scheduled_shift_params.get("target_operator", std::string {});
++    const int dorm_count = std::clamp(m_scheduled_shift_params.get("dorm_count", 4), 1, 4);
++    pylinx::InfrastScheduledShiftTask::TargetRoom target_room;
++    if (const auto room_opt = m_scheduled_shift_params.find<json::object>("target_room")) {
++        target_room.room_key = room_opt->get("room_key", std::string {});
++        target_room.display_name = room_opt->get("display_name", std::string {});
++        target_room.primary_queue = room_opt->get("primary_queue", 0);
++        target_room.secondary_queue = room_opt->get("secondary_queue", 0);
++    }
++    auto emit = [&](const std::string& status, int rest_sec) {
++        json::value info = basic_info_with_what("RegularFiammettaSwapResult");
++        info["details"]["status"] = status;
++        info["details"]["target_operator"] = target_op;
++        info["details"]["fiammetta_rest_seconds"] = rest_sec;
++        callback(AsstMsg::SubTaskExtraInfo, info);
++    };
++    pylinx::InfrastScheduledShiftTask helper(*this);
++    const auto pre = helper.scan_dorm_status_for_fiammetta(dorm_count);
++    if (pre.fiammetta_rest_seconds > 0) {
++        emit("resting", pre.fiammetta_rest_seconds);
++        return true;
++    }
++    if (!pre.has_available_slot()) {
++        emit("dorm_full", 0);
++        return true;
++    }
++    m_task_data = std::make_shared<infrast::TaskData>();
++    m_info_task_ptr->set_task_data(m_task_data);
++    m_dorm_task_ptr->set_task_data(m_task_data);
++    m_dorm_task_ptr->set_default_mode(true);
++    m_dorm_task_ptr->set_prepare_phase(true);
++    m_dorm_task_ptr->set_mood_threshold(1.0);
++    m_dorm_task_ptr->set_fiammetta_allow_any_target(true);
++    m_dorm_task_ptr->set_preferred_dorm_index(pre.preferred_dorm_index);
++    m_dorm_task_ptr->set_fiammetta_targets({ target_op });
++    m_info_task_ptr->run();
++    m_dorm_task_ptr->run();
++    if (!m_dorm_task_ptr->fiammetta_paired()) {
++        emit("not_found", 0);
++        return true;
++    }
++    if (!target_room.room_key.empty() && !need_exit()) {
++        helper.reapply_room_queue(target_room);
++    }
++    if (!need_exit()) {
++        // 清空末间宿舍后点击基建主页铃铛「干员休整」，让被撤出的未满心情干员自动回宿舍
++        helper.wait_bell_and_rest_operators(6);
++    }
++    const auto post = helper.scan_dorm_status_for_fiammetta(dorm_count);
++    if (!need_exit()) {
++        // 换完心情并回岗后，统一用非队列/未进驻干员填满宿舍剩余空位
++        fill_regular_dorm_slots();
++    }
++    emit("swapped", post.fiammetta_rest_seconds);
++    return true;
++}
++// 队伍扫描结束或按钮轻量扫描都复用同一产物识别路径，避免触碰历史排班配置。
++bool asst::InfrastTask::scan_drone_products()
++{
++    auto data = std::make_shared<infrast::TaskData>();
++    const std::vector<std::shared_ptr<InfrastProductionTask>> tasks = {
++        std::make_shared<InfrastTradeTask>(m_callback, m_inst, TaskType),
++        std::make_shared<InfrastMfgTask>(m_callback, m_inst, TaskType)
++    };
++    for (const auto& task : tasks) {
++        if (need_exit()) return false;
++        // 每种设施从基建总览进入；不挂换产物/补源石/巫恋等消耗插件。
++        if (!m_infrast_begin_task_ptr->run()) return false;
++        task->set_task_data(data);
++        task->set_default_mode(true);
++        task->set_inspect_only(true);
++        task->set_ignore_error(true);
++        task->run();
++    }
++    return !need_exit() && m_infrast_begin_task_ptr->run();
+ }
+ 
+ bool asst::InfrastTask::set_params(const json::value& params)
+ {
+     LogTraceFunction;
++
++    m_harvest_only = params.get("harvest_only", false);
++    m_scan_teams = params.get("scan_teams", false);
++    m_scheduled_shift_mode = params.get("scheduled_shift_mode", std::string {});
++    m_scheduled_shift_params = params;
++    m_scheduled_shift_params["mode"] = m_scheduled_shift_mode;
++    if (!m_running && (m_harvest_only || m_scan_teams || !m_scheduled_shift_mode.empty())) {
++        if (m_scheduled_shift_mode == "clue_reciprocity") {
++            // 定期除草独立礼尚往来：进入基建捕获真实玩家 ID，再进会客室执行礼尚往来（不触碰设施换班）
++            m_task_data = std::make_shared<infrast::TaskData>();
++            m_reception_task_ptr->set_task_data(m_task_data);
++            m_reception_task_ptr->set_default_mode(true);
++            m_reception_task_ptr->set_skip_shift(true);
++            m_reception_task_ptr->set_receive_message_board(true);
++            m_reception_task_ptr->set_enable_clue_exchange(false);
++            m_reception_task_ptr->set_send_clue(false);
++            m_reception_task_ptr->set_clue_reciprocity_config(
++                params.get("reception_clue_reciprocity", std::string {}),
++                params.get("reception_clue_reciprocity_client", std::string {}),
++                params.get("reception_clue_reciprocity_epoch", 0LL),
++                params.get("clue_reciprocity_allow_unlock", false));
++            m_subtasks.clear();
++            m_subtasks.emplace_back(m_infrast_begin_task_ptr);
++            m_subtasks.emplace_back(m_reception_task_ptr);
++            m_subtasks.emplace_back(m_infrast_begin_task_ptr);
++            return true;
++        }
++        // 轻量模式复用 InfrastBegin，跳过传统换班子任务；若携带 drone_assist 则顺便加速指定贸易/制造站
++        m_subtasks.clear();
++        m_subtasks.emplace_back(m_infrast_begin_task_ptr);
++        if (m_harvest_only) {
++            if (const auto drone_opt = params.find<json::object>("drone_assist")) {
++                const std::string facility = drone_opt->get("facility", std::string {});
++                const int room_idx = drone_opt->get("index", -1);
++                const bool primary_only = drone_opt->get("primary_only", false);
++                std::vector<std::string> primary_ops;
++                if (const auto ops_opt = drone_opt->find<json::array>("primary_ops")) {
++                    for (const auto& op : *ops_opt) {
++                        if (op.is_string() && !op.as_string().empty()) {
++                            primary_ops.emplace_back(op.as_string());
++                        }
++                    }
++                }
++                std::shared_ptr<InfrastProductionTask> drone_task = nullptr;
++                if (facility == "Trade") {
++                    drone_task = std::make_shared<InfrastTradeTask>(m_callback, m_inst, TaskType);
++                } else if (facility == "Mfg") {
++                    drone_task = std::make_shared<InfrastMfgTask>(m_callback, m_inst, TaskType);
++                }
++                if (drone_task && room_idx >= 0) {
++                    m_task_data = std::make_shared<infrast::TaskData>();
++                    drone_task->set_task_data(m_task_data);
++                    drone_task->set_ignore_error(true);
++                    drone_task->set_custom_config(
++                        infrast::CustomFacilityConfig(room_idx + 1, infrast::CustomRoomConfig { .skip = true }));
++                    drone_task->set_suppress_unconfigured_notice(true);
++                    drone_task->set_custom_drones_config(
++                        infrast::CustomDronesConfig { .index = room_idx, .order = infrast::CustomDronesConfig::Order::Post });
++                    if (primary_only && !primary_ops.empty()) {
++                        drone_task->set_drone_primary_ops(std::move(primary_ops));
++                    }
++                    m_subtasks.emplace_back(drone_task);
++                    m_subtasks.emplace_back(m_infrast_begin_task_ptr);
++                }
++            }
++        }
++        return true;
++    }
+ 
+     auto mode = static_cast<Mode>(params.get("mode", 0));
+     // 仅常规模式支持菲亚梅塔配对；关闭时不把前置宿舍步骤纳入子任务序列。
+--- a/src/MaaCore/Task/Interface/InfrastTask.h
++++ b/src/MaaCore/Task/Interface/InfrastTask.h
+@@ -43,6 +43,13 @@
+ 
+ private:
+     bool parse_and_set_custom_config(const std::filesystem::path& path, int index);
++    /** 定期模式分派与宿舍补位各自封装，入口不改变执行次序。 */
++    bool finish_regular_infrast(bool ok);
++    void finish_regular_harvest();
++    void fill_regular_dorm_slots();
++    bool run_regular_fiammetta_swap();
++    // 独立只读扫描，不换班、不消耗无人机。
++    bool scan_drone_products();
+ 
+     std::shared_ptr<ProcessTask> m_infrast_begin_task_ptr = nullptr;
+     std::shared_ptr<ProcessTask> m_queue_rotation_task = nullptr;
+@@ -62,5 +69,12 @@
+     std::shared_ptr<InfrastAssistantChangeTask> m_assistant_change_task_ptr = nullptr;
+     std::shared_ptr<ReplenishOriginiumShardTaskPlugin> m_replenish_task_ptr = nullptr;
+     std::shared_ptr<infrast::TaskData> m_task_data;
++    // 定期除草一键收菜模式：仅执行基建入口与铃铛收获，不进行设施换班
++    bool m_harvest_only = false;
++    // 更新数据 · 队伍识别模式：进入基建扫描各房间预设队列与宿舍空位
++    bool m_scan_teams = false;
++    // 定期除草 · 定时换班模式（"shift_out" / "shift_back"）与下发参数
++    std::string m_scheduled_shift_mode;
++    json::value m_scheduled_shift_params;
+ };
+ }
+--- a/src/MaaCore/Task/Interface/RecruitTask.cpp
++++ b/src/MaaCore/Task/Interface/RecruitTask.cpp
+@@ -78,6 +78,7 @@
+     bool yituliu_enabled = params.get("report_to_yituliu", false);
+     std::string yituliu_id = params.get("yituliu_id", "");
+     std::string server = params.get("server", "CN");
++    bool report_countdown = params.get("report_countdown", false);
+ 
+     m_auto_recruit_task_ptr->set_enable(true);
+ 
+@@ -96,6 +97,7 @@
+         .set_server(server)
+         .set_set_time(set_time)
+         .set_force_refresh(force_refresh)
++        .set_report_countdown(report_countdown)
+         .set_retry_times(3);
+ 
+     return true;
+--- a/src/MaaCore/Task/Miscellaneous/AutoRecruitTask.cpp
++++ b/src/MaaCore/Task/Miscellaneous/AutoRecruitTask.cpp
+@@ -12,6 +12,7 @@
+ #include "Vision/OCRer.h"
+ 
+ #include <algorithm>
++#include <regex>
+ #include <boost/regex.hpp>
+ #include <ranges>
+ 
+@@ -234,28 +235,34 @@
+     static constexpr int slot_retry_limit = 3;
+ 
+     bool try_use_expedited = m_use_expedited;
++    int batch_recruited = 0;
+ 
+     while (m_cur_times < m_max_times) {
+         auto start_rect = try_get_start_button(ctrler()->get_image());
+         if (start_rect) {
+-            if (need_exit()) {
++            if (need_exit() || m_slot_fail >= slot_retry_limit) {
+                 return false;
+             }
+-            if (m_slot_fail >= slot_retry_limit) {
+-                return false;
+-            }
+             auto result = recruit_one(start_rect.value());
+-            // confirmed: real recruitment done, advance m_cur_times
+-            // skipped:   slot marked in m_force_skipped, try next slot without changing counters
+-            // failed:    recognition error / no permit / etc., bump m_slot_fail for retry limiting
+             if (result == recruit_result::confirmed) {
+                 ++m_cur_times;
++                ++batch_recruited;
+             }
+             else if (result == recruit_result::failed) {
+                 ++m_slot_fail;
+             }
+             if (!m_has_permit && (!m_force_refresh || !m_has_refresh)) {
++                if (m_max_times > 1 && try_use_expedited && batch_recruited > 0) {
++                    if (!expedite_and_hire_batch((std::min)(batch_recruited, 4), try_use_expedited)) {
++                        return false;
++                    }
++                }
++                report_recruit_countdowns();
+                 return true;
++            }
++            // 招募次数 > 1 且开启加急时，先填满空栏位或达到目标次数再统一加急
++            if (m_max_times > 1 && try_use_expedited && m_cur_times < m_max_times) {
++                continue;
+             }
+         }
+         else {
+@@ -264,6 +271,7 @@
+             }
+             Log.info("There is no available start button.");
+             if (!try_use_expedited) {
++                report_recruit_countdowns();
+                 return true;
+             }
+         }
+@@ -272,28 +280,91 @@
+             if (need_exit()) {
+                 return false;
+             }
+-            Log.info("ready to use expedited plan");
+-            if (recruit_now()) {
+-                hire_all();
+-            }
+-            else {
+-                Log.info("Failed to use expedited plan");
+-                // There is a small chance that confirm button were clicked twice and got stuck into
+-                // the bottom-right slot. ref: #1491
+-                if (check_recruit_home_page()) {
+-                    // ran out of expedited plan? stop trying
+-                    // however, there is another possibility (#7266: all the slots are empty now)
+-                    // if we can get another start btn, we still have a chance to continue
+-                    try_use_expedited = try_get_start_button(ctrler()->get_image()).has_value();
+-                }
+-                else {
+-                    Log.info("Not in home page after failing to use expedited plan.");
+-                    return false;
+-                }
+-            }
+-        }
+-    }
++            const int limit = (m_max_times > 1)
++                                  ? ((m_cur_times >= m_max_times && batch_recruited > 0)
++                                         ? (std::min)(batch_recruited, 4)
++                                         : 4)
++                                  : 1;
++            Log.info("ready to use expedited plan batch limit =", limit);
++            if (!expedite_and_hire_batch(limit, try_use_expedited)) {
++                return false;
++            }
++            batch_recruited = 0;
++        }
++    }
++    report_recruit_countdowns();
+     return true;
++}
++
++void asst::AutoRecruitTask::report_recruit_countdowns()
++{
++    if (!m_report_countdown) {
++        return;
++    }
++    sleep(400);
++    const auto image = ctrler()->get_image();
++    if (image.empty()) {
++        return;
++    }
++    OCRer ocr(image);
++    ocr.set_roi(Rect { 0, 220, 1280, 500 });
++    if (!ocr.analyze()) {
++        return;
++    }
++    // 匹配公招栏位左侧 HH:MM:SS 倒计时文本（兼容全角冒号及常见 OCR 分隔符误差）
++    static const std::regex kTimerRegex(R"((\d{1,2})\s*[:.;]\s*(\d{2})\s*[:.;]\s*(\d{2}))");
++    std::unordered_map<slot_index, int> slot_seconds;
++    for (const auto& item : ocr.get_result()) {
++        std::string normalized = item.text;
++        for (size_t pos = 0; (pos = normalized.find("：", pos)) != std::string::npos;) {
++            normalized.replace(pos, 3, ":");
++        }
++        std::smatch m;
++        if (!std::regex_search(normalized, m, kTimerRegex)) {
++            continue;
++        }
++        int h = std::stoi(m[1].str());
++        int min = std::stoi(m[2].str());
++        int sec = std::stoi(m[3].str());
++        if (h < 0 || h > 9 || min < 0 || min > 59 || sec < 0 || sec > 59) {
++            continue;
++        }
++        int total_sec = h * 3600 + min * 60 + sec;
++        if (total_sec <= 0) {
++            continue;
++        }
++        slot_index slot = slot_index_from_rect(item.rect);
++        if (slot < 4 && !slot_seconds.contains(slot)) {
++            slot_seconds[slot] = total_sec;
++        }
++    }
++    emit_recruit_countdowns(slot_seconds);
++}
++
++/** 报告已识别的真实栏位时长；解析与事件序列化各自保持单一职责。 */
++void asst::AutoRecruitTask::emit_recruit_countdowns(const std::unordered_map<slot_index, int>& slot_seconds)
++{
++    json::array slots_json;
++    for (slot_index slot = 0; slot < 4; ++slot) {
++        auto it = slot_seconds.find(slot);
++        if (it == slot_seconds.end()) {
++            continue;
++        }
++        int star = 3;
++        if (auto star_it = m_slot_star_levels.find(slot); star_it != m_slot_star_levels.end()) {
++            star = std::clamp(star_it->second, 3, 5);
++        }
++        slots_json.emplace_back(json::object {
++            { "slot", static_cast<int>(slot) },
++            { "star", star },
++            { "remaining_sec", it->second },
++        });
++    }
++    json::value cb_info = basic_info();
++    cb_info["what"] = "RegularRecruitCountdowns";
++    cb_info["details"] = json::object { { "slots", std::move(slots_json) } };
++    callback(AsstMsg::SubTaskExtraInfo, cb_info);
++    Log.info("Reported regular recruit countdowns, count =", slot_seconds.size());
+ }
+ 
+ void asst::AutoRecruitTask::click_return_button()
+@@ -576,6 +647,7 @@
+         }
+ 
+         const auto& final_combination = result_vec.front();
++        m_slot_star_levels[index] = std::clamp(final_combination.min_level, 3, 5);
+ 
+         {
+             json::object results_json;
+@@ -855,6 +927,31 @@
+     return task.run();
+ }
+ 
++bool asst::AutoRecruitTask::expedite_and_hire_batch(int limit, bool& try_use_expedited)
++{
++    int expedited = 0;
++    for (int i = 0; i < limit && !need_exit(); ++i) {
++        if (recruit_now()) {
++            ++expedited;
++            continue;
++        }
++        Log.info("Failed to use expedited plan in batch at step =", i);
++        if (!check_recruit_home_page()) {
++            Log.info("Not in home page after failing to use expedited plan.");
++            return false;
++        }
++        // 本批尚未加急任何栏位时停止继续尝试，避免无加急许可时死循环
++        if (expedited == 0) {
++            try_use_expedited = try_get_start_button(ctrler()->get_image()).has_value();
++        }
++        break;
++    }
++    if (expedited > 0) {
++        hire_all();
++    }
++    return true;
++}
++
+ bool asst::AutoRecruitTask::confirm()
+ {
+     ProcessTask confirm_task(*this, { "RecruitConfirm" });
+--- a/src/MaaCore/Task/Miscellaneous/AutoRecruitTask.h
++++ b/src/MaaCore/Task/Miscellaneous/AutoRecruitTask.h
+@@ -32,6 +32,11 @@
+     AutoRecruitTask& set_set_time(bool set_time) noexcept;
+     AutoRecruitTask& set_force_refresh(bool force_refrest) noexcept;
+     AutoRecruitTask& set_recruitment_time(std::unordered_map<int, int>) noexcept;
++    AutoRecruitTask& set_report_countdown(bool enable) noexcept
++    {
++        m_report_countdown = enable;
++        return *this;
++    }
+ 
+     AutoRecruitTask& set_penguin_enabled(bool enable, std::string penguin_id = std::string()) noexcept;
+     AutoRecruitTask& set_yituliu_enabled(bool enable, std::string yituliu_id = std::string()) noexcept;
+@@ -56,9 +61,12 @@
+     std::optional<Rect> try_get_start_button(const cv::Mat&);
+     recruit_result recruit_one(const Rect&);
+     bool check_recruit_home_page();
++    void report_recruit_countdowns();
+     bool recruit_begin();
+     bool check_timer(int);
+     bool recruit_now();
++    // 批量使用加急许可（最多 limit 次）并一次性聘用所有完成的干员
++    bool expedite_and_hire_batch(int limit, bool& try_use_expedited);
+     bool confirm();
+     bool refresh();
+     // 检查是否有已完成且未领取的招募，有则领取，无则返回true
+@@ -79,6 +87,8 @@
+     static void report_yituliu_callback(AsstMsg msg, const json::value& detail, AbstractTask* task_ptr);
+ 
+     using slot_index = size_t;
++    /** 只发送已识别栏位，不制造缺失的倒计时。 */
++    void emit_recruit_countdowns(const std::unordered_map<slot_index, int>& slot_seconds);
+ 
+     enum calc_task_result
+     {
+@@ -185,6 +195,8 @@
+     int m_cur_times = 0;
+ 
+     std::set<slot_index> m_force_skipped;
++    bool m_report_countdown = false;
++    std::unordered_map<slot_index, int> m_slot_star_levels;
+ 
+     // Do not report tags from these slot. Already reported, or we can not make sure whether it has been reported.
+     // e.g. those that were already empty (*Recruit Now*) when we open the recruit page, because

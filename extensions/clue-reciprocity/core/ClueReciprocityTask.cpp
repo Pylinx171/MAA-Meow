@@ -248,8 +248,10 @@ bool ClueReciprocityTask::run(
     const std::string& client,
     long long reset_epoch,
     const std::function<bool()>& receive_own_clue,
-    bool allow_unlock)
+    bool allow_unlock,
+    const GiftSentCallback& on_gift_sent)
 {
+    m_on_gift_sent = on_gift_sent;
     Log.info(LogTag, "begin", "client", client, "epoch", reset_epoch, "allow_unlock", allow_unlock);
     if (key.empty() || key.size() > 240 || key.find_first_not_of("0123456789abcdef") != std::string::npos) {
         return false;
@@ -1260,7 +1262,7 @@ std::optional<ClueReciprocityTask::PickedGift> ClueReciprocityTask::pick_gift_ca
 // 点击后只等待库存减少，再按回赠或兜底模式更新账本；外层受既有库存和次数上限约束。
 // 契约：不确定时停止继续赠送，不能因网络慢重复点击；回赠消账与兜底记账方向不同。
 std::optional<bool> ClueReciprocityTask::confirm_gift(
-    const std::filesystem::path& path, Ledger& ledger, const Recipient& recipient,
+    const std::filesystem::path& path, Ledger& ledger, int clue, const Recipient& recipient,
     SendDecisionKind kind, int stock)
 {
     // 真机出现赠送已受理但库存延迟刷新；只延长读回确认，绝不再次点击赠送。
@@ -1269,8 +1271,8 @@ std::optional<bool> ClueReciprocityTask::confirm_gift(
         Log.trace(LogTag, "gift confirmation", "attempt", attempt + 1,
                   "stock", remaining.value_or(-1), "expected", stock - 1);
         if (remaining == stock - 1) {
-            Log.info(LogTag, "sent one self-owned clue to", recipient.name,
-                     "mode", kind == SendDecisionKind::Reciprocate ? "reciprocate" : "fallback_today");
+            const auto mode = kind == SendDecisionKind::Reciprocate ? "reciprocate" : "fallback_today";
+            Log.info(LogTag, "sent one self-owned clue to", recipient.name, "clue", clue, "mode", mode);
             if (kind == SendDecisionKind::Reciprocate) {
                 ClueReciprocityPolicy::consume_one_gift(ledger.gifts, recipient.name);
                 save_ledger(path, ledger);
@@ -1284,6 +1286,7 @@ std::optional<bool> ClueReciprocityTask::confirm_gift(
                 Log.info(LogTag, "recorded unreciprocated sent clue", recipient.name, "date", date,
                          "pending_total", ledger.sent_pending.size());
             }
+            if (m_on_gift_sent) m_on_gift_sent(clue, recipient.name, mode);
             return true;
         }
         sleep(550);
@@ -1322,7 +1325,7 @@ std::optional<bool> ClueReciprocityTask::send_one(
                    candidate.recipient.needs_clue;
         });
         if (same == refreshed.end() || !click(same->button) || !sleep(800)) return std::nullopt;
-        const auto ok = confirm_gift(path, ledger, selected.recipient, picked->kind, stock);
+        const auto ok = confirm_gift(path, ledger, clue, selected.recipient, picked->kind, stock);
         if (ok && *ok) {
             sent_this_run[clue].push_back(selected.recipient.name);
         }

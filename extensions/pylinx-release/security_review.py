@@ -11,7 +11,7 @@ import tempfile
 from pipeline import report
 
 CORE_REPO = "https://github.com/MaaAssistantArknights/MaaAssistantArknights.git"
-FORK_CONTROL = (".github/", "extensions/pylinx-release/", "extensions/clue-reciprocity/")
+FORK_CONTROL = (".github/", "extensions/pylinx-release/", "extensions/clue-reciprocity/", "extensions/regular-core/")
 APP_EXECUTION = ("gradle/wrapper/", "scripts/", "app/src/main/jniLibs/")
 CORE_EXECUTION = ("cmake/", "tools/", "3rdparty/")
 CONTROL_FILES = {".gitmodules", ".gitattributes", "gradlew", "gradlew.bat", "CMakeLists.txt", "CMakePresets.json"}

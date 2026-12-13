@@ -31,9 +31,17 @@ APP_HOOKS = {
     )
 }
 CORE_HOOKS = (
+    "src/MaaCore/Task/Infrast/InfrastDormTask.cpp",
+    "src/MaaCore/Task/Infrast/InfrastDormTask.h",
+    "src/MaaCore/Task/Infrast/InfrastProductionTask.cpp",
+    "src/MaaCore/Task/Infrast/InfrastProductionTask.h",
     "src/MaaCore/Task/Infrast/InfrastReceptionTask.cpp",
     "src/MaaCore/Task/Infrast/InfrastReceptionTask.h",
     "src/MaaCore/Task/Interface/InfrastTask.cpp",
+    "src/MaaCore/Task/Interface/InfrastTask.h",
+    "src/MaaCore/Task/Interface/RecruitTask.cpp",
+    "src/MaaCore/Task/Miscellaneous/AutoRecruitTask.cpp",
+    "src/MaaCore/Task/Miscellaneous/AutoRecruitTask.h",
 )
 
 
@@ -225,6 +233,11 @@ def check_apk(apk, build_tools, plan):
         lib = archive.read(libs[0])
         if lib[:6] != b"\x7fELF\x02\x01" or int.from_bytes(lib[18:20], "little") != 183 or b"PylinxClueReciprocity" not in lib:
             raise ValueError("APK does not contain the complete ARM64 custom MaaCore")
+        required = (b"scheduled_shift_mode", b"RegularInfrastShiftResult", b"drone_assist",
+                    b"harvest_only", b"scan_drone_products", b"RegularRecruitCountdowns", b"InfrastTeamScanTask")
+        missing = [marker.decode() for marker in required if marker not in lib]
+        if missing:
+            raise ValueError(f"APK custom MaaCore is incomplete: {missing}")
         if "assets/pylinx/clue-reciprocity-arm64-v8a" not in archive.namelist():
             raise ValueError("APK is missing the native extension availability marker")
 

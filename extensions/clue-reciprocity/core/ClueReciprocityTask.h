@@ -19,6 +19,9 @@ namespace asst::clue_reciprocity
 class ClueReciprocityTask final : private InstHelper
 {
 public:
+    /** 赠送确认后通知上层记录线索编号、好友与模式。 */
+    using GiftSentCallback = std::function<void(int, const std::string&, std::string_view)>;
+
     explicit ClueReciprocityTask(AbstractTask& task);
 
     bool run(
@@ -26,7 +29,8 @@ public:
         const std::string& client,
         long long reset_epoch,
         const std::function<bool()>& receive_own_clue,
-        bool allow_unlock = true);
+        bool allow_unlock = true,
+        const GiftSentCallback& on_gift_sent = {});
 
 private:
     struct Ledger
@@ -103,7 +107,7 @@ private:
         int stock,
         const std::vector<std::string>& exclude_reciprocate);
     std::optional<bool> confirm_gift(
-        const std::filesystem::path& path, Ledger& ledger, const Recipient& recipient,
+        const std::filesystem::path& path, Ledger& ledger, int clue, const Recipient& recipient,
         SendDecisionKind kind, int stock);
     std::optional<bool> send_one(
         const std::filesystem::path& path,
@@ -119,5 +123,6 @@ private:
     bool keep_needs_filter();
 
     const AbstractTask& m_task;
+    GiftSentCallback m_on_gift_sent;
 };
 }
