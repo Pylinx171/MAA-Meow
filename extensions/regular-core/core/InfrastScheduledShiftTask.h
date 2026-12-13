@@ -5,6 +5,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -65,7 +66,7 @@ public:
     bool reapply_room_queue(const TargetRoom& target);
     /** 等待并点击基建主页铃铛「干员休整」。 */
     bool wait_bell_and_rest_operators(int wait_seconds);
-    /** 一键收菜后检测铃铛待办「队列轮换」，触发轮换并补点「干员休整」。 */
+    /** 收菜后独立处理轮换与休整；返回值仅表示本轮发生轮换，供上层决定宿舍补位。 */
     bool handle_harvest_queue_rotation_and_rest();
 
 private:
@@ -115,6 +116,8 @@ private:
         const TargetRoom& target,
         bool& out_swapped);
     bool click_bell_and_rest_once();
+    /** 仅返回底栏内唯一且高置信度的完整动作文字，歧义时不点击。 */
+    std::optional<Rect> find_harvest_action(const std::string& text);
     bool scan_non_work_area(
         bool scan_rest_times,
         int dorm_count,

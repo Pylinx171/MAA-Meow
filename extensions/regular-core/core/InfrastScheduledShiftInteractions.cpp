@@ -4,6 +4,7 @@
 #include "Controller/Controller.h"
 #include "Task/AbstractTask.h"
 #include "Utils/Logger.hpp"
+#include "Vision/Matcher.h"
 
 #include <algorithm>
 #include <array>
@@ -133,44 +134,53 @@ bool InfrastScheduledShiftTask::click_bell_and_rest_once()
     return clicked_rest;
 }
 
+std::optional<Rect> InfrastScheduledShiftTask::find_harvest_action(const std::string& text)
+{
+    std::optional<Rect> found;
+    for (const auto& word : read_ocr(ctrler()->get_image(), BellListRoi)) {
+        if (word.text != text || word.score < 0.85) continue;
+        if (found) {
+            LogWarn << "InfrastScheduledShiftTask| 收菜动作不唯一，停止点击 " << text;
+            return std::nullopt;
+        }
+        found = word.rect;
+        LogInfo << "InfrastScheduledShiftTask| 收菜动作 " << text << " score=" << word.score;
+    }
+    return found;
+}
+
+/** 无队列轮换时也处理休整；识别或点击失败时停止，不把休整结果当成轮换结果。 */
 bool InfrastScheduledShiftTask::handle_harvest_queue_rotation_and_rest()
 {
-    if (!is_button_blue(ctrler()->get_image(), BellCheckRoi)) {
-        return false;
-    }
-    if (!tap_and_wait(BellPoint.x, BellPoint.y, 700)) {
-        return false;
-    }
+    Matcher bell(ctrler()->get_image());
+    bell.set_task_info("InfrastNotification");
+    if (!bell.analyze() || need_exit()) return false;
+    const auto& rect = bell.get_result().rect;
+    if (!tap_and_wait(rect.x + rect.width / 2, rect.y + rect.height / 2, 700)) return false;
     bool rotated = false;
     for (int i = 0; i < 3 && !need_exit(); ++i) {
-        const auto words = read_ocr(ctrler()->get_image(), BellListRoi);
-        const auto it = std::find_if(words.begin(), words.end(), [](const TextRect& w) {
-            return w.text.find("队列轮换") != std::string::npos || w.text.find("轮换") != std::string::npos;
-        });
-        if (it == words.end()) {
-            break;
-        }
-        tap_and_wait(it->rect.x + it->rect.width / 2, it->rect.y + it->rect.height / 2, 1000);
+        const auto action = find_harvest_action("队列轮换");
+        if (!action) break;
+        if (!tap_and_wait(action->x + action->width / 2, action->y + action->height / 2, 1000)) return rotated;
         rotated = true;
     }
-    if (!rotated || need_exit()) {
-        tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
-        return false;
-    }
+    if (need_exit()) return rotated;
     bool rested = false;
-    for (const auto& w : read_ocr(ctrler()->get_image(), BellListRoi)) {
-        if (w.text.find("休整") != std::string::npos) {
-            tap_and_wait(w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2, 700);
-            rested = true;
-            break;
+    if (const auto action = find_harvest_action("干员休整")) {
+        rested = tap_and_wait(action->x + action->width / 2, action->y + action->height / 2, 700);
+        if (!rested || need_exit()) return rotated;
+        if (find_harvest_action("干员休整")) {
+            LogWarn << "InfrastScheduledShiftTask| 休整点击后仍有提示，停止重复操作 rotated=" << rotated;
+            return rotated;
         }
     }
+    // 仅在仍可确认基建铃铛时关闭底栏，避免未知页面上的坐标点击。
+    Matcher after(ctrler()->get_image());
+    after.set_task_info("InfrastNotification");
+    if (!after.analyze() || need_exit()) return rotated;
     tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
-    if (!rested && !need_exit()) {
-        wait_bell_and_rest_operators(6);
-    }
-    LogInfo << "InfrastScheduledShiftTask| 收菜触发队列轮换并执行干员休整 rested=" << rested;
-    return true;
+    LogInfo << "InfrastScheduledShiftTask| 收菜待办完成 rotated=" << rotated << " rest_clicked=" << rested;
+    return rotated;
 }
 
 bool InfrastScheduledShiftTask::scan_non_work_area(
