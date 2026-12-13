@@ -195,19 +195,19 @@ private fun ClueReciprocityToggle(
     countdownStore: RegularCountdownStore, onConfigChange: (InfrastConfig) -> Unit,
 ) {
     val context = LocalContext.current
-        CheckBoxWithLabel(
-            checked = config.regularClueReciprocityEnabled,
-            onCheckedChange = { checked ->
-                if (locked || !available) return@CheckBoxWithLabel
-                if (!checked && config.regularClueReciprocityEnabled) {
-                    ClueReciprocity.resetLedgers(context, "regular_unchecked")
-                    countdownStore.clearInfrastClueCountdowns(profileId.orEmpty())
-                }
-                onConfigChange(config.copy(regularClueReciprocityEnabled = checked))
-            },
-            label = stringResource(R.string.regular_infrast_clue_enable),
-            subtitle = subtitle,
-            enabled = available && !locked,
-            modifier = Modifier.fillMaxWidth(),
-        )
+    CheckBoxWithLabel(
+        checked = config.regularClueReciprocityEnabled,
+        onCheckedChange = { checked ->
+            if (locked || !available) return@CheckBoxWithLabel
+            if (!checked && config.regularClueReciprocityEnabled) {
+                ClueReciprocity.resetLedgers(context, "regular_unchecked")
+                countdownStore.clearInfrastClueCountdowns(profileId.orEmpty())
+            }
+            onConfigChange(config.copy(regularClueReciprocityEnabled = checked))
+        },
+        label = stringResource(R.string.regular_infrast_clue_enable),
+        subtitle = subtitle,
+        enabled = available && !locked,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
