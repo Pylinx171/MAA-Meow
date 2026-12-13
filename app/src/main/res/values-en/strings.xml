@@ -3269,7 +3269,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="regular_infrast_candidate_title">Reserve primary teams</string>
     <string name="regular_infrast_candidate_message">The selected operators exceed dormitory capacity. Additional teams will be marked as reserve primary teams.</string>
     <string name="regular_infrast_primary_summary">Primary: %1$d · Reserve: %2$d · Dormitory vacancies: %3$d/%4$d</string>
-    <string name="regular_infrast_candidate_tag">Reserve primary team</string>
+    <string name="regular_infrast_candidate_tag">Reserve team %1$d</string>
     <string name="regular_secondary_shift_time_slot">Secondary-team shift time %1$d</string>
     <string name="regular_dialog_restart_flow">Restart flow</string>
     <string name="regular_fight_schedule_enable">Daily scheduled combat</string>

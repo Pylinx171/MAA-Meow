@@ -119,7 +119,7 @@ private fun RegularPrimaryRooms(
         teamSnap.rooms.forEach { room ->
             RegularInfrastRoomCard(
                 room = room,
-                candidate = room.roomKey in partition.candidateRoomKeys,
+                candidateIndex = partition.candidateRoomKeys.indexOf(room.roomKey) + 1,
                 selection = teamSnap.selections[room.roomKey] ?: InfrastRoomSelection(),
                 enabled = !locked,
                 onSelectionChange = { updated ->
@@ -136,11 +136,11 @@ private fun RegularPrimaryRooms(
         }
     }
 }
-/** 单个设施及其预设队列列表；右侧勾选为主力一队，>=3 队房间可额外指定目标二队。 */
+/** 候选编号沿用规划器顺序；右侧勾选主力，三队以上可另选目标二队。 */
 @Composable
 private fun RegularInfrastRoomCard(
     room: InfrastRoomTeams,
-    candidate: Boolean,
+    candidateIndex: Int,
     selection: InfrastRoomSelection,
     enabled: Boolean,
     onSelectionChange: (InfrastRoomSelection) -> Unit,
@@ -154,7 +154,7 @@ private fun RegularInfrastRoomCard(
     ) {
         Text(text = room.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         room.teams.forEach { team ->
-            RegularInfrastTeamRow(room, team, candidate, selection, enabled, onSelectionChange)
+            RegularInfrastTeamRow(room, team, candidateIndex, selection, enabled, onSelectionChange)
         }
     }
 }
@@ -163,7 +163,7 @@ private fun RegularInfrastRoomCard(
 @Composable
 private fun RegularInfrastTeamRow(
     room: InfrastRoomTeams, team: com.aliothmoon.maameow.extension.regular.InfrastTeamRecord,
-    candidate: Boolean, selection: InfrastRoomSelection, enabled: Boolean,
+    candidateIndex: Int, selection: InfrastRoomSelection, enabled: Boolean,
     onSelectionChange: (InfrastRoomSelection) -> Unit,
 ) {
     val isPrimary = selection.primaryQueueIndex == team.queueIndex
@@ -179,8 +179,8 @@ private fun RegularInfrastTeamRow(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f).padding(end = 6.dp),
         )
-        if (isPrimary && candidate) {
-            Text(stringResource(R.string.regular_infrast_candidate_tag), style = MaterialTheme.typography.labelSmall,
+        if (isPrimary && candidateIndex > 0) {
+            Text(stringResource(R.string.regular_infrast_candidate_tag, candidateIndex), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.background(MaterialTheme.colorScheme.secondaryContainer,
                     RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 3.dp))

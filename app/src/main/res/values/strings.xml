@@ -3327,7 +3327,7 @@
     <string name="regular_infrast_candidate_title">候选主队说明</string>
     <string name="regular_infrast_candidate_message">当前所选干员数量已超过宿舍承载能力，继续勾选的队伍将被标记为候选主队</string>
     <string name="regular_infrast_primary_summary">主力 %1$d 人 · 候选 %2$d 人 · 宿舍余位 %3$d/%4$d</string>
-    <string name="regular_infrast_candidate_tag">候选主队</string>
+    <string name="regular_infrast_candidate_tag">候选 %1$d 队</string>
     <string name="regular_secondary_shift_time_slot">二队换班时间 %1$d</string>
     <string name="regular_dialog_restart_flow">重启流程</string>
     <string name="regular_fight_schedule_enable">每日定时理智作战</string>

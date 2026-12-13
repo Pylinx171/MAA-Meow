@@ -3325,7 +3325,7 @@
     <string name="regular_infrast_candidate_title">후보 주력 팀 안내</string>
     <string name="regular_infrast_candidate_message">선택한 오퍼레이터 수가 숙소 수용 인원을 초과했습니다. 추가로 선택하는 팀은 후보 주력 팀으로 표시됩니다.</string>
     <string name="regular_infrast_primary_summary">주력 %1$d명 · 후보 %2$d명 · 숙소 빈자리 %3$d/%4$d</string>
-    <string name="regular_infrast_candidate_tag">후보 주력 팀</string>
+    <string name="regular_infrast_candidate_tag">후보 %1$d팀</string>
     <string name="regular_secondary_shift_time_slot">2군 교대 시간 %1$d</string>
     <string name="regular_dialog_restart_flow">작업 흐름 다시 시작</string>
     <string name="regular_fight_schedule_enable">매일 정해진 시간에 이성 작전 실행</string>
