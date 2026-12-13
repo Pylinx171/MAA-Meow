@@ -3220,7 +3220,7 @@
     <string name="oper_progress_log_summary">干员培养本轮处理结果：成功 %1$d，失败 %2$d，跳过 %3$d（专精启动也计入成功）</string>
 
     <string name="panel_log_channel_regular">定期除草</string>
-    <string name="panel_log_channel_one_click">一键割草</string>
+    <string name="panel_log_channel_one_click">一键长草</string>
     <string name="panel_userdata_update_infrast_teams">队伍识别</string>
     <string name="clue_reciprocity_sent_with_clue_log">已赠送线索 %1$d 给 %2$s（%3$s）</string>
     <string name="clue_reciprocity_sent_log">已赠送线索给 %1$s（%2$s）</string>
