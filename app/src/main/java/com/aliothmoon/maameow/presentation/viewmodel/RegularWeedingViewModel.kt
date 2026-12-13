@@ -299,15 +299,20 @@ class RegularWeedingViewModel(
         if (!TaskPageRunLock.claim(PanelTab.REGULAR_WEEDING, continuation)) return
         if (!continuation) {
             restartingFlow = restart
-            if (restart) countdownStore?.setPaused(false)
         }
         viewModelScope.launch {
             try {
                 chainState.isLoaded.first { it }
                 val runContext = context.copy(profileId = context.profileId ?: chainState.profileId.value)
                 val limit = chainState.activeRunDurationLimitMinutes
-                val shiftArmed = armShiftIfEnabled(runContext.profileId) ?: return@launch
-                val fightArmed = countdownStore?.let { RegularFightSchedule.armMissing(chainState.chain.value, it, runContext.profileId.orEmpty()) } == true
+                // 从后续节点单独扫描时，不校验或补挂本轮已跳过的基建与作战。
+                val sorted = RegularPriorityPolicy.sortRegularChainByPriority(chainState.chain.value)
+                val fromOrder = runContext.fromNodeId?.let { id -> sorted.firstOrNull { it.id == id }?.order ?: Int.MAX_VALUE }
+                val scheduledNodes = sorted.filter { fromOrder == null || it.order >= fromOrder }
+                val shiftArmed = armShiftIfEnabled(runContext.profileId, scheduledNodes) ?: return@launch
+                // 先验证主力队，配置不完整时保持原定期任务暂停，避免误恢复其他档案。
+                if (restart) countdownStore?.setPaused(false)
+                val fightArmed = countdownStore?.let { RegularFightSchedule.armMissing(scheduledNodes, it, runContext.profileId.orEmpty()) } == true
                 val plan = preparePlan(runContext, allowEmpty = shiftArmed || fightArmed || restartingFlow) ?: return@launch
                 Timber.i("定期除草启动 profile=%s tasks=%d", plan.profileId, plan.params.size)
                 if (plan.params.isEmpty() && plan.sideTasks.isEmpty()) {
@@ -333,12 +338,12 @@ class RegularWeedingViewModel(
         }
     }
     /** 校验并在开启定时换班时注册每日 24h 换下倒计时；返回 null 表示未勾选主力队需拦截。 */
-    private suspend fun armShiftIfEnabled(profileId: String?): Boolean? {
+    private suspend fun armShiftIfEnabled(profileId: String?, nodes: List<com.aliothmoon.maameow.data.model.TaskChainNode>): Boolean? {
         val koin = org.koin.core.context.GlobalContext.getOrNull() ?: return false
         val repo = koin.getOrNull<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>() ?: return false
         val store = koin.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return false
         val res = com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
-            .armDailyShiftIfEnabled(application, chainState.chain.value, profileId, repo, store)
+            .armDailyShiftIfEnabled(application, nodes, profileId, repo, store)
         if (res == null) showDialog(application.createStartBlockedDialog(com.aliothmoon.maameow.utils.i18n.uiTextOf(R.string.regular_infrast_shift_no_team)))
         return res
     }

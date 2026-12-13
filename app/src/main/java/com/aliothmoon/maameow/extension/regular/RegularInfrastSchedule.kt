@@ -8,7 +8,7 @@ import com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner.build
 
 /** 每日基建子项的增量补挂；已有定时与运行状态保持原样。 */
 object RegularInfrastSchedule {
-    /** 校验并在开启定时换班/菲亚换心情时注册每日 24h 换下与菲亚兜底倒计时；返回 null 表示未勾选主力队需拦截。 */
+    /** 校验并在开启定时换班/菲亚换心情时注册每日 24h 换下与菲亚兜底倒计时；返回 null 表示启用基建但主力队配置无效需拦截。 */
     suspend fun armMissing(
         context: android.content.Context,
         chain: List<com.aliothmoon.maameow.data.model.TaskChainNode>,
@@ -30,7 +30,8 @@ object RegularInfrastSchedule {
         val snap = repo.snapshotOf(profileId)
         val now = System.currentTimeMillis()
         val toUpsert = periodicItems(cfg, now).toMutableList()
-        if (cfg.regularShiftEnabled && snap.selections.values.none { it.primaryQueueIndex > 0 }) return null
+        if (!RegularInfrastShiftPlanner.hasValidPrimaryTeams(
+                snap.rooms, snap.selections, requireSecondary = cfg.regularShiftEnabled)) return null
         if (cfg.regularShiftEnabled) toUpsert += buildPrimaryItems(context, cfg, snap, store, now, profileId.orEmpty())
         armFiammettaFallbackIfEnabled(cfg, snap, profileId, now)?.let { toUpsert += it }
         armClueExchangeIfEnabled(context, cfg, now)?.let { toUpsert += it }

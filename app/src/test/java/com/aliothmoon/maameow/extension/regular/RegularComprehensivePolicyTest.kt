@@ -32,6 +32,35 @@ class RegularComprehensivePolicyTest {
         assertFalse(legacy.hasShownCandidateHint)
     }
 
+    /** 十八人后勾三人整队进入候选，主力保留十八人和两个可补位空位。 */
+    @Test fun `eighteen plus three keeps whole overflowing team as candidate`() {
+        val rooms = listOf(room("控制中枢#1", 5), room("贸易站#1", 3), room("贸易站#2", 3),
+            room("制造站#1", 3), room("制造站#2", 3), room("办公室#1", 1), room("制造站#3", 3))
+        val selections = rooms.associate { it.roomKey to InfrastRoomSelection(1) }
+        val order = rooms.map { it.roomKey }
+        val part = RegularInfrastShiftPlanner.partitionPrimaryAndCandidateRooms(rooms, selections, order, 20)
+        assertEquals(18, part.primaryOpCount)
+        assertEquals(2, 20 - part.primaryOpCount)
+        assertEquals(listOf("制造站#3"), part.candidateRoomKeys)
+        val plan = RegularInfrastShiftPlanner.planShiftOutBatches(rooms, selections, 20, selectionOrder = order)
+        assertEquals(rooms.dropLast(1).map { it.roomKey }, plan.batchTargets.map { it.roomKey })
+        assertEquals(part.candidateRoomKeys, plan.pendingRoomKeys)
+    }
+
+    /** 空选择、空干员、过期队列和缺备用均拒绝；不换班时允许单队设施。 */
+    @Test fun `primary preflight rejects missing and stale selections`() {
+        val rooms = listOf(room("制造站#1", 3))
+        val chosen = mapOf("制造站#1" to InfrastRoomSelection(1))
+        assertFalse(RegularInfrastShiftPlanner.hasValidPrimaryTeams(rooms, emptyMap(), false))
+        assertFalse(RegularInfrastShiftPlanner.hasValidPrimaryTeams(rooms, mapOf("制造站#1" to InfrastRoomSelection(9)), false))
+        assertTrue(RegularInfrastShiftPlanner.hasValidPrimaryTeams(rooms, chosen, true))
+        val single = rooms.map { it.copy(teams = it.teams.take(1)) }
+        assertFalse(RegularInfrastShiftPlanner.hasValidPrimaryTeams(single, chosen, true))
+        assertTrue(RegularInfrastShiftPlanner.hasValidPrimaryTeams(single, chosen, false))
+        val blank = rooms.map { it.copy(teams = listOf(InfrastTeamRecord(1, listOf(" ")))) }
+        assertFalse(RegularInfrastShiftPlanner.hasValidPrimaryTeams(blank, chosen, false))
+    }
+
     /** 候选换回使用独立条目，恢复时刻取最慢队员而非平均值。 */
     @Test fun `candidate return uses independent ids and slowest recovery`() {
         val rooms = listOf(room("会客室#1", 2))

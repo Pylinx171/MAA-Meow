@@ -3301,7 +3301,7 @@
     <string name="regular_infrast_shift_primary_tag">主力一队</string>
     <string name="regular_infrast_shift_secondary_tag">目标二队</string>
     <string name="regular_infrast_shift_queue_prefix">队伍 %1$d：</string>
-    <string name="regular_infrast_shift_no_team">已开启定时换班，请先勾选至少 1 个设施的主力一队（或先在「更新数据」执行队伍识别）。</string>
+    <string name="regular_infrast_shift_no_team">基建换班尚未配置有效主力队。请先在「更新数据」执行「队伍识别」，再选择主力一队；开启定时换班时，还需有可切换的备用队列。</string>
     <string name="regular_infrast_shift_scheduled_toast">已开启每日定时换班倒计时</string>
     <string name="regular_infrast_dorm_full_title">宿舍空位不足</string>
     <string name="regular_infrast_dorm_full_message">宿舍空位已用尽，暂无多余空位供干员休息</string>

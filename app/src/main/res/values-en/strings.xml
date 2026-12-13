@@ -3243,7 +3243,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="regular_infrast_shift_primary_tag">Team 1</string>
     <string name="regular_infrast_shift_secondary_tag">Team 2</string>
     <string name="regular_infrast_shift_queue_prefix">Team %1$d: </string>
-    <string name="regular_infrast_shift_no_team">Scheduled shift is enabled. Select at least one primary team first.</string>
+    <string name="regular_infrast_shift_no_team">No valid primary infrastructure team is configured. Run team recognition in Update Data, then select a primary team. Scheduled shifts also require a valid replacement queue.</string>
     <string name="regular_infrast_shift_scheduled_toast">Daily scheduled shift countdown armed</string>
     <string name="regular_infrast_dorm_full_title">Dorm slots full</string>
     <string name="regular_infrast_dorm_full_message">Dormitory rest slots are exhausted; no extra slots available for operators.</string>

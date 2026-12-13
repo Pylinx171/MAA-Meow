@@ -3299,7 +3299,7 @@
     <string name="regular_infrast_shift_primary_tag">주력 1팀</string>
     <string name="regular_infrast_shift_secondary_tag">교대 2팀</string>
     <string name="regular_infrast_shift_queue_prefix">팀 %1$d: </string>
-    <string name="regular_infrast_shift_no_team">예약 교대가 활성화되었습니다. 최소 1개의 주력 1팀을 선택하세요.</string>
+    <string name="regular_infrast_shift_no_team">기반시설에 유효한 주력 팀이 설정되지 않았습니다. 데이터 갱신에서 팀을 인식한 뒤 주력 팀을 선택하세요. 정기 교대에는 전환할 예비 대열도 필요합니다.</string>
     <string name="regular_infrast_shift_scheduled_toast">매일 예약 교대 카운트다운이 설정되었습니다</string>
     <string name="regular_infrast_dorm_full_title">숙소 빈자리 부족</string>
     <string name="regular_infrast_dorm_full_message">숙소 휴식 빈자리가 모두 소진되어 추가 오퍼레이터를 휴식시킬 수 없습니다.</string>

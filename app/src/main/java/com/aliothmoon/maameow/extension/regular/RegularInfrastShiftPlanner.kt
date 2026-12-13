@@ -85,6 +85,21 @@ object RegularInfrastShiftPlanner {
         return resting.size
     }
 
+    /** 启动前校验实际选中的队列，队伍重扫后过期索引不能冒充已完成配置。 */
+    fun hasValidPrimaryTeams(
+        rooms: List<InfrastRoomTeams>, selections: Map<String, InfrastRoomSelection>,
+        requireSecondary: Boolean,
+    ): Boolean {
+        val selected = rooms.filter { (selections[it.roomKey]?.primaryQueueIndex ?: 0) > 0 }
+        return selected.isNotEmpty() && selected.all { room ->
+            val selection = selections.getValue(room.roomKey)
+            val primary = room.teams.firstOrNull { it.queueIndex == selection.primaryQueueIndex }
+            primary?.operators?.any { it.isNotBlank() } == true && (!requireSecondary ||
+                room.teams.any { it.queueIndex == resolveSecondaryQueue(room, selection) &&
+                    it.operators.any { name -> name.isNotBlank() } })
+        }
+    }
+
     /** 控制中枢优先，其余按勾选顺序累计；首次超容量后全部保留为候选。 */
     fun partitionPrimaryAndCandidateRooms(
         rooms: List<InfrastRoomTeams>,
