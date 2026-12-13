@@ -12,7 +12,9 @@ import com.aliothmoon.maameow.root.BootstrapRegistry
 import com.aliothmoon.maameow.root.ProcessExit
 import com.aliothmoon.maameow.root.RootServiceBootstrapRegistry
 import com.aliothmoon.maameow.root.RemoteServiceStarter
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -40,6 +42,7 @@ import kotlin.time.Duration.Companion.milliseconds
 abstract class ProcessServiceConnectorBackend(
     private val spawner: ProcessSpawner,
     private val registry: BootstrapRegistry = RootServiceBootstrapRegistry,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
 ) : RemoteServiceConnectorBackend {
 
     protected open val spawnTimeoutMs: Long = 15_000L
@@ -63,7 +66,7 @@ abstract class ProcessServiceConnectorBackend(
     protected abstract val logFileName: String
 
     // 单并发：spawn 与 killResidual 都是阻塞调用，独占队列位，先入队者先做完
-    private val scope = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
+    private val scope = CoroutineScope(dispatcher + SupervisorJob())
 
     @Volatile
     private var activeLaunch: ActiveLaunch? = null
@@ -91,7 +94,8 @@ abstract class ProcessServiceConnectorBackend(
         val token = UUID.randomUUID().toString()
         val deferred = registry.register(token)
 
-        val job = scope.launch {
+        // 先发布本次启动记录，再执行协程；快速退出不能被误判为已过期的启动。
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val logFile = debugLogFile()
             var spawned = false
             // 整段包住：check(launcherFile) 等异常逃逸会让协程未捕获致崩溃
@@ -122,6 +126,7 @@ abstract class ProcessServiceConnectorBackend(
             }
         }
         activeLaunch = ActiveLaunch(token, job)
+        job.start()
     }
 
     override fun disconnect(currentBinder: IBinder?) {

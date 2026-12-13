@@ -9,6 +9,8 @@ import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,7 +99,8 @@ class ProcessServiceConnectorBehaviorTest {
         registry: BootstrapRegistry,
         private val logFile: File,
         timeoutMs: Long,
-    ) : ProcessServiceConnectorBackend(spawner, registry) {
+        dispatcher: CoroutineDispatcher,
+    ) : ProcessServiceConnectorBackend(spawner, registry, dispatcher) {
         override val backend = RemoteBackend.ROOT
         override val eventPrefix = "FAKE"
         override val processNameSuffix = "fake"
@@ -149,11 +152,13 @@ class ProcessServiceConnectorBehaviorTest {
         fun awaitError() = errorLatch.await(5, TimeUnit.SECONDS)
     }
 
-    private inner class Harness(timeoutMs: Long = 300L) {
+    private inner class Harness(timeoutMs: Long = 300L,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    ) {
         val spawner = FakeSpawner()
         val registry = FakeRegistry()
         val callbacks = RecordingCallbacks()
-        val connector = FakeConnector(spawner, registry, logFile, timeoutMs).apply {
+        val connector = FakeConnector(spawner, registry, logFile, timeoutMs, dispatcher).apply {
             initialize(mockk<Context>(relaxed = true), logFile.parentFile!!)
         }
 
@@ -223,6 +228,20 @@ class ProcessServiceConnectorBehaviorTest {
         assertTrue(error is ProcessExitedException)
         assertEquals(126, (error as ProcessExitedException).exitCode)
         assertTrue(h.spawner.awaitKill())
+    }
+
+    /** 内联执行真实连接状态机，稳定覆盖协程先于启动记录发布就退出的竞态。 */
+    @Test
+    fun synchronousProcessExit_reportsCurrentLaunchExactlyOnce() {
+        val h = Harness(timeoutMs = 10_000L, dispatcher = Dispatchers.Unconfined)
+        h.spawner.handle = FakeHandle(alive = false, code = 126)
+        h.connector.connect(h.callbacks)
+        assertEquals("本次快速失败不能被当成过期启动吞掉", 1, h.callbacks.errors.size)
+        val error = h.callbacks.errors.single()
+        assertTrue(error is ProcessExitedException)
+        assertEquals(126, (error as ProcessExitedException).exitCode)
+        assertTrue(h.registry.pending.isEmpty())
+        assertFalse(h.connector.isConnecting)
     }
 
     @Test
