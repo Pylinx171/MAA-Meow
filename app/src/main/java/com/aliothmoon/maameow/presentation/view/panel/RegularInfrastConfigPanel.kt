@@ -45,6 +45,7 @@ fun RegularInfrastConfigPanel(
     regularViewModel: com.aliothmoon.maameow.presentation.viewmodel.RegularWeedingViewModel = koinInject(),
 ) {
     val allItems by countdownStore.items.collectAsStateWithLifecycle()
+    val executingItem by countdownStore.executingItem.collectAsStateWithLifecycle()
     val execState by compositionService.state.collectAsStateWithLifecycle()
     val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
     val infrastItems = remember(allItems, profileId) { allItems.filter { it.module == RegularCountdownModule.INFRAST && it.belongsToProfile(profileId) } }
@@ -60,7 +61,7 @@ fun RegularInfrastConfigPanel(
         teamRepository.markCandidateHintShown(profileId); showCandidateHint = false
     })
     RegularInfrastSections(config, clientType, profileId, teamSnap, operBoxSnap, infrastItems, nowMs,
-        locked, countdownStore, teamRepository, onConfigChange, { showCandidateHint = true }, regularViewModel::onScanDroneProducts)
+        locked, locked || executingItem?.belongsToProfile(profileId) == true || allItems.any { it.belongsToProfile(profileId) }, countdownStore, teamRepository, onConfigChange, { showCandidateHint = true }, regularViewModel::onScanDroneProducts)
 }
 
 /** 只有需要展示倒计时时才每秒刷新，任务时间仍来自仓库绝对时间。 */
@@ -81,12 +82,12 @@ private fun CandidateTeamHintDialog(visible: Boolean, onDismiss: () -> Unit, onC
         confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.common_confirm)) } })
 }
 
-/** 六张独立卡片按功能分组；无人机允许编辑未来配置，其他计时参数在活跃期间保持锁定。 */
+/** 六张独立卡片按功能分组；本档案有定期任务时无人机配置保持锁定。 */
 @Composable
 private fun RegularInfrastSections(
     config: InfrastConfig, clientType: String, profileId: String?, teamSnap: InfrastTeamSnapshot,
     operBoxSnap: com.aliothmoon.maameow.data.repository.OperBoxSnapshot,
-    items: List<RegularCountdownItem>, nowMs: Long, running: Boolean,
+    items: List<RegularCountdownItem>, nowMs: Long, running: Boolean, droneLocked: Boolean,
     store: RegularCountdownStore, teams: InfrastTeamRepository, onConfigChange: (InfrastConfig) -> Unit,
     onCandidateHint: () -> Unit, onScan: () -> Unit,
 ) {
@@ -97,7 +98,7 @@ private fun RegularInfrastSections(
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (items.isNotEmpty()) item { RegularInfrastCountdownHeader(items.size) { store.clearModule(RegularCountdownModule.INFRAST, profileId.orEmpty()) } }
         item { RegularHarvestCard(config, locked, groups.harvest, nowMs, onConfigChange) }
-        item { RegularDroneSection(config, teamSnap, running, groups.harvest, nowMs, onConfigChange, onScan) }
+        item { RegularDroneSection(config, teamSnap, droneLocked, groups.harvest, nowMs, onConfigChange, onScan) }
         item { RegularClueReciprocitySection(config, profileId, clientType, locked, store, groups.clue, nowMs, onConfigChange) }
         if (RegularFiammettaPlanner.hasFiammetta(operBoxSnap)) item {
             RegularFiammettaSection(config, teamSnap, baseOperators, locked, groups.fiammetta, nowMs, onConfigChange)

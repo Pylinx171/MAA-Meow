@@ -126,6 +126,7 @@ class RegularCountdownExecutor(
             store.activeInfrastTrigger = null
             store.activeFightTrigger = null
             store.isCountdownExecuting = false
+            store.setExecutingItem(null)
             withContext(NonCancellable) {
                 if (saver && screenSaver.isShowing()) screenSaver.hide()
             }
@@ -134,6 +135,7 @@ class RegularCountdownExecutor(
 
     /** 基建一次只消费一个动作；公招一次扫描全部栏位，理智双时刻各自滚动。 */
     private suspend fun runDueItem(item: RegularCountdownItem): Boolean {
+        store.setExecutingItem(item)
         val profile = profileFor(item.profileId) ?: run { store.removeItems(setOf(item.id), item.profileId); return true }
         val chain = buildSingleModuleChain(item.module, profile.chain)
         if (chain.isEmpty()) { store.removeItems(setOf(item.id), item.profileId); return true }

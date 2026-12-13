@@ -21,6 +21,7 @@ class RegularCountdownExecutorTest {
         var now = 0L
         var paused = false
         var executing = false
+        val executingItem = MutableStateFlow<RegularCountdownItem?>(null)
         var rogueRunning = false
         var resumeRogue = false
         var showing = false
@@ -61,6 +62,7 @@ class RegularCountdownExecutorTest {
         /** 属性读写使用同一内存状态，避免 relaxed mock 吞掉执行标志而导致假通过。 */
         private fun bindStore() {
             every { store.items } returns items
+            every { store.setExecutingItem(any()) } answers { executingItem.value = firstArg() }
             every { store.policy } returns policy
             coEvery { store.refreshCloseGameSchedule(any()) } coAnswers { policy.value }
             every { store.isPaused } answers { MutableStateFlow(paused) }
@@ -140,6 +142,24 @@ class RegularCountdownExecutorTest {
         assertEquals(listOf("recruit", "infrast", "fight"), f.started)
         assertTrue(f.items.value.isEmpty())
         assertFalse(f.executing)
+    }
+
+    /** 最后一条已消费但启动尚未完成时，仍保留所属档案；失败收尾释放。 */
+    @Test fun consumedLastItemRetainsProfileUntilStartFailureFinishes() = runTest {
+        val f = Fixture()
+        val item = f.item("last").copy(profileId = "regular-profile")
+        f.items.value = listOf(item)
+        f.onStart = {
+            assertTrue(f.items.value.isEmpty())
+            assertEquals(item, f.executingItem.value)
+            assertEquals(MaaExecutionState.IDLE, f.state.value)
+            throw IllegalStateException("启动失败")
+        }
+        runCatching { f.executor().execute(RegularCountdownModule.RECRUIT, 0) }
+        assertEquals(listOf("recruit"), f.started)
+        assertNull(f.executingItem.value)
+        assertFalse(f.executing)
+        assertEquals(item.id, f.items.value.single().id)
     }
 
     /** 肉鸽即使未开启强制启动也要让出；停止回调不得清掉抢占后的续跑意图。 */

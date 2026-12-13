@@ -59,10 +59,11 @@ private fun DroneFacilityField(
     onRoom: (String) -> Unit, onThreshold: (Int) -> Unit,
 ) {
     var choosing by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled) { if (!enabled) choosing = false }
     if (choosing) AlertDialog(
         onDismissRequest = { choosing = false }, title = { Text(label) },
         text = { Column {
-            rooms.forEach { room -> TextButton(onClick = { onRoom(room.roomKey); choosing = false }) { Text(room.displayName) } }
+            rooms.forEach { room -> TextButton(enabled = enabled, onClick = { if (enabled) onRoom(room.roomKey); choosing = false }) { Text(room.displayName) } }
             if (rooms.isEmpty()) Text(stringResource(R.string.regular_infrast_shift_need_scan))
         } },
         confirmButton = { TextButton(onClick = { choosing = false }) { Text(stringResource(R.string.common_cancel)) } },

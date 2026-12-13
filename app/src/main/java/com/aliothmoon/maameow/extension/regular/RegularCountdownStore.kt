@@ -79,6 +79,12 @@ class RegularCountdownStore(
     @Volatile
     var activeInfrastTrigger: RegularCountdownItem? = null
 
+    /** 消费倒计时至引擎启动之间也保留所属档案，防止配置短暂解锁。 */
+    private val _executingItem = MutableStateFlow<RegularCountdownItem?>(null)
+    val executingItem: StateFlow<RegularCountdownItem?> = _executingItem.asStateFlow()
+
+    fun setExecutingItem(item: RegularCountdownItem?) { _executingItem.value = item }
+
     /** 理智定时执行中临时放行作战参数，普通启动只挂定时。 */
     @Volatile var isCountdownExecuting: Boolean = false
 
