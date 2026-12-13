@@ -1,25 +1,25 @@
 {
   "schema": 1,
-  "sourceCommit": "b403b00c0784db454dca0221c6960deb3cb0523a",
+  "sourceCommit": "70ddc23dc6b6024da7e8611f9df83a6e59419bba",
   "upstreamCommit": "d4ad736c05984aed1175a5e09c783d4fa7272f24",
   "upstreamTag": "v0.29.1",
   "app": {
     "versionName": "0.29.1",
-    "versionCode": 1017,
+    "versionCode": 1018,
     "abi": "arm64-v8a",
     "asset": {
-      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.1-1017/MaaMeow-v0.29.1-1017-arm64-v8a.apk",
-      "sha256": "c91cd549e7b777d923b4467926e32dd2fbf6b41826f5a440ec552fb7ff176741"
+      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.1-1018/MaaMeow-v0.29.1-1018-arm64-v8a.apk",
+      "sha256": "f79e6c089995a6b3601facc37628dffcf216f55c68f2d8879a8cf0246843c0d7"
     },
-    "releaseNote": "MaaMeow v0.29.1 (1017) · MaaCore v6.23.2"
+    "releaseNote": "MaaMeow v0.29.1 (1018) · MaaCore v6.23.2"
   },
   "resource": {
     "core": "v6.23.2",
     "coreCommit": "7980fa9260dd472e4c66098ba2366919986f1e25",
     "version": "2026-11-24 02:54:06.000",
     "asset": {
-      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.1-1017/MaaResource.zip",
-      "sha256": "b6e5d603b08cbeccd224a86702a629e5e643ca97b42d73acdc801385c8fcb6f2"
+      "url": "https://github.com/Pylinx171/MAA-Meow/releases/download/v0.29.1-1018/MaaResource.zip",
+      "sha256": "16cadfc7594a3837838e108b0d068a337022110e2b7759f79993f31c8ef1db67"
     }
   }
 }
