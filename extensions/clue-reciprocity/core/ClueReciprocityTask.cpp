@@ -1213,23 +1213,33 @@ std::optional<bool> ClueReciprocityTask::prepare_gift_clue(int clue)
     }
     Rect tab_rect = FirstClueTab;
     tab_rect.x += (clue - 1) * ClueTabSpacing;
+    bool tab_from_ocr = false;
     // 优先用标签区 OCR 定位数字，若未命中则使用固定 1280x720 居中坐标兜底
     for (const auto& word : read(image, ClueTabStrip, false)) {
         if (word.text == std::to_string(clue) && std::abs(word.rect.x - tab_rect.x) <= 24) {
             tab_rect = word.rect;
+            tab_from_ocr = true;
             break;
         }
     }
     if (!click(tab_rect)) {
+        Log.warn(LogTag, "prepare_gift_clue click tab failed", "clue", clue, "tab_source", tab_from_ocr ? "ocr" : "fallback");
         return std::nullopt;
     }
     const auto first_clue = match(ctrler()->get_image(), "SelectClue");
     if (!first_clue) {
+        Log.info(LogTag, "prepare_gift_clue no selectable clue", "clue", clue, "tab_source", tab_from_ocr ? "ocr" : "fallback", "tab_x", tab_rect.x, "tab_y", tab_rect.y);
         return false;
     }
-    if (!click(*first_clue) || !match(ctrler()->get_image(), "ClueSelected") || !keep_needs_filter()) {
+    if (!click(*first_clue) || !match(ctrler()->get_image(), "ClueSelected")) {
+        Log.warn(LogTag, "prepare_gift_clue ClueSelected missing", "clue", clue, "tab_source", tab_from_ocr ? "ocr" : "fallback");
         return std::nullopt;
     }
+    if (!keep_needs_filter()) {
+        Log.warn(LogTag, "prepare_gift_clue keep_needs_filter failed", "clue", clue, "tab_source", tab_from_ocr ? "ocr" : "fallback");
+        return std::nullopt;
+    }
+    Log.info(LogTag, "prepare_gift_clue selected", "clue", clue, "tab_source", tab_from_ocr ? "ocr" : "fallback", "tab_x", tab_rect.x, "tab_y", tab_rect.y);
 
     return true;
 }
