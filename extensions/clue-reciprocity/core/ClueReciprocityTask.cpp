@@ -18,6 +18,7 @@
 #include "Controller/Controller.h"
 #include "Task/ProcessTask.h"
 #include "Utils/Logger.hpp"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/WorkingDir.hpp"
 #include "Vision/Infrast/InfrastClueVacancyImageAnalyzer.h"
 #include "Vision/Matcher.h"
@@ -542,18 +543,26 @@ std::optional<Rect> ClueReciprocityTask::find_word_contains(
     return std::nullopt;
 }
 
-std::optional<Rect> ClueReciprocityTask::match(const cv::Mat& image, const std::string& task_name)
+std::optional<Rect> ClueReciprocityTask::match(const cv::Mat& image, const std::string& task_name, double* score)
 {
+    if (score) *score = -1;
     if (image.empty()) {
         return std::nullopt;
     }
     Matcher matcher(image);
     matcher.set_log_tracing(false);
     matcher.set_task_info(task_name);
-    if (!matcher.analyze()) {
-        return std::nullopt;
+    const auto hit = matcher.analyze();
+    if (score) {
+        auto measured = hit;
+        if (!measured) {
+            // 降阈值只用于测分，点击判定始终使用原阈值的hit。
+            matcher.set_threshold(0.0);
+            measured = matcher.analyze();
+        }
+        *score = measured ? measured->score : -1;
     }
-    return matcher.get_result().rect;
+    return hit ? std::optional<Rect>(hit->rect) : std::nullopt;
 }
 
 std::optional<Rect> ClueReciprocityTask::find_page_arrow(const cv::Mat& image, bool forward)
@@ -866,32 +875,46 @@ std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::scan_
     return all;
 }
 
-bool ClueReciprocityTask::receive_new_gifts(const std::filesystem::path& path, Ledger& ledger)
+// 首次点击之外最多重试两次；每次重试都重新确认会客室及可见入口，未知页面不盲点。
+std::optional<bool> ClueReciprocityTask::open_pending_gift_drawer()
 {
-    const auto notification = match(ctrler()->get_image(), "InfrastClueFriendNew");
+    auto image = ctrler()->get_image();
+    double score = -1;
+    auto notification = match(image, "InfrastClueFriendNew", &score);
     if (!notification) {
-        return true;
-    }
-    const auto button = notification->move(Task.get("InfrastClueFriendNew")->rect_move);
-    if (!click(button)) {
+        Log.info(LogTag, "no pending friend clues", "entry_score", score);
         return false;
     }
-    // 实测点击「接收线索」红点后会向游戏服务器拉取列表，需等待侧边抽屉完成加载
-    bool drawer_ready = false;
-    for (int wait = 0; wait < 6 && !need_exit(); ++wait) {
-        const auto img = ctrler()->get_image();
-        if (has_text(read(img, DrawerTabs, false), "接收线索") ||
-            match(img, "GetFriendClue").has_value() ||
-            find_word_contains(img, { 850, 600, 430, 120 }, "全部收取").has_value()) {
-            drawer_ready = true;
-            break;
+    int attempts = 0;
+    for (int attempt = 0; attempt <= 2 && !need_exit(); ++attempt) {
+        ++attempts;
+        Log.info(LogTag, "pending drawer attempt", attempts, "entry_score", score, "entry_rect", *notification);
+        if (!click(notification->move(Task.get("InfrastClueFriendNew")->rect_move))) break;
+        // 实测入口需要拉取服务器列表，沿用有界等待，不重复点击领取按钮。
+        for (int wait = 0; wait < 6 && !need_exit(); ++wait) {
+            image = ctrler()->get_image();
+            if (has_text(read(image, DrawerTabs, false), "接收线索") || match(image, "GetFriendClue") ||
+                find_word_contains(image, { 850, 600, 430, 120 }, "全部收取")) return true;
+            if (!sleep(500)) break;
         }
-        sleep(500);
+        image = ctrler()->get_image();
+        if (attempt == 2 || need_exit() || !match(image, "ReceptionFlag") || !match(image, "SendClues")) break;
+        notification = match(image, "InfrastClueFriendNew", &score);
+        if (!notification) break;
     }
-    if (!drawer_ready) {
-        Log.warn(LogTag, "pending clue drawer did not open in time");
-        return close_drawer();
-    }
+    const bool saved = utils::save_debug_image(ctrler()->get_image(), utils::path("debug/clue-reciprocity"),
+        true, "pending friend clues incomplete", "pending-open-failed");
+    Log.warn(LogTag, "pending friend clues incomplete", "attempts", attempts, "entry_score", score,
+        "debug_frame_saved", saved, "; ledger unchanged; stopping clue steps");
+    close_drawer();
+    return std::nullopt;
+}
+
+bool ClueReciprocityTask::receive_new_gifts(const std::filesystem::path& path, Ledger& ledger)
+{
+    const auto drawer = open_pending_gift_drawer();
+    if (!drawer) return false;
+    if (!*drawer) return true;
     const auto cards = scan_cards(true);
     const auto after_scan = ctrler()->get_image();
     auto receive = match(after_scan, "GetFriendClue");
@@ -900,7 +923,8 @@ bool ClueReciprocityTask::receive_new_gifts(const std::filesystem::path& path, L
     }
     if (!cards || !receive) {
         Log.warn(LogTag, "cannot verify pending clue senders", "cards_ok", cards.has_value(), "receive_ok", receive.has_value());
-        return close_drawer();
+        close_drawer();
+        return false;
     }
     const size_t added = register_gifts(ledger, *cards, true);
     Log.info(LogTag, "pending friend clues scanned", "count", cards->size(), "newly_registered", added);

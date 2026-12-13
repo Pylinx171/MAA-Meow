@@ -51,23 +51,32 @@ public:
         store().erase(inst);
     }
 
+    // 按严格 ID、容错 ID、纯数字顺序识别；每级均先查单词再查拼接串。
+    // 纯数字至少六位，避开博士等级；调用方仍须限定首页博士信息区。
     static std::optional<std::string> parse_player_id(const std::vector<TextRect>& words)
     {
-        static const std::regex id_pattern(R"(ID[:!：;\s|lI]*([0-9]{6,12}))", std::regex::icase);
+        static const std::regex patterns[] {
+            std::regex(R"(ID[:!：;\s|lI]*([0-9]{6,12}))", std::regex::icase),
+            std::regex(R"(ID[^0-9]{0,12}([0-9]{6,12}))", std::regex::icase),
+            std::regex(R"(([0-9]{6,12}))"),
+        };
         std::string joined;
         for (const auto& word : words) {
-            std::smatch match;
-            if (std::regex_search(word.text, match, id_pattern)) {
-                return match[1].str();
-            }
             if (!joined.empty()) {
                 joined.push_back(' ');
             }
             joined += word.text;
         }
-        std::smatch match;
-        if (std::regex_search(joined, match, id_pattern)) {
-            return match[1].str();
+        for (const auto& pattern : patterns) {
+            std::smatch match;
+            for (const auto& word : words) {
+                if (std::regex_search(word.text, match, pattern)) {
+                    return match[1].str();
+                }
+            }
+            if (std::regex_search(joined, match, pattern)) {
+                return match[1].str();
+            }
         }
         return std::nullopt;
     }

@@ -83,7 +83,7 @@ private:
         const Rect& roi,
         std::string_view needle,
         std::string_view exclude = {});
-    std::optional<Rect> match(const cv::Mat& image, const std::string& task_name);
+    std::optional<Rect> match(const cv::Mat& image, const std::string& task_name, double* score = nullptr);
     std::optional<Rect> find_page_arrow(const cv::Mat& image, bool forward);
     bool select_received_tab();
     bool received_tab_active(const cv::Mat& image, const Rect& label);
@@ -91,6 +91,8 @@ private:
     bool clear_wall();
     bool close_drawer();
     bool open_received_library();
+    /** 无待收返回false、抽屉就绪返回true、领取入口失败返回空；失败不写账本。 */
+    std::optional<bool> open_pending_gift_drawer();
     std::optional<std::vector<Card>> scan_cards(bool pending);
     std::optional<std::vector<Card>> read_cards(const cv::Mat& image, bool pending);
     bool receive_new_gifts(const std::filesystem::path& path, Ledger& ledger);
