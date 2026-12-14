@@ -183,10 +183,27 @@ bool InfrastScheduledShiftTask::run_secondary(
     if (!swapped.empty()) {
         wait_bell_and_rest_operators(wait_seconds);
     }
-    out_need_dorm_fill = false;
-    fill_shift_details(mode, swapped, {}, 0, dorm_count * 5, out_details);
-    LogInfo << "InfrastScheduledShiftTask| 二队换班完成 swapped=" << swapped.size();
+    std::map<std::string, int> dummy_rest;
+    int stationed = 0;
+    int capacity = dorm_count * 5;
+    const bool scanned = scan_non_work_area(false, dorm_count, dummy_rest, stationed, capacity);
+    out_need_dorm_fill = (scanned && capacity > 0 && stationed < capacity);
+    fill_shift_details(mode, swapped, {}, stationed, capacity, out_details);
+    LogInfo << "InfrastScheduledShiftTask| 二队换班完成 swapped=" << swapped.size()
+            << " dorm=" << stationed << "/" << capacity;
     return true;
+}
+
+bool InfrastScheduledShiftTask::has_empty_dorm_slot(int dorm_count)
+{
+    std::map<std::string, int> dummy_rest;
+    int stationed = 0;
+    const int safe_dorms = std::clamp(dorm_count, 1, 4);
+    int capacity = safe_dorms * 5;
+    const bool scanned = scan_non_work_area(false, safe_dorms, dummy_rest, stationed, capacity);
+    LogInfo << "InfrastScheduledShiftTask| 收菜宿舍空位检查 scanned=" << scanned
+            << " dorm=" << stationed << "/" << capacity;
+    return scanned && capacity > 0 && stationed < capacity;
 }
 
 bool InfrastScheduledShiftTask::run_rescan(

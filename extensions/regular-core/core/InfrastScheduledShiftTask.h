@@ -68,6 +68,8 @@ public:
     bool wait_bell_and_rest_operators(int wait_seconds);
     /** 收菜后独立处理轮换与休整；返回值仅表示本轮发生轮换，供上层决定宿舍补位。 */
     bool handle_harvest_queue_rotation_and_rest();
+    /** 轻量扫描非工作区确认宿舍是否存在空位，供收菜等场景决定是否补位。 */
+    bool has_empty_dorm_slot(int dorm_count = 4);
 
 private:
     inline static const Rect OverviewEnterPoint { 120, 120, 1, 1 };

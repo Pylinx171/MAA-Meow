@@ -531,7 +531,7 @@
  #include "Task/Infrast/InfrastRecycleTask.h"
  #include "Task/Infrast/InfrastRewardRecycleProductTaskPlugin.h"
  #include "Task/Infrast/InfrastTradeTask.h"
-@@ -79,12 +81,246 @@
+@@ -79,12 +81,253 @@
      // 上一轮已进驻的编组本轮将永远匹配不到；写入空集让首个编组房间重新收集。
      // 默认模式（无编组）不读该键，无条件清空无影响
      status()->set_str(Status::InfrastAvailableOpersForGroup, json::array().dumps());
@@ -556,10 +556,14 @@
 +/** 收菜后的队列轮换与完成通知保持原顺序。 */
 +void asst::InfrastTask::finish_regular_harvest()
 +{
-+    if (pylinx::InfrastScheduledShiftTask(*this).handle_harvest_queue_rotation_and_rest() && !need_exit()) {
-+        // 队列轮换后宿舍可能出现空缺，复用默认宿舍补满任务用空闲干员填满
++    pylinx::InfrastScheduledShiftTask helper(*this);
++    const bool rotated = helper.handle_harvest_queue_rotation_and_rest();
++    if (!need_exit() && (rotated || helper.has_empty_dorm_slot())) {
++        // 队列轮换或宿舍存在空缺时，统一复用默认宿舍补满任务用空闲干员填满
 +        fill_regular_dorm_slots();
-+        callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("RegularHarvestQueueRotated"));
++        if (rotated) {
++            callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("RegularHarvestQueueRotated"));
++        }
 +    }
 +    // 一键收菜完成后通知 Android 端写入下一轮轮询倒计时
 +    json::value info = basic_info_with_what("RegularInfrastHarvestDone");
@@ -604,6 +608,9 @@
 +            json::value info = basic_info_with_what("RegularSecondaryShiftDone");
 +            info["details"] = std::move(shift_details);
 +            callback(AsstMsg::SubTaskExtraInfo, info);
++            if (need_dorm_fill && !need_exit()) {
++                fill_regular_dorm_slots();
++            }
 +            return true;
 +        }
 +        return false;
