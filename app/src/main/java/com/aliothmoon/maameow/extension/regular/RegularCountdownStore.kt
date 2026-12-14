@@ -87,6 +87,8 @@ class RegularCountdownStore(
 
     /** 理智定时执行中临时放行作战参数，普通启动只挂定时。 */
     @Volatile var isCountdownExecuting: Boolean = false
+    /** 本轮定期单模块执行期间是否收到过 TaskChainError，避免 AllTasksCompleted 置回 IDLE 后误判成功。 */
+    @Volatile var currentRunHadTaskError: Boolean = false
 
     @Volatile var activeFightTrigger: RegularCountdownItem? = null
 

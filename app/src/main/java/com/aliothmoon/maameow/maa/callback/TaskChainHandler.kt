@@ -148,6 +148,7 @@ class TaskChainHandler(
      */
     fun onTaskChainError(details: JSONObject) {
         clearRegularRoguelikeState()
+        markRegularCountdownRunError()
         val taskId = details.getIntValue("taskid", 0)
         subTaskHandler.clearThemeTarget(taskId)
         statusTracker.updateStatus(taskId, TaskRunStatus.ERROR)
@@ -347,6 +348,13 @@ class TaskChainHandler(
             store.regularRoguelikeProfileId = null
             store.resumeRoguelikeAfterPreempt = false
         }
+    }
+
+    /** 定期单模块执行期间若任一任务链出错，标记本轮失败以便执行器延迟重试。 */
+    private fun markRegularCountdownRunError() {
+        val store = org.koin.core.context.GlobalContext.getOrNull()
+            ?.getOrNull<com.aliothmoon.maameow.extension.regular.RegularCountdownStore>() ?: return
+        if (store.isCountdownExecuting) store.currentRunHadTaskError = true
     }
 
     private fun buildSanityReport(snapshot: SubTaskHandler.SanitySnapshot): String = buildString {

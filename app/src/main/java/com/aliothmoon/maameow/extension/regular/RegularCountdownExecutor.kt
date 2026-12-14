@@ -84,6 +84,10 @@ class RegularCountdownExecutor(
 ) {
     private val executionMutex = Mutex()
 
+    companion object {
+        private const val TASK_ERROR_RETRY_DELAY_MS = 5 * 60_000L
+    }
+
     /** 串行消费到期任务；闹钟重复投递时重新检查时间，避免提前执行未来条目。 */
     suspend fun execute(module: RegularCountdownModule, triggeredAtMs: Long) = executionMutex.withLock {
         Timber.i("定期倒计时执行 module=%s triggerAt=%d", module, triggeredAtMs)
@@ -163,7 +167,7 @@ class RegularCountdownExecutor(
             if (cfg != null) store.upsertItems(RegularFightSchedule.buildItems(cfg,
                 nowMillis(), nowMillis() + 60_000L, profile.id).filter { it.id == item.id })
         } else if (!ok && store.items.value.none { it.belongsToProfile(profile.id) && it.id == item.id }) {
-            store.upsertItems(listOf(item.copy(triggerAtMs = nowMillis() + 60_000L, profileId = profile.id)))
+            store.upsertItems(listOf(item.copy(triggerAtMs = nowMillis() + TASK_ERROR_RETRY_DELAY_MS, profileId = profile.id)))
         }
         store.activeInfrastTrigger = null
         store.activeFightTrigger = null
@@ -288,6 +292,7 @@ class RegularCountdownExecutor(
         profile: TaskProfile,
         moduleChain: List<TaskChainNode>,
     ): Boolean {
+        store.currentRunHadTaskError = false
         val result = startTaskChain(
             chain = moduleChain,
             profileRunDurationLimitMinutes = profile.runDurationLimitMinutes,
@@ -307,7 +312,7 @@ class RegularCountdownExecutor(
             it == MaaExecutionState.IDLE || it == MaaExecutionState.ERROR
         }
         waitMillis(400L)
-        return endState == MaaExecutionState.IDLE
+        return endState == MaaExecutionState.IDLE && !store.currentRunHadTaskError
     }
 
     /** 空值/default 是旧数据占位；显式档案不存在时拒绝串用当前档案。 */

@@ -21,6 +21,7 @@ class RegularCountdownExecutorTest {
         var now = 0L
         var paused = false
         var executing = false
+        var taskError = false
         val executingItem = MutableStateFlow<RegularCountdownItem?>(null)
         var rogueRunning = false
         var resumeRogue = false
@@ -68,6 +69,8 @@ class RegularCountdownExecutorTest {
             every { store.isPaused } answers { MutableStateFlow(paused) }
             every { store.isCountdownExecuting } answers { executing }
             every { store.isCountdownExecuting = any() } answers { executing = firstArg() }
+            every { store.currentRunHadTaskError } answers { taskError }
+            every { store.currentRunHadTaskError = any() } answers { taskError = firstArg() }
             every { store.isRegularRoguelikeRunning } answers { rogueRunning }
             every { store.isRegularRoguelikeRunning = any() } answers { rogueRunning = firstArg() }
             every { store.resumeRoguelikeAfterPreempt } answers { resumeRogue }
@@ -348,6 +351,34 @@ class RegularCountdownExecutorTest {
             f.executor().execute(RegularCountdownModule.RECRUIT, 0)
             coVerify(exactly = if (initial) 0 else 1) { f.composition.closeGame(any()) }
         }
+    }
+
+    /** 任务链发生 TaskChainError 且最终回到 IDLE 时，仍应判定失败并延迟 5 分钟重试，不被吞掉；若回调已写入新条目则不覆盖。 */
+    @Test fun taskChainErrorEndingInIdleReschedulesConsumedItem() = runTest {
+        val f = Fixture()
+        val item = f.item("INFRAST_FIAMMETTA_SWAP", RegularCountdownModule.INFRAST).copy(profileId = "regular-profile")
+        f.items.value = listOf(item)
+        f.onStart = {
+            f.taskError = true
+            f.state.value = MaaExecutionState.IDLE
+            StartTaskChainUseCase.Result.Success
+        }
+        f.executor().execute(RegularCountdownModule.INFRAST, 0)
+        val rescheduled = f.items.value.single()
+        assertEquals("INFRAST_FIAMMETTA_SWAP", rescheduled.id)
+        assertEquals(f.now + 5 * 60_000L, rescheduled.triggerAtMs)
+
+        val f2 = Fixture()
+        val item2 = f2.item("INFRAST_FIAMMETTA_SWAP", RegularCountdownModule.INFRAST).copy(profileId = "regular-profile")
+        f2.items.value = listOf(item2)
+        f2.onStart = {
+            f2.taskError = true
+            f2.items.value = listOf(item2.copy(triggerAtMs = 999_999L))
+            f2.state.value = MaaExecutionState.IDLE
+            StartTaskChainUseCase.Result.Success
+        }
+        f2.executor().execute(RegularCountdownModule.INFRAST, 0)
+        assertEquals(999_999L, f2.items.value.single().triggerAtMs)
     }
 
 }
