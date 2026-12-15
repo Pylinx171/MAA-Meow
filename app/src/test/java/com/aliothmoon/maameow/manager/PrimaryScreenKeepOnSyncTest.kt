@@ -58,6 +58,7 @@ class PrimaryScreenKeepOnSyncTest {
         sync.setActivityKeepOn(true)
         assertEquals("s" to true, next())
         saverShowing.value = true
+        assertNoPush()
         sync.setActivityKeepOn(false)
         assertNoPush()
         saverShowing.value = false

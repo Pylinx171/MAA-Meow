@@ -52,6 +52,7 @@ class LabRemoteSyncTest {
         assertEquals(setOf("flag_a", "flag_b"), pushed.poll(2, TimeUnit.SECONDS))
 
         serviceState.value = RemoteServiceManager.ServiceState.Died
+        assertNull(pushed.poll(150, TimeUnit.MILLISECONDS))
         remoteIds.value = emptySet()
         assertNull(pushed.poll(150, TimeUnit.MILLISECONDS))
 
