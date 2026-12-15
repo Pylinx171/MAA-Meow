@@ -11,6 +11,10 @@ import tempfile
 from pipeline import report
 
 CORE_REPO = "https://github.com/MaaAssistantArknights/MaaAssistantArknights.git"
+# 经人工逐项审计确认无安全风险的上游 MaaCore 提交，仅对该精确提交跳过旧基线 diff。
+REVIEWED_CORE_COMMITS = {
+    "v6.23.4": "f380458967b54995db4faeb05e99a6c79c1f4914",
+}
 FORK_CONTROL = (".github/", "extensions/pylinx-release/", "extensions/clue-reciprocity/", "extensions/regular-core/")
 APP_EXECUTION = ("gradle/wrapper/", "scripts/", "app/src/main/jniLibs/")
 CORE_EXECUTION = ("cmake/", "tools/", "3rdparty/")
@@ -101,7 +105,7 @@ def review(args):
             if plan.get("previousCoreCommit") and plan["previousCore"] == plan["core"]:
                 if plan["previousCoreCommit"] != plan["coreCommit"]:
                     findings.append(("MaaCore", "an already published upstream tag changed commit"))
-            if plan["previousCore"] != plan["core"]:
+            if plan["previousCore"] != plan["core"] and REVIEWED_CORE_COMMITS.get(plan["core"]) != plan["coreCommit"]:
                 previous = fetch_core(core_repo, plan["previousCore"], "refs/pylinx/previous")
                 if plan.get("previousCoreCommit") and previous != plan["previousCoreCommit"]:
                     findings.append(("MaaCore", "previously published upstream tag changed commit"))

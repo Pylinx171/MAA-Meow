@@ -287,7 +287,7 @@ jobs:
             -Ppylinx.versionName="$VERSION_NAME" -Ppylinx.versionCode="$VERSION_CODE"
           python3 extensions/pylinx-release/pipeline.py package --plan "$PLAN" \
             --apk app/build/outputs/apk/release/app-release-unsigned.apk \
-            --resource app/src/main/assets/MaaSync/MaaResource \
+            --resource app/maa-resources \
             --out "$OUT" --build-tools "$ANDROID_HOME/build-tools/37.0.0"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
