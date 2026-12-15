@@ -9,8 +9,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Apps
@@ -106,6 +110,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -127,15 +132,12 @@ import com.aliothmoon.maameow.constant.OFFICIAL_SHIZUKU_PACKAGE
 import com.aliothmoon.maameow.constant.Routes
 import com.aliothmoon.maameow.data.model.update.UpdateChannel
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
-import com.aliothmoon.maameow.domain.models.CoreDataLocation
 import com.aliothmoon.maameow.domain.models.AutoDownloadPolicy
 import com.aliothmoon.maameow.domain.models.RemoteBackend
 import com.aliothmoon.maameow.domain.models.VirtualDisplayBackend
 import com.aliothmoon.maameow.domain.service.AchievementReporter
-import com.aliothmoon.maameow.domain.service.ResourceInitService
 import com.aliothmoon.maameow.extension.PYLINX_REPO_URL
 import com.aliothmoon.maameow.extension.PylinxUiPolicy
-import com.aliothmoon.maameow.domain.state.ResourceInitState
 import com.aliothmoon.maameow.manager.ShizukuInstallHelper
 import com.aliothmoon.maameow.presentation.StaySober
 import com.aliothmoon.maameow.presentation.components.AdaptiveTaskPromptDialog
@@ -145,8 +147,6 @@ import com.aliothmoon.maameow.presentation.components.LocalSettingRowBleed
 import com.aliothmoon.maameow.presentation.components.LogExportController
 import com.aliothmoon.maameow.presentation.components.SettingInfoText
 import com.aliothmoon.maameow.presentation.components.SettingInfoToggle
-import com.aliothmoon.maameow.presentation.components.ReInitializeConfirmDialog
-import com.aliothmoon.maameow.presentation.components.ResourceInitDialog
 import com.aliothmoon.maameow.presentation.components.SettingRow
 import com.aliothmoon.maameow.presentation.components.TopAppBar
 import com.aliothmoon.maameow.presentation.components.horizontalBleed
@@ -182,6 +182,8 @@ import kotlinx.coroutines.flow.collectLatest
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
+import timber.log.Timber
+import java.io.FileNotFoundException
 
 /** 搜索框与设备区占前两项；搜索定位需同步偏移。 */
 private fun sectionItemIndex(sectionKey: String): Int = SettingsSections.ORDER.indexOf(sectionKey) + 2
@@ -202,19 +204,15 @@ fun SettingsView(
     updateViewModel: UpdateViewModel = koinViewModel(),
     permissionManager: PermissionManager = koinInject(),
     appSettingsManager: AppSettingsManager = koinInject(),
-    resourceInitService: ResourceInitService = koinInject(),
     achievementReporter: AchievementReporter = koinInject(),
 ) {
-    val resourceInitState by resourceInitService.state.collectAsStateWithLifecycle()
     val showChangelog by viewModel.showChangelog.collectAsStateWithLifecycle()
     val currentChangelog by viewModel.currentChangelog.collectAsStateWithLifecycle()
     val debugMode by viewModel.debugMode.collectAsStateWithLifecycle()
+    val enabledLabCount by viewModel.enabledLabCount.collectAsStateWithLifecycle()
     val autoCheckUpdate by viewModel.autoCheckUpdate.collectAsStateWithLifecycle()
     val autoDownloadPolicy by viewModel.autoDownloadPolicy.collectAsStateWithLifecycle()
     val startupBackend by viewModel.startupBackend.collectAsStateWithLifecycle()
-    val coreDataLocation by viewModel.coreDataLocation.collectAsStateWithLifecycle()
-    val pendingCoreDataLocation by viewModel.pendingCoreDataLocation.collectAsStateWithLifecycle()
-    val showClearCoreDataDialog by viewModel.showClearCoreDataDialog.collectAsStateWithLifecycle()
     val skipShizukuCheck by viewModel.skipShizukuCheck.collectAsStateWithLifecycle()
     val shizukuShortcutEnabled by viewModel.shizukuShortcutEnabled.collectAsStateWithLifecycle()
     val shizukuLaunchPackage by viewModel.shizukuLaunchPackage.collectAsStateWithLifecycle()
@@ -228,7 +226,7 @@ fun SettingsView(
     val tasksOverrideEnabled by viewModel.tasksOverrideEnabled.collectAsStateWithLifecycle()
     val updateChannel by viewModel.updateChannel.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
-    val useSystemMonetColor by viewModel.useSystemMonetColor.collectAsStateWithLifecycle()
+    val themeColor by viewModel.themeColor.collectAsStateWithLifecycle()
     val fontSizeScale by viewModel.fontSizeScale.collectAsStateWithLifecycle()
     val showAchievementSnackbar by viewModel.showAchievementSnackbar.collectAsStateWithLifecycle()
     val backgroundResolution by viewModel.backgroundResolution.collectAsStateWithLifecycle()
@@ -315,18 +313,29 @@ fun SettingsView(
         }
     }
 
+    val resources = LocalResources.current
+    val showStreamFailure: (Int, Throwable) -> Unit = { msgRes, e ->
+        Timber.w(e, "Config backup stream open failed")
+        val detail = e.message ?: e.javaClass.simpleName
+        Toast.makeText(context, resources.getString(msgRes, detail), Toast.LENGTH_SHORT).show()
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        context.contentResolver.openOutputStream(uri)?.let { viewModel.exportConfig(it) }
+        runCatching { context.contentResolver.openOutputStream(uri) ?: throw FileNotFoundException(uri.toString()) }
+            .onSuccess(viewModel::exportConfig)
+            .onFailure { showStreamFailure(R.string.settings_export_failed, it) }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        context.contentResolver.openInputStream(uri)?.let { viewModel.importConfig(it) }
+        runCatching { context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString()) }
+            .onSuccess(viewModel::importConfig)
+            .onFailure { showStreamFailure(R.string.settings_import_failed, it) }
     }
 
     var showShizukuAppPicker by remember { mutableStateOf(false) }
@@ -345,34 +354,6 @@ fun SettingsView(
         sheetVisible = showExportSheet,
         onSheetDismiss = { showExportSheet = false },
     )
-    pendingCoreDataLocation?.let { target ->
-        AdaptiveTaskPromptDialog(
-            visible = true,
-            title = stringResource(R.string.dialog_core_data_location_switch_title),
-            message = stringResource(
-                R.string.dialog_core_data_location_switch_message,
-                stringResource(target.labelRes())
-            ),
-            icon = Icons.Rounded.Build,
-            confirmText = stringResource(R.string.dialog_core_data_location_switch_confirm),
-            dismissText = stringResource(R.string.common_cancel),
-            onConfirm = { viewModel.confirmCoreDataLocationChange() },
-            onDismissRequest = { viewModel.dismissCoreDataLocationChange() }
-        )
-    }
-    if (showClearCoreDataDialog) {
-        AdaptiveTaskPromptDialog(
-            visible = true,
-            title = stringResource(R.string.settings_core_data_clear_title),
-            message = stringResource(R.string.dialog_core_data_clear_message),
-            icon = Icons.Rounded.Warning,
-            confirmText = stringResource(R.string.common_delete),
-            dismissText = stringResource(R.string.common_cancel),
-            confirmColor = MaterialTheme.colorScheme.error,
-            onConfirm = { viewModel.confirmClearCoreData() },
-            onDismissRequest = { viewModel.dismissClearCoreData() }
-        )
-    }
     if (showRestartDialog) {
         AdaptiveTaskPromptDialog(
             visible = true,
@@ -396,12 +377,19 @@ fun SettingsView(
     }
 
     if (showReInitConfirm) {
-        ReInitializeConfirmDialog(
+        AdaptiveTaskPromptDialog(
+            visible = true,
+            title = stringResource(R.string.resource_init_reinitialize_title),
+            message = stringResource(R.string.resource_init_reinitialize_message),
             onConfirm = {
                 showReInitConfirm = false
                 viewModel.reInitializeResources()
             },
-            onDismiss = { showReInitConfirm = false }
+            onDismissRequest = { showReInitConfirm = false },
+            confirmText = stringResource(R.string.resource_init_reinitialize_confirm),
+            dismissText = stringResource(R.string.common_cancel),
+            icon = Icons.Rounded.RestartAlt,
+            confirmColor = MaterialTheme.colorScheme.error,
         )
     }
 
@@ -434,13 +422,6 @@ fun SettingsView(
             confirmText = stringResource(R.string.common_confirm),
             dismissText = stringResource(R.string.common_cancel),
             icon = Icons.Rounded.Build
-        )
-    }
-
-    if (resourceInitState is ResourceInitState.Extracting) {
-        ResourceInitDialog(
-            state = resourceInitState,
-            onRetry = {}
         )
     }
 
@@ -643,14 +624,33 @@ fun SettingsView(
                                 )
                             }
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            SettingsSegment {
-                                SettingSwitchItem(
-                                    title = stringResource(R.string.settings_monet_color_title),
-                                    contentColor = contentColor,
-                                    checked = useSystemMonetColor,
-                                    icon = Icons.Rounded.ColorLens,
-                                    onCheckedChange = { viewModel.setUseSystemMonetColor(it) }
+                        SettingsSegment {
+                            SettingSearchTarget(R.string.settings_theme_color_title) {
+                                SettingRow(
+                                    title = stringResource(R.string.settings_theme_color_title),
+                                    description = themeColorSourceLabel(themeColor.source),
+                                    titleColor = contentColor,
+                                    leading = { SettingIcon(Icons.Rounded.ColorLens) },
+                                    trailing = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.outlineVariant,
+                                                        CircleShape,
+                                                    ),
+                                            )
+                                            RowTrailingIcon(RowTrailing.CHEVRON)
+                                        }
+                                    },
+                                    onClick = { navController.navigate(Routes.THEME_COLOR) },
                                 )
                             }
                         }
@@ -758,29 +758,6 @@ fun SettingsView(
                                     icon = Icons.AutoMirrored.Rounded.FactCheck,
                                     onCheckedChange = { viewModel.setSkipShizukuCheck(it) }
                                 )
-                            }
-                        }
-                        SettingsSegment {
-                            SettingSearchTarget(R.string.settings_core_data_location_title) {
-                                SettingChoiceItem(
-                                    title = stringResource(R.string.settings_core_data_location_title),
-                                    icon = Icons.Rounded.FolderOpen,
-                                    entries = CoreDataLocation.entries,
-                                    selected = coreDataLocation,
-                                    label = { stringResource(it.labelRes()) },
-                                    onSelected = { viewModel.requestCoreDataLocationChange(it) },
-                                )
-                            }
-                        }
-                        SettingsSegment {
-                            SettingSearchTarget(R.string.settings_core_data_clear_title) {
-                                SettingClickItem(
-                                    title = stringResource(R.string.settings_core_data_clear_title),
-                                    icon = Icons.Rounded.DeleteSweep,
-                                    trailing = RowTrailing.NONE,
-                                ) {
-                                    viewModel.requestClearCoreData()
-                                }
                             }
                         }
                     }
@@ -1130,6 +1107,32 @@ fun SettingsView(
                     }
                 }
 
+                // 实验室
+                item {
+                    SettingsSection(
+                        title = stringResource(R.string.settings_section_lab),
+                        sectionKey = SettingsSections.LAB,
+                        revealToken = revealToken(SettingsSections.LAB),
+                    ) {
+                        SettingsSegment {
+                            SettingSearchTarget(R.string.settings_lab_title) {
+                                SettingClickItem(
+                                    title = stringResource(R.string.settings_lab_title),
+                                    info = stringResource(R.string.settings_lab_desc),
+                                    icon = Icons.Rounded.Science,
+                                    badge = if (enabledLabCount > 0) {
+                                        stringResource(R.string.settings_lab_enabled_count, enabledLabCount)
+                                    } else {
+                                        null
+                                    },
+                                    contentColor = contentColor,
+                                    onClick = { navController.navigate(Routes.LAB) },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 关于
                 item {
                     SettingsSection(
@@ -1240,6 +1243,7 @@ private fun SettingClickItem(
     description: String = "",
     info: String? = null,
     icon: ImageVector? = null,
+    badge: String? = null,
     trailing: RowTrailing = RowTrailing.CHEVRON,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit
@@ -1251,7 +1255,19 @@ private fun SettingClickItem(
         titleColor = contentColor,
         descriptionColor = MaterialTheme.colorScheme.onSurfaceVariant,
         leading = icon?.let { { SettingIcon(it) } },
-        trailing = if (trailing == RowTrailing.NONE) null else ({ RowTrailingIcon(trailing) }),
+        trailing = when {
+            badge != null -> ({
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    SettingPill(badge, MaterialTheme.colorScheme.primary)
+                    if (trailing != RowTrailing.NONE) RowTrailingIcon(trailing)
+                }
+            })
+            trailing == RowTrailing.NONE -> null
+            else -> ({ RowTrailingIcon(trailing) })
+        },
         onClick = onClick,
     )
 }
@@ -1531,9 +1547,4 @@ private fun AppSettingsManager.AppLanguage.label(): String = stringResource(
     }
 )
 
-@StringRes
-private fun CoreDataLocation.labelRes(): Int = when (this) {
-    CoreDataLocation.APP_DIR -> R.string.settings_core_data_location_app_dir
-    CoreDataLocation.LOCAL_TMP -> R.string.settings_core_data_location_local_tmp
-}
 

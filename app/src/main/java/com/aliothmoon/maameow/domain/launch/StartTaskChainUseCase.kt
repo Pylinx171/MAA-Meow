@@ -76,8 +76,8 @@ class StartTaskChainUseCase(
             }
         }
 
-        // 必须先于静音，换进程会让旧进程收尾时解除静音
-        composition.prepareResources(plan.clientType)
+        // 必须先于静音，换进程会让旧进程收尾时解除静音；链分析已等过热更
+        composition.prepareResources(plan.clientType, awaitHotUpdate = false)
 
         if (appSettingsManager.muteOnGameLaunch.value) {
             muteCoordinator.mute(plan.clientType)
@@ -92,6 +92,7 @@ class StartTaskChainUseCase(
             profileId = plan.profileId,
             launchSource = context.launchSource,
             coldWake = context.coldWake,
+            trigger = context.trigger,
         ) {
             if (scheduleLabel != null) {
                 sessionLogger.appendAndWait(

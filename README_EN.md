@@ -12,6 +12,9 @@ One-click automation for all daily tasks, powered by image recognition
 [![GitHub Stars](https://img.shields.io/github/stars/Aliothmoon/MAA-Meow?style=flat-square)](https://github.com/Aliothmoon/MAA-Meow/stargazers)
 [![GitHub Downloads](https://img.shields.io/github/downloads/Aliothmoon/MAA-Meow/total?style=flat-square&label=Downloads)](https://github.com/Aliothmoon/MAA-Meow/releases)
 
+<a href="https://trendshift.io/repositories/23129" target="_blank"><img src="https://trendshift.io/api/badge/repositories/23129" alt="Aliothmoon/MAA-Meow | GitHub Trending #1" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/23129" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/23129/daily?language=Kotlin" alt="Aliothmoon/MAA-Meow | Trendshift Kotlin #1" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+
 [Download](https://github.com/Aliothmoon/MAA-Meow/releases/latest) · [FAQ](https://docs.maameow.com/faq/getting-started/) · [Issues](https://github.com/Aliothmoon/MAA-Meow/issues) · [QQ Group](https://join.maameow.com/)
 
 **English** | **[中文](README.md)**
@@ -23,10 +26,10 @@ One-click automation for all daily tasks, powered by image recognition
 > No root required. Run Arknights in the background! Still in development — expect instability. Feedback is welcome!
 
 <p align="center">
-  <img src="docs/zh-cn/manual/screenshots/home.png" width="200" />
-  <img src="docs/zh-cn/manual/screenshots/background_task.png" width="200" />
-  <img src="docs/zh-cn/manual/screenshots/schedule.png" width="200" />
-  <img src="docs/zh-cn/manual/screenshots/auto_controls.png" width="200" />
+  <img src="docs/zh-cn/manual/screenshots/tasks-light.jpg" width="200" />
+  <img src="docs/zh-cn/manual/screenshots/copilot-dark.jpg" width="200" />
+  <img src="docs/zh-cn/manual/screenshots/schedule-light.jpg" width="200" />
+  <img src="docs/zh-cn/manual/screenshots/island-pip.jpg" width="200" />
 </p>
 
 ## Features

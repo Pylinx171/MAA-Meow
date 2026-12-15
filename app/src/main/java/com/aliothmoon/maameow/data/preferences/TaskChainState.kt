@@ -1,5 +1,6 @@
 package com.aliothmoon.maameow.data.preferences
 
+import com.aliothmoon.maameow.data.migration.LegacyResourcePath
 import android.content.Context
 import android.content.res.Configuration
 import androidx.datastore.core.DataStore
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.aliothmoon.maameow.data.achievement.AchievementEvents
 import com.aliothmoon.maameow.data.achievement.AchievementRepository
+import com.aliothmoon.maameow.data.model.FightConfig
 import com.aliothmoon.maameow.data.model.InfrastConfig
 import com.aliothmoon.maameow.data.model.MallConfig
 import com.aliothmoon.maameow.data.model.OperProgressConfig
@@ -21,6 +23,7 @@ import com.aliothmoon.maameow.data.model.TaskProfile
 import com.aliothmoon.maameow.data.model.TaskTypeInfo
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.WakeUpConfig
+import com.aliothmoon.maameow.data.model.moveStage
 import com.aliothmoon.maameow.domain.models.RunDurationLimit
 import com.aliothmoon.maameow.utils.JsonUtils
 import com.aliothmoon.maameow.utils.i18n.LocaleBootstrap.resolveSelectedLanguage
@@ -256,12 +259,12 @@ class TaskChainState(
                 val adoptRegularDefaults = isRegularWeeding && prefs[REGULAR_DEFAULTS_KEY] != true
                 val storedActiveId = prefs[ACTIVE_PROFILE_KEY]
 
-                val decodedProfiles = prefs[PROFILES_KEY]?.let {
+                val rawProfiles = prefs[PROFILES_KEY]?.let {
                     runCatching { json.decodeFromString<List<TaskProfile>>(it) }.onFailure { e ->
                         Timber.e(e, "TaskChainState decodeFromString error")
                     }.getOrNull()
-                }?.migrated()
-                val storedProfiles = decodedProfiles?.let { adoptReclamation(it, storedActiveId) }
+                }
+                val storedProfiles = rawProfiles?.migrated()?.let { adoptReclamation(it, storedActiveId) }
 
                 val needsDefaultProfile = storedProfiles.isNullOrEmpty()
 
@@ -280,9 +283,9 @@ class TaskChainState(
                 val activeProfile =
                     profiles.firstOrNull { it.id == storedActiveId } ?: profiles.first()
 
-                // 迁出生息演算会换成新列表
+                // 迁移改写（旧路径、生息演算迁出等）要落盘，按内容比较
                 val needsSync = adoptRegularDefaults || needsDefaultProfile || storedActiveId != activeProfile.id ||
-                        storedProfiles !== decodedProfiles
+                        storedProfiles != rawProfiles
 
                 locked {
                     profileListRecreated = needsDefaultProfile
@@ -381,14 +384,28 @@ class TaskChainState(
         }
     }
 
-    suspend fun updateNodeConfig(nodeId: String, config: TaskParamProvider) {
+    suspend fun updateNodeConfig(
+        nodeId: String,
+        config: TaskParamProvider,
+        originalConfig: TaskParamProvider? = null,
+    ) {
         mutate { current ->
             val idx = current.indexOfFirst { it.id == nodeId }
             if (idx >= 0) {
-                current[idx] = current[idx].copy(config = config)
+                current[idx] = current[idx].withConfigEdit(config, originalConfig)
             } else {
                 Timber.w("updateNodeConfig: node %s not found", nodeId)
             }
+        }
+    }
+
+    suspend fun moveFightStage(profileId: String, nodeId: String, expectedOrder: List<String>, from: Int, to: Int) {
+        mutate { current ->
+            if (_profileId.value != profileId) return@mutate
+            val index = current.indexOfFirst { it.id == nodeId }
+            val node = current.getOrNull(index) ?: return@mutate
+            val config = node.config as? FightConfig ?: return@mutate
+            current[index] = node.copy(config = config.moveStage(expectedOrder, from, to))
         }
     }
 
@@ -762,7 +779,17 @@ class TaskChainState(
     /** 旧配置迁移与取值校正，两个解码入口（DataStore 载入与导入备份）共用 */
     private fun List<TaskProfile>.migrated(): List<TaskProfile> = map { profile ->
         profile.copy(
-            chain = profile.chain.map { it.copy(config = it.config.migrate()) },
+            chain = profile.chain.map { node ->
+                val config = node.config.migrate()
+                // 旧版存的外置 Maa/resource/ 预设路径一次性改写为 VFS 路径
+                node.copy(
+                    config = if (config is InfrastConfig) {
+                        config.copy(customInfrastFile = LegacyResourcePath.rewrite(config.customInfrastFile))
+                    } else {
+                        config
+                    },
+                )
+            },
             // 手改的备份可能越界，界面显示与实际生效须一致
             runDurationLimitMinutes = profile.runDurationLimitMinutes
                 ?.coerceIn(RunDurationLimit.MIN_MINUTES, RunDurationLimit.MAX_MINUTES),

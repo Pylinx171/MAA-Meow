@@ -40,7 +40,6 @@ import androidx.navigation.NavController
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.datasource.ResourceDownloader
 import com.aliothmoon.maameow.data.model.InfrastConfig
-import com.aliothmoon.maameow.domain.state.ResourceInitState
 import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot
@@ -49,7 +48,6 @@ import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
 import com.aliothmoon.maameow.presentation.components.AdaptiveTaskPromptDialog
 import com.aliothmoon.maameow.presentation.components.ChangelogDialog
 import com.aliothmoon.maameow.presentation.components.ReleaseNoteText
-import com.aliothmoon.maameow.presentation.components.ResourceInitDialog
 import com.aliothmoon.maameow.presentation.onboarding.onboardingBlocksStartupDialogs
 import com.aliothmoon.maameow.presentation.state.UiEffect
 import com.aliothmoon.maameow.presentation.viewmodel.HomeViewModel
@@ -75,8 +73,7 @@ fun HomeView(
     regularWeeding: RegularWeedingViewModel = koinInject(),
     depotRepository: com.aliothmoon.maameow.data.repository.DepotRepository = koinInject(),
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    HomeStartupEffectsAndDialogs(viewModel = viewModel, updateViewModel = updateViewModel, uiState = uiState)
+    HomeStartupEffectsAndDialogs(viewModel = viewModel, updateViewModel = updateViewModel)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -168,36 +165,28 @@ private fun HomeTopBar() {
 private fun HomeStartupEffectsAndDialogs(
     viewModel: HomeViewModel,
     updateViewModel: UpdateViewModel,
-    uiState: com.aliothmoon.maameow.presentation.state.HomeUiState,
 ) {
     val startupDialog by updateViewModel.startupUpdateDialog.collectAsStateWithLifecycle()
     val changelogDialog by updateViewModel.changelogDialog.collectAsStateWithLifecycle()
-    val showCoreDirInaccessibleDialog by viewModel.showCoreDirInaccessibleDialog.collectAsStateWithLifecycle()
     val startupDialogsBlocked = onboardingBlocksStartupDialogs()
-    HomeStartupEffects(viewModel, updateViewModel, uiState, startupDialogsBlocked)
-    var failedDialogDismissed by remember(uiState.resourceInitState) { mutableStateOf(false) }
-    if (uiState.resourceInitState !is ResourceInitState.Failed || !failedDialogDismissed) {
-        ResourceInitDialog(uiState.resourceInitState, { failedDialogDismissed = true }, { viewModel.onTryResourceInit() })
-    }
+    HomeStartupEffects(viewModel, updateViewModel, startupDialogsBlocked)
     changelogDialog?.takeIf { !startupDialogsBlocked && !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING }?.let {
         ChangelogDialog(content = it, onDismiss = { updateViewModel.dismissChangelog() })
     }
     startupDialog?.takeIf { !startupDialogsBlocked }?.let { result ->
         HomeStartupUpdateDialog(updateViewModel, result)
     }
-    HomeStartupAlertDialogs(viewModel, showCoreDirInaccessibleDialog)
 }
 
-/** 冷启动资源与更新检查不受首页布局迁移影响。 */
+/** 冷启动更新检查不受首页布局迁移影响。 */
 @Composable
 private fun HomeStartupEffects(
-    viewModel: HomeViewModel, updateViewModel: UpdateViewModel,
-    uiState: com.aliothmoon.maameow.presentation.state.HomeUiState,
+    viewModel: HomeViewModel,
+    updateViewModel: UpdateViewModel,
     startupDialogsBlocked: Boolean,
 ) {
     val context = LocalContext.current
 
-    LaunchedEffect(Unit) { viewModel.checkAndInitResource() }
     LaunchedEffect(Unit) {
         updateViewModel.toastMessage.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
     }
@@ -208,37 +197,14 @@ private fun HomeStartupEffects(
             }
         }
     }
-    LaunchedEffect(uiState.resourceInitState) {
-        if (uiState.resourceInitState is ResourceInitState.Ready) {
-            updateViewModel.refreshResourceVersion()
-            if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) updateViewModel.checkPendingChangelog()
-        }
+    // 资源无需解压，进首页即可刷新版本号并检查更新公告
+    LaunchedEffect(Unit) {
+        updateViewModel.refreshResourceVersion()
+        if (!PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING) updateViewModel.checkPendingChangelog()
     }
-    LaunchedEffect(uiState.resourceInitState, startupDialogsBlocked) {
-        if (uiState.resourceInitState is ResourceInitState.Ready && !startupDialogsBlocked) updateViewModel.checkUpdatesOnStartup()
+    LaunchedEffect(startupDialogsBlocked) {
+        if (!startupDialogsBlocked) updateViewModel.checkUpdatesOnStartup()
     }
-
-}
-
-/** 首页保留资源目录异常提示；运行模式异常由设置页设备区唯一承载。 */
-@Composable
-private fun HomeStartupAlertDialogs(
-    viewModel: HomeViewModel,
-    showCoreDirInaccessibleDialog: Boolean,
-) {
-    if (showCoreDirInaccessibleDialog) {
-        AdaptiveTaskPromptDialog(
-            visible = true,
-            title = stringResource(R.string.dialog_core_dir_inaccessible_title),
-            message = stringResource(if (viewModel.isCoreSeparated) R.string.dialog_core_dir_local_tmp_inaccessible_message else R.string.dialog_core_dir_inaccessible_message),
-            icon = Icons.Rounded.Warning,
-            confirmText = stringResource(R.string.dialog_core_data_location_switch_confirm),
-            dismissText = stringResource(R.string.common_cancel),
-            onConfirm = { viewModel.switchCoreDataLocationForAccess() },
-            onDismissRequest = { viewModel.dismissCoreDirInaccessibleDialog() },
-        )
-    }
-
 }
 
 /** 确认弹窗沿用原有下载选择与关闭语义，不切换更新源。 */

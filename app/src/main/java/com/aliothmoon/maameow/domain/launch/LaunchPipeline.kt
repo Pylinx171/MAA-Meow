@@ -4,6 +4,7 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.domain.models.RunMode
+import com.aliothmoon.maameow.domain.service.DeviceShutdown
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.MaaNotificationCenter
 import com.aliothmoon.maameow.domain.service.RunLaunchSource
@@ -57,6 +58,7 @@ class LaunchPipeline(
     private val screenSaver: ScreenSaverController,
     private val screenPower: ScreenPowerController,
     private val taskEndRegistry: TaskEndRegistry,
+    private val deviceShutdown: DeviceShutdown,
     private val notificationCenter: MaaNotificationCenter,
     private val keyguardLocked: () -> Boolean,
     private val screenInteractive: () -> Boolean,
@@ -163,11 +165,16 @@ class LaunchPipeline(
             strategyName = request.displayName,
             scheduledTimeMs = request.scheduledTimeMs,
             runMode = appSettingsManager.runMode.value.name,
+            triggerSource = request.trigger?.source,
         )
 
         try {
             setPhase(request, LaunchSession.Phase.DevicePrep, presentation)
             log.append(uiTextOf(R.string.schedule_log_received, request.displayName))
+            val trigger = request.trigger
+            if (trigger != null && trigger.source.byDaemon) {
+                log.append(uiTextOf(R.string.schedule_log_woken_by_daemon, trigger.delayMs / 1000L))
+            }
 
             val state = compositionService.state.value
             val busy = state == MaaExecutionState.RUNNING
@@ -358,6 +365,7 @@ class LaunchPipeline(
                         profileId = request.profileId,
                         launchSource = launchSource,
                         coldWake = coldWake,
+                        trigger = request.trigger,
                     ),
                     scheduleLabel = request.displayName,
                 )
@@ -538,6 +546,7 @@ class LaunchPipeline(
                 result = result,
                 message = message,
                 runMode = appSettingsManager.runMode.value.name,
+                triggerSource = request.trigger?.source,
             )
             if (request.strategyId.isNotEmpty()) {
                 scheduleRepository.recordExecutionResult(
@@ -590,7 +599,8 @@ class LaunchPipeline(
             screenSaver.hide()
         }
         // 手动停止说明有人在用，不退；退出要等通知发完，不占 TaskEndRegistry 的收集协程，熄屏也交给它排在关服务前
-        if (exitApp && reason != TaskEndRegistry.Reason.MANUAL) {
+        // 要关机就不退：退出会断开提权服务，关机就调不了
+        if (exitApp && reason != TaskEndRegistry.Reason.MANUAL && !deviceShutdown.armedFor(reason)) {
             scope.launch { terminateApp(autoSleep) }
             return
         }

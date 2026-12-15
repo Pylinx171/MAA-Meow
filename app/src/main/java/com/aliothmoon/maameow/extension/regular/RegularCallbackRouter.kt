@@ -8,7 +8,6 @@ import com.aliothmoon.maameow.data.model.LogItem
 import com.aliothmoon.maameow.data.model.LogLevel
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
-import com.aliothmoon.maameow.manager.RemoteServiceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,9 +31,7 @@ class RegularCallbackRouter(
     private val logger: MaaSessionLogger,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val nowMillis: () -> Long = System::currentTimeMillis,
-    private val applyDrone: (Int, String) -> Boolean = { id, params ->
-        RemoteServiceManager.getInstanceOrNull()?.maaCoreService?.SetTaskParams(id, params) == true
-    },
+    private val applyDrone: (Int, String) -> Boolean = { _, _ -> false },
 ) {
     /** 捕获启动时的配置，后续切档与改配置不能重定向已排队的回调。 */
     data class Session(val profileId: String, val isRegular: Boolean, val config: InfrastConfig?)

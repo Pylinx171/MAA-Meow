@@ -1,6 +1,7 @@
 package com.aliothmoon.maameow.data.preferences
 
 import com.aliothmoon.maameow.data.notification.NotificationSettings
+import com.aliothmoon.maameow.data.preferences.ConfigBackupManager.Companion.sanitized
 import com.aliothmoon.maameow.domain.models.AppSettings
 import com.aliothmoon.maameow.utils.InputTooLargeException
 import com.aliothmoon.maameow.utils.readTextAtMost
@@ -115,6 +116,30 @@ class ConfigBackupManagerTest {
         assertEquals("true", merged.operBoxAssistEnabled)
         // 其余设置仍以备份为准
         assertEquals("FOREGROUND", merged.runMode)
+    }
+
+    @Test
+    fun colorOsWarningSkip_roundTripsThroughBackup() {
+        val exported = AppSettings(skipColorOsPermissionMonitorWarning = "true").sanitized()
+        assertEquals("true", exported.skipColorOsPermissionMonitorWarning)
+
+        val importedTrue = AppSettings(skipColorOsPermissionMonitorWarning = "true")
+            .withLocalBackupFields(AppSettings(skipColorOsPermissionMonitorWarning = "false"))
+        assertEquals("true", importedTrue.skipColorOsPermissionMonitorWarning)
+
+        val importedFalse = AppSettings(skipColorOsPermissionMonitorWarning = "false")
+            .withLocalBackupFields(AppSettings(skipColorOsPermissionMonitorWarning = "true"))
+        assertEquals("false", importedFalse.skipColorOsPermissionMonitorWarning)
+    }
+
+    @Test
+    fun mutedGameMarker_staysLocal() {
+        val pkg = "com.hypergryph.arknights"
+        assertEquals("", AppSettings(mutedGamePackage = pkg).sanitized().mutedGamePackage)
+
+        val imported = AppSettings(mutedGamePackage = "com.other")
+            .withLocalBackupFields(AppSettings(mutedGamePackage = pkg))
+        assertEquals(pkg, imported.mutedGamePackage)
     }
 
     @Test

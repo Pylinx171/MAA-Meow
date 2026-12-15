@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
 import android.os.Process
+import com.aliothmoon.maameow.schedule.service.ScheduleDaemonEntry
 import timber.log.Timber
 
 class RootServiceBootstrapProvider : ContentProvider() {
@@ -14,7 +15,11 @@ class RootServiceBootstrapProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-        if (method != RootServiceBootstrapRegistry.METHOD_ATTACH_REMOTE_SERVICE || extras == null) {
+        if (method != RootServiceBootstrapRegistry.METHOD_ATTACH_REMOTE_SERVICE &&
+            method != RootServiceBootstrapRegistry.METHOD_ACK_BOOTSTRAP &&
+            method != RootServiceBootstrapRegistry.METHOD_FETCH_LOG_FDS &&
+            method != ScheduleWakeDaemon.METHOD_TRIGGER
+        ) {
             return super.call(method, arg, extras)
         }
         val callingUid = Binder.getCallingUid()
@@ -23,6 +28,23 @@ class RootServiceBootstrapProvider : ContentProvider() {
             Timber.w("Rejecting root bootstrap caller uid=%s", callingUid)
             return null
         }
+
+        if (method == ScheduleWakeDaemon.METHOD_TRIGGER) {
+            return ScheduleDaemonEntry.onTrigger(context ?: return null, extras)
+        }
+
+        if (method == RootServiceBootstrapRegistry.METHOD_ACK_BOOTSTRAP) {
+            if (!arg.isNullOrEmpty()) {
+                RootServiceBootstrapRegistry.closeHandshakeFds(arg)
+            }
+            return Bundle.EMPTY
+        }
+
+        if (method == RootServiceBootstrapRegistry.METHOD_FETCH_LOG_FDS) {
+            return fetchLogFds(arg)
+        }
+
+        if (extras == null) return null
 
         val token = extras.getString(RootServiceBootstrapRegistry.KEY_TOKEN)
             ?: return null
@@ -34,9 +56,28 @@ class RootServiceBootstrapProvider : ContentProvider() {
             return null
         }
 
+        val lifeline = RootServiceBootstrapRegistry.lifelineReadEnd()
+        // Bundle 不向嵌套 PFD 传 WRITE_RETURN_VALUE，由对端 ack 后主动关
+        RootServiceBootstrapRegistry.trackHandshakeFds(token, binder, listOf(lifeline))
+
         return Bundle().apply {
             putBinder(RootServiceBootstrapRegistry.KEY_APP_BINDER, appBinder)
-            putParcelable(RootServiceBootstrapRegistry.KEY_LIFELINE, RootServiceBootstrapRegistry.lifelineReadEnd())
+            putParcelable(RootServiceBootstrapRegistry.KEY_LIFELINE, lifeline)
+        }
+    }
+
+    private fun fetchLogFds(token: String?): Bundle? {
+        if (token.isNullOrEmpty()) return null
+        val handshake = RootServiceBootstrapRegistry.openRemoteLogHandshake() ?: return Bundle.EMPTY
+        if (!RootServiceBootstrapRegistry.trackLogFds(token, handshake.fds)) {
+            handshake.fds.forEach { runCatching { it.close() } }
+            return null
+        }
+        return Bundle().apply {
+            putParcelableArrayList(RootServiceBootstrapRegistry.KEY_LOG_FDS, handshake.fds)
+            putLong(RootServiceBootstrapRegistry.KEY_LOG_MAX_SEGMENT_BYTES, handshake.maxSegmentBytes)
+            putInt(RootServiceBootstrapRegistry.KEY_LOG_MIN_PRIORITY, handshake.minPriority)
+            putInt(RootServiceBootstrapRegistry.KEY_LOG_TZ_OFFSET_SEC, handshake.tzOffsetSec)
         }
     }
 

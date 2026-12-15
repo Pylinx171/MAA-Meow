@@ -12,6 +12,7 @@ import com.aliothmoon.maameow.data.resource.ResourceDataManager
 import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.models.PlanSideTask
 import com.aliothmoon.maameow.domain.service.AchievementReporter
+import com.aliothmoon.maameow.data.resource.LocalDiskVfs
 import com.aliothmoon.maameow.domain.service.AppAliveChecker
 import com.aliothmoon.maameow.remote.AppAliveStatus
 import com.aliothmoon.maameow.utils.i18n.uiTextDynamic
@@ -61,6 +62,7 @@ class PrepareTaskStartUseCaseTest {
             every { operBoxUseYituliuApi } returns operBoxViaYituliu
         },
         metadataGate = mockk { coEvery { awaitCurrent(any()) } returns true },
+        vfs = LocalDiskVfs,
     )
 
     /** 注入确定性设备状态，验证警告确认与目标屏检查彼此独立。 */

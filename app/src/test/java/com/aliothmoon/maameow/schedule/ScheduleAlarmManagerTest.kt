@@ -12,18 +12,23 @@ import com.aliothmoon.maameow.schedule.model.ScheduleType
 import com.aliothmoon.maameow.schedule.service.ScheduleAlarmManager
 import io.mockk.EqMatcher
 import io.mockk.OfTypeMatcher
+import io.mockk.clearConstructorMockk
+import io.mockk.clearStaticMockk
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.spyk
-import io.mockk.unmockkAll
+import io.mockk.unmockkConstructor
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Test
 import java.time.DayOfWeek
 import java.time.ZoneId
@@ -45,13 +50,35 @@ class ScheduleAlarmManagerTest {
         intervalMinutes = 60,
     )
 
+    // 清在 @After：下个用例构造字段时已是干净状态，与原先 unmockkAll 一致
     @After
-    fun tearDown() = unmockkAll()
+    fun tearDown() {
+        unmockkStatic(ZonedDateTime::class)
+        clearStaticMockk(SystemClock::class, PendingIntent::class)
+        clearConstructorMockk(Intent::class, AlarmManager.AlarmClockInfo::class)
+    }
+
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun mockStatics() {
+            mockkStatic(SystemClock::class, PendingIntent::class)
+            mockkConstructor(Intent::class, AlarmManager.AlarmClockInfo::class)
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun unmockStatics() {
+            unmockkStatic(SystemClock::class, PendingIntent::class)
+            unmockkConstructor(Intent::class, AlarmManager.AlarmClockInfo::class)
+        }
+    }
 
     @Test
     fun fixedTimeInNextMinuteRegistersAtScheduledTime() {
         val now = ZonedDateTime.of(2026, 9, 9, 12, 0, 45, 0, ZoneId.systemDefault())
         val scheduled = now.plusMinutes(1).withSecond(0)
+        // 整类挂会让 JDK 私有静态方法走不通，只在本用例挂
         mockkStatic(ZonedDateTime::class)
         every { ZonedDateTime.now(any<ZoneId>()) } returns now
         val scheduledTime = scheduled.toInstant().toEpochMilli()
@@ -186,9 +213,35 @@ class ScheduleAlarmManagerTest {
     }
 
     @Test
+    fun pendingTriggersAreArmedOrClaimedButUnstartedPointsInsideTheWindow() {
+        val armed = usePrefs("schedule_armed")
+        val fired = context.getSharedPreferences("schedule_fired", Context.MODE_PRIVATE) as FakeSharedPreferences
+        val started = context.getSharedPreferences("schedule_started", Context.MODE_PRIVATE) as FakeSharedPreferences
+        val now = 10_000_000L
+        val from = now - 600_000L
+
+        // 闹钟丢了：挂着的点过了还没触发
+        armed.data["lost"] = now - 60_000L
+        // 闹钟到了但起服务失败：认领过，已续排到下一次
+        armed.data["failed"] = now + 3_600_000L
+        fired.data["failed"] = now - 60_000L
+        // 正常拉起
+        armed.data["ok"] = now + 3_600_000L
+        fired.data["ok"] = now - 60_000L
+        started.data["ok"] = now - 60_000L
+        // 过了补跑窗口
+        armed.data["stale"] = from
+
+        assertEquals(listOf(now - 60_000L), alarms.pendingTriggers("lost", from, now))
+        assertEquals(listOf(now - 60_000L), alarms.pendingTriggers("failed", from, now))
+        assertTrue(alarms.pendingTriggers("ok", from, now).isEmpty())
+        assertTrue(alarms.pendingTriggers("stale", from, now).isEmpty())
+        assertTrue(alarms.pendingTriggers("never-armed", from, now).isEmpty())
+    }
+
+    @Test
     fun rearmingOverAnUnfiredSlotQueuesItAsMissed() {
         val armed = usePrefs("schedule_armed")
-        mockkStatic(SystemClock::class)
         every { SystemClock.elapsedRealtime() } returns 30L * 86_400_000L
         prepareRegistration()
         val hourly = strategy.copy(startTimeMs = System.currentTimeMillis() - 7_200_000L)
@@ -214,6 +267,30 @@ class ScheduleAlarmManagerTest {
         assertTrue(alarms.scheduleNext(hourly))
         alarms.markFired(hourly.id, stale)
         assertTrue(alarms.drainMissed().isEmpty())
+    }
+
+    @Test
+    fun rearmingOverADueUnfiredPointKeepsItForTheDaemon() {
+        val armed = usePrefs("schedule_armed")
+        every { SystemClock.elapsedRealtime() } returns 30L * 86_400_000L
+        prepareRegistration()
+        val now = System.currentTimeMillis()
+        val hourly = strategy.copy(startTimeMs = now - 7_200_000L)
+        val due = now - 30_000L
+        armed.data[hourly.id] = due
+
+        alarms.rescheduleAll(listOf(hourly))
+        assertTrue(armed.data.getValue(hourly.id) as Long > now)
+        assertTrue(alarms.drainMissed().isEmpty())
+        assertEquals(
+            listOf(due),
+            alarms.pendingTriggers(hourly.id, now - ScheduleAlarmManager.MISSED_GRACE_MS, System.currentTimeMillis()),
+        )
+
+        alarms.rescheduleAll(listOf(hourly))
+        assertEquals(listOf(due), alarms.pendingTriggers(hourly.id, now - ScheduleAlarmManager.MISSED_GRACE_MS, now))
+        alarms.rescheduleAll(listOf(hourly.copy(enabled = false)))
+        assertTrue(alarms.pendingTriggers(hourly.id, now - ScheduleAlarmManager.MISSED_GRACE_MS, now).isEmpty())
     }
 
     @Test
@@ -274,13 +351,12 @@ class ScheduleAlarmManagerTest {
 
     @Test
     fun reconcileRepairsBrokenStrategies_andKeepsHealthyOrDelayedAlarms() {
-        val prefs = mutableMapOf<String, FakePrefs>()
+        val prefs = mutableMapOf<String, FakeSharedPreferences>()
         every { context.getSharedPreferences(any(), any()) } answers {
-            prefs.getOrPut(firstArg()) { FakePrefs() }
+            prefs.getOrPut(firstArg()) { FakeSharedPreferences() }
         }
-        val armed = prefs.getOrPut("schedule_armed") { FakePrefs() }
-        val fired = prefs.getOrPut("schedule_fired") { FakePrefs() }
-        mockkStatic(SystemClock::class)
+        val armed = prefs.getOrPut("schedule_armed") { FakeSharedPreferences() }
+        val fired = prefs.getOrPut("schedule_fired") { FakeSharedPreferences() }
         every { SystemClock.elapsedRealtime() } returns 30L * 86_400_000L
         prepareRegistration()
 
@@ -337,57 +413,27 @@ class ScheduleAlarmManagerTest {
     }
 
     /** prefs 换成内存实现，返回 [name] 那份 */
-    private fun usePrefs(name: String): FakePrefs {
-        val prefs = mutableMapOf<String, FakePrefs>()
+    private fun usePrefs(name: String): FakeSharedPreferences {
+        val prefs = mutableMapOf<String, FakeSharedPreferences>()
         every { context.getSharedPreferences(any(), any()) } answers {
-            prefs.getOrPut(firstArg()) { FakePrefs() }
+            prefs.getOrPut(firstArg()) { FakeSharedPreferences() }
         }
-        return prefs.getOrPut(name) { FakePrefs() }
-    }
-
-    private class FakePrefs : SharedPreferences {
-        val data = mutableMapOf<String, Any?>()
-        override fun getAll(): MutableMap<String, *> = data.toMutableMap()
-        override fun getString(key: String, defValue: String?) = data[key] as? String ?: defValue
-        override fun getStringSet(key: String, defValues: MutableSet<String>?) = defValues
-        override fun getInt(key: String, defValue: Int) = data[key] as? Int ?: defValue
-        override fun getLong(key: String, defValue: Long) = data[key] as? Long ?: defValue
-        override fun getFloat(key: String, defValue: Float) = data[key] as? Float ?: defValue
-        override fun getBoolean(key: String, defValue: Boolean) = data[key] as? Boolean ?: defValue
-        override fun contains(key: String) = key in data
-        override fun registerOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-        override fun unregisterOnSharedPreferenceChangeListener(l: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
-            private val ops = mutableListOf<(MutableMap<String, Any?>) -> Unit>()
-            override fun putString(key: String, value: String?) = apply { ops += { it[key] = value } }
-            override fun putStringSet(key: String, values: MutableSet<String>?) = apply { ops += { it[key] = values } }
-            override fun putInt(key: String, value: Int) = apply { ops += { it[key] = value } }
-            override fun putLong(key: String, value: Long) = apply { ops += { it[key] = value } }
-            override fun putFloat(key: String, value: Float) = apply { ops += { it[key] = value } }
-            override fun putBoolean(key: String, value: Boolean) = apply { ops += { it[key] = value } }
-            override fun remove(key: String) = apply { ops += { it.remove(key) } }
-            override fun clear() = apply { ops += { it.clear() } }
-            override fun commit(): Boolean { ops.forEach { it(data) }; return true }
-            override fun apply() { commit() }
-        }
+        return prefs.getOrPut(name) { FakeSharedPreferences() }
     }
 
     private fun prepareRegistration(triggerTime: Long? = null) {
         every { alarms.canScheduleExact() } returns true
         every { alarms.useAlarmClock } returns true
-        mockkConstructor(Intent::class)
         every { anyConstructed<Intent>().setClassName(any<Context>(), any()) } answers { self as Intent }
         every { anyConstructed<Intent>().setClass(any<Context>(), MainActivity::class.java) } answers { self as Intent }
         every { anyConstructed<Intent>().setFlags(any()) } answers { self as Intent }
         every { anyConstructed<Intent>().putExtra(any<String>(), any<String>()) } answers { self as Intent }
         every { anyConstructed<Intent>().putExtra(any<String>(), any<Long>()) } answers { self as Intent }
         every { anyConstructed<Intent>().putExtra(any<String>(), any<Int>()) } answers { self as Intent }
-        mockkStatic(PendingIntent::class)
         every { PendingIntent.getBroadcast(any(), any(), any(), any()) } answers {
             slots.getOrPut(secondArg()) { mockk(relaxed = true) }
         }
         every { PendingIntent.getActivity(any(), any(), any(), any()) } returns mockk()
-        mockkConstructor(AlarmManager.AlarmClockInfo::class)
         if (triggerTime != null) {
             every {
                 constructedWith<AlarmManager.AlarmClockInfo>(

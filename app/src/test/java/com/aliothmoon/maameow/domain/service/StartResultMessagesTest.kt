@@ -25,4 +25,18 @@ class StartResultMessagesTest {
 
         assertEquals(uiTextOf(R.string.task_start_error_backend_unavailable, "Root"), message)
     }
+
+    @Test
+    fun environmentUnsupported_doesNotSuggestReinitResources() {
+        val message = resolveStartResultMessage(MaaCompositionService.StartResult.EnvironmentUnsupported)
+
+        assertEquals(uiTextOf(R.string.task_start_error_environment_unsupported), message)
+    }
+
+    @Test
+    fun serviceUnbound_asksToStartAgain() {
+        val message = resolveStartResultMessage(MaaCompositionService.StartResult.ServiceUnbound)
+
+        assertEquals(uiTextOf(R.string.task_start_error_service_unbound), message)
+    }
 }

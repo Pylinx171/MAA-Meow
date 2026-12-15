@@ -6,11 +6,13 @@ import com.alibaba.fastjson2.JSONObject
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.achievement.AchievementEvents
 import com.aliothmoon.maameow.data.achievement.AchievementRepository
+import com.aliothmoon.maameow.data.model.DepotMaintainConfig
 import com.aliothmoon.maameow.data.model.FightConfig
 import com.aliothmoon.maameow.data.model.LogItem
 import com.aliothmoon.maameow.data.model.LogLevel
 import com.aliothmoon.maameow.data.model.RecruitCombination
 import com.aliothmoon.maameow.data.model.RecruitOper
+import com.aliothmoon.maameow.data.model.RecruitOperOwnership
 import com.aliothmoon.maameow.data.model.RecruitTagsLog
 import com.aliothmoon.maameow.data.model.RecruitTagsKind
 import com.aliothmoon.maameow.data.model.RoguelikeConfig
@@ -831,15 +833,15 @@ class SubTaskHandler(
 
             "RecruitResult" -> {
                 val level = subDetails?.getIntValue("level") ?: 0
-                val recruitTooltip = buildRecruitResultTooltip(subDetails)
+                val recruitTooltip = buildRecruitResultTooltip(subDetails, recruitOwnedLookup())
                 sessionLogger.append(
                     LogItem(
                         content = "$level ★ Tags",
                         level = if (level >= 5) LogLevel.RARE else LogLevel.INFO,
-                        recruitTooltip = recruitTooltip
+                        recruitTooltip = recruitTooltip,
                     )
                 )
-                toolboxResultCollector.onRecruitResult(subDetails)
+                toolboxResultCollector.onRecruitResult(recruitTooltip.orEmpty())
                 if (level >= 5) {
                     notificationCenter.notifyRecruitHighRarity(level)
                 }
@@ -899,7 +901,7 @@ class SubTaskHandler(
                 append("${str("StartCombat")}$name", LogLevel.TRACE)
             }
 
-            "UseMedicine" -> handleUseMedicine(subDetails)
+            "UseMedicine" -> handleUseMedicine(details.getIntValue("taskid", 0), subDetails)
             "ReclamationReport" -> handleReclamationReport(subDetails)
             "ReclamationProcedureStart" -> {
                 val times = subDetails?.getIntValue("times") ?: 0
@@ -1130,7 +1132,7 @@ class SubTaskHandler(
         )
     }
 
-    private fun handleUseMedicine(subDetails: JSONObject?) {
+    private fun handleUseMedicine(taskId: Int, subDetails: JSONObject?) {
         val count = subDetails?.getIntValue("count") ?: 0
         val isExpiring = subDetails?.getBooleanValue("is_expiring") ?: false
         if (count > 0) medicineUsedTotal += count
@@ -1142,8 +1144,8 @@ class SubTaskHandler(
 
         val baseLog = if (isExpiring) {
             if (count > 0) expiringMedicineUsedTotal += count
-            // 上游 dev-v2 925ff331a: 回调不带 expire_days, 反查当前 active fight config 计算天数
-            val days = computeExpireDaysFromActiveConfig()
+            // 上游 dev-v2 925ff331a: 回调不带 expire_days, 反查当前任务的配置计算天数
+            val days = expireDaysOf(taskId)
             val prefix = if (days > 0) {
                 str("ExpiringMedicineUsedDays", days)
             } else {
@@ -1184,18 +1186,14 @@ class SubTaskHandler(
         }
     }
 
-    /**
-     * 反查当前任务链中第一个启用过期药的 FightConfig, 计算最终过期天数
-     * 算法对齐上游 WPF: max(用户配置天数, 活动结束前两天时距本周末天数)
-     * 同一时刻通常只有一个 fight 在执行, 此简化是安全的
-     */
-    private fun computeExpireDaysFromActiveConfig(): Int {
-        val fight = chainState.chain.value
-            .mapNotNull { it.config as? FightConfig }
-            .firstOrNull { it.useExpiringMedicine }
-            ?: return 0
-
-        return fight.effectiveExpireDays(activityManager.getActivityAwareExpireDays())
+    /** 找不到节点为 0，对齐 WPF FightTaskUserControlModel.Callback */
+    private fun expireDaysOf(taskId: Int): Int {
+        val nodeId = statusTracker.getNodeId(taskId) ?: return 0
+        return when (val config = chainState.chain.value.firstOrNull { it.id == nodeId }?.config) {
+            is FightConfig -> config.effectiveExpireDays(activityManager)
+            is DepotMaintainConfig -> config.effectiveExpireDays(activityManager)
+            else -> 0
+        }
     }
 
     private fun currentRoguelikeConfig(): RoguelikeConfig? =
@@ -1239,40 +1237,43 @@ class SubTaskHandler(
     // ==================== 公招干员信息解析 ====================
 
     /**
-     * 参考 WPF ToolboxViewModel.UpdateRecruitResult。颜色由 UI 层按主题渲染。
+     * 参考 WPF ToolboxViewModel.UpdateRecruitResult，颜色由 UI 层按主题渲染
      * JSON：details.result = [{ level, tags[], opers[{ id, name, level }] }, ...]
      */
-    private fun buildRecruitResultTooltip(details: JSONObject?): List<RecruitCombination>? {
+    private fun buildRecruitResultTooltip(
+        details: JSONObject?,
+        owned: RecruitOwnedLookup?,
+    ): List<RecruitCombination>? {
         val resultArray = details?.getJSONArray("result") ?: return null
         if (resultArray.isEmpty()) return null
 
-        val combos = (0 until resultArray.size).mapNotNull { i ->
-            val comb = resultArray.getJSONObject(i) ?: return@mapNotNull null
+        val combos = resultArray.mapNotNull { entry ->
+            val comb = entry as? JSONObject ?: return@mapNotNull null
             val tagLevel = comb.getIntValue("level")
-            val tagsArray = comb.getJSONArray("tags")
-            val tags = if (tagsArray != null) {
-                (0 until tagsArray.size).mapNotNull { tagsArray.getString(it) }
-            } else emptyList()
-
-            val opersArray = comb.getJSONArray("opers")
-            val opers = if (opersArray != null && opersArray.isNotEmpty()) {
-                (0 until opersArray.size).mapNotNull { j ->
-                    val oper = opersArray.getJSONObject(j) ?: return@mapNotNull null
-                    val operName = oper.getString("name") ?: return@mapNotNull null
-                    val operLevel = oper.getIntValue("level")
-                    val localizedName =
-                        resourceDataManager.getLocalizedCharacterName(operName) ?: operName
-                    RecruitOper(starLevel = operLevel, name = localizedName)
-                }.sortedByDescending { it.starLevel }
-            } else {
-                emptyList()
-            }
-
+            val tags = comb.getJSONArray("tags")?.mapNotNull { it?.toString() } ?: emptyList()
+            val opers = comb.getJSONArray("opers")?.mapNotNull { operEntry ->
+                val oper = operEntry as? JSONObject ?: return@mapNotNull null
+                val operName = oper.getString("name") ?: return@mapNotNull null
+                val operId = oper.getString("id").orEmpty()
+                val operLevel = oper.getIntValue("level")
+                RecruitOper(
+                    starLevel = operLevel,
+                    name = resourceDataManager.getLocalizedCharacterName(operName) ?: operName,
+                    id = operId,
+                    ownership = owned?.of(operId, operName, operLevel, tagLevel)
+                        ?: RecruitOperOwnership.Unknown,
+                )
+            }?.sortedWith(recruitOperOrder) ?: emptyList()
             RecruitCombination(starLevel = tagLevel, tags = tags, opers = opers)
         }
 
         return combos.takeIf { it.isNotEmpty() }
     }
+
+    private fun recruitOwnedLookup(): RecruitOwnedLookup? =
+        runCatching { toolboxResultCollector.recruitOwnedLookup(runProfileId) }
+            .onFailure { Timber.w(it, "读取公招比对用干员箱失败，本条结果不标拥有状态") }
+            .getOrNull()
 
     /**
      * 像素画进度写运行日志

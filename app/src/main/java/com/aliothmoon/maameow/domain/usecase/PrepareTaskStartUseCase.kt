@@ -4,6 +4,7 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.TaskChainNode
 import com.aliothmoon.maameow.data.model.WakeUpConfig
 import com.aliothmoon.maameow.domain.service.RunLaunchSource
+import com.aliothmoon.maameow.domain.service.RunTrigger
 import com.aliothmoon.maameow.utils.i18n.UiText
 import com.aliothmoon.maameow.utils.i18n.uiTextJoin
 import com.aliothmoon.maameow.utils.i18n.uiTextLines
@@ -89,6 +90,8 @@ data class TaskStartContext(
     },
     /** 定时触发唤醒前是否熄屏；非定时触发为 null */
     val coldWake: Boolean? = null,
+    val trigger: RunTrigger? = null,
+    val willMuteGame: Boolean = false,
 ) {
     fun acknowledged(acknowledgement: TaskStartAcknowledgement): TaskStartContext {
         return copy(acknowledgements = acknowledgements + acknowledgement)

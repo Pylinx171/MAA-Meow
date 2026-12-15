@@ -76,7 +76,8 @@ data class FloatingPanelState(
     val isEditMode: Boolean = false,
     val isAddingTask: Boolean = false,
     val isProfileMode: Boolean = false,
-    val dialog: PanelDialogUiState? = null
+    val dialog: PanelDialogUiState? = null,
+    val isStartPending: Boolean = false,
 )
 
 /** 统一弹窗的视觉语义类型。 */
@@ -118,4 +119,5 @@ data class PanelDialogUiState(
     val dismissText: UiText? = null,
     val confirmAction: PanelDialogConfirmAction = PanelDialogConfirmAction.DISMISS_ONLY,
     val fixAction: PanelDialogFixAction? = null,
+    val dontRemindText: UiText? = null,
 )

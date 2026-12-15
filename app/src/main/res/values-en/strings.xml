@@ -1,10 +1,10 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">MaaMeow</string>
-    <string name="volume_key_service_description">Double-tap volume down to toggle the control panel</string>
-    <string name="accessibility_helper_service_description">Accessibility helper: double-tap volume down to toggle the control panel</string>
+    <string name="accessibility_helper_service_description">Accessibility helper: double-tap volume down to toggle the control panel. Only listens to volume keys and never reads screen content</string>
     <string name="common_confirm">Confirm</string>
     <string name="common_cancel">Cancel</string>
     <string name="common_later">Later</string>
+    <string name="common_dont_remind_again">Don\'t remind again</string>
     <string name="common_restart_now">Restart Now</string>
     <string name="common_restart_later">Later</string>
     <string name="common_confirm_restart">Confirm Restart</string>
@@ -34,7 +34,6 @@
     <string name="search_keywords_theme">theme dark night black monet color colour</string>
     <string name="search_keywords_font_size">font text size scale zoom</string>
     <string name="search_keywords_backend">elevation shizuku root permission backend</string>
-    <string name="search_keywords_data_location">data directory folder storage path location</string>
     <string name="search_keywords_resolution">resolution virtual display 1080 720 quality</string>
     <string name="search_keywords_pip">picture in picture pip floating window</string>
     <string name="search_keywords_wake_unlock">lock screen unlock wake password pin gesture schedule</string>
@@ -46,7 +45,7 @@
     <string name="search_keywords_auto_download_update">Wi-Fi wifi cellular mobile data metered network</string>
     <string name="settings_section_update">Updates</string>
     <string name="settings_reinit_resource_title">Reinitialize Resources</string>
-    <string name="settings_reinit_resource_desc">Re-extract from the bundled resource pack</string>
+    <string name="settings_reinit_resource_desc">Clear downloaded resource updates to restore bundled resources</string>
     <string name="settings_auto_check_update_title">Check for updates on startup</string>
     <string name="settings_auto_check_update_desc">Automatically check for app and resource updates at launch</string>
     <string name="settings_auto_download_update_title">Auto-download updates</string>
@@ -78,30 +77,20 @@
     <string name="settings_section_background_run">Background Mode</string>
     <string name="settings_section_task">Task Settings</string>
     <string name="settings_startup_backend_title">Startup Mode</string>
-    <string name="settings_startup_backend_desc">Choose how the app obtains system permissions</string>
-    <string name="settings_core_data_location_title">MAA resource directory</string>
-    <string name="settings_core_data_location_app_dir">App directory</string>
-    <string name="settings_core_data_location_local_tmp">Separate directory</string>
-    <string name="dialog_core_data_location_switch_title">Switch MAA resource directory</string>
-    <string name="dialog_core_data_location_switch_message">Switching to "%1$s" requires an app restart. Continue?</string>
-    <string name="dialog_core_data_location_switch_confirm">Switch and restart</string>
-    <string name="settings_core_data_clear_title">Clear separate directory</string>
-    <string name="dialog_core_data_clear_message">All resources and logs in the separate directory will be deleted and re-extracted on the next connection. Continue?</string>
-    <string name="settings_core_data_clear_done">Separate directory cleared</string>
-    <string name="settings_core_data_clear_failed">Clear failed. Make sure the Shizuku / Root service is connected</string>
-    <string name="settings_core_data_clear_busy">A task is running. Stop it before clearing</string>
     <string name="settings_reinit_resource_busy">A task is running. Stop it before re-initializing</string>
-    <string name="dialog_core_dir_inaccessible_title">Resource directory inaccessible</string>
-    <string name="dialog_core_dir_inaccessible_message">This system restricts access to the app directory. Switch to the separate directory and restart to continue.</string>
-    <string name="dialog_core_dir_local_tmp_inaccessible_message">The separate directory is not writable, most likely because the Root backend created it as root. Starting once with the Root backend repairs it automatically, or switch back to the app directory and restart.</string>
-    <!-- settings: monet theme color (system Material You toggle, Android 12+) -->
-    <string name="settings_monet_color_title">Monet Theme Color</string>
-    <string name="settings_monet_color_desc">Generate colors from your wallpaper; off uses the built-in blue theme.</string>
+    <string name="settings_reinit_resource_done">Hot-update resources cleared; restored to bundled version</string>
+    <string name="settings_reinit_resource_updating">A resource update is in progress. Re-initialize after it finishes</string>
+    <!-- settings: theme color (built-in / system monet / custom seed) -->
+    <string name="settings_theme_color_title">Theme color</string>
+    <string name="settings_theme_color_source_builtin">Built-in</string>
+    <string name="settings_theme_color_source_system">System</string>
+    <string name="settings_theme_color_source_custom">Custom</string>
+    <string name="settings_theme_color_system_desc">Follows your system wallpaper colors (Material You)</string>
+    <string name="settings_theme_color_background_override">Background image colors are on, so the current colors come from the image</string>
 
     <string name="settings_achievement_title">Achievements</string>
     <string name="settings_achievement_desc">View MaaMeow milestones and hidden easter eggs</string>
     <string name="settings_achievement_debug_title">Achievement Debug</string>
-    <string name="settings_achievement_debug_desc">Manually unlock, unlock all, or clear achievement records</string>
     <string name="settings_theme_title">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_white">Light</string>
@@ -127,15 +116,11 @@
     <string name="settings_background_crop_reset">Reset</string>
     <string name="settings_background_crop_rotate">Rotate 90°</string>
     <string name="settings_background_crop_save">Save Background</string>
-    <string name="settings_background_crop_zoom_in">Zoom in background</string>
-    <string name="settings_background_crop_zoom_out">Zoom out background</string>
     <string name="settings_language_title">Language</string>
-    <string name="settings_language_system">Follow System</string>
     <string name="settings_language_zh">中文</string>
     <string name="settings_language_en">English</string>
     <string name="settings_language_ko">한국어</string>
     <string name="settings_background_resolution_title">Background Resolution</string>
-    <string name="settings_background_resolution_desc">Background mode only</string>
     <string name="settings_virtual_display_backend_title">Virtual Display Mode</string>
     <string name="settings_virtual_display_backend_desc">Auto tries Legacy first and upgrades to VDM if permissions are limited or an independent display group cannot be obtained. Legacy uses the classic path only. VDM requires an independent display group and never falls back.</string>
     <string name="settings_virtual_display_backend_auto">Auto</string>
@@ -150,7 +135,6 @@
     <string name="settings_shizuku_launch_app_default_desc">Using official Shizuku</string>
     <string name="settings_shizuku_launch_app_selected_desc">Currently using: %1$s</string>
     <string name="settings_shizuku_launch_app_reset_title">Restore Default Shortcut</string>
-    <string name="settings_shizuku_launch_app_reset_desc">Reset to official Shizuku</string>
     <string name="settings_shizuku_launch_app_picker_title">Select Shizuku App</string>
     <string name="settings_shizuku_launch_app_picker_failed">Failed to load app list</string>
     <string name="settings_shizuku_launch_app_loading">Loading app list…</string>
@@ -215,8 +199,6 @@
     <string name="settings_tasks_override_desc">Do not modify unless you know what you are doing — incorrect values will break MAA</string>
     <string name="settings_tasks_override_edit_title">Edit Config JSON</string>
     <string name="settings_game_package_title">Custom Game Client Packages</string>
-    <string name="settings_game_package_picker_title">Select Game App for %1$s</string>
-    <string name="settings_game_package_reset">Restore default package</string>
     <string name="settings_game_package_busy">A task is running. Stop it before changing this</string>
     <string name="common_save">Save</string>
     <string name="editor_json_valid">JSON valid</string>
@@ -226,7 +208,6 @@
     <string name="settings_notification_title">Notification Settings</string>
     <string name="settings_notification_desc">Manage internal and external notification channels</string>
     <string name="settings_live_update_title">Running Notification Style</string>
-    <string name="settings_live_update_desc">Adjust content, color and icon for the current presentation</string>
 
     <string name="settings_section_data">Data Management</string>
     <string name="settings_export_config_title">Export Configuration</string>
@@ -351,14 +332,9 @@
     <string name="home_btn_close_service">Close All Services</string>
 
     <!-- home: service status strings -->
-    <string name="home_status_service_error">Service Error</string>
-    <string name="home_status_service_connecting">Starting…</string>
     <string name="home_status_disconnected">Not Started</string>
-    <string name="home_status_resource_loading">Loading Resources…</string>
-    <string name="home_status_resource_failed">Resource Load Failed</string>
-    <string name="home_status_resource_not_loaded">Resources Not Loaded</string>
-    <string name="home_status_task_error">Task Error</string>
-    <string name="home_status_task_starting">Starting Task…</string>
+    <string name="home_status_loading">Loading…</string>
+    <string name="home_status_load_failed">Load Failed</string>
     <string name="home_status_task_running">Running</string>
     <string name="home_status_ready">Ready</string>
     <string name="remote_backend_permission_label">%1$s Permission</string>
@@ -377,6 +353,7 @@
     <string name="home_toast_open_shizuku_failed">Failed to open Shizuku. Please make sure Shizuku is installed</string>
     <string name="home_toast_open_service_failed">Failed to open service: %1$s</string>
     <string name="home_toast_close_service_failed">Failed to close service: %1$s</string>
+    <string name="home_toast_close_service_busy">A task is running. Stop it before closing services</string>
     <string name="home_toast_change_resolution_failed">Failed to change resolution: %1$s</string>
     <string name="home_toast_resolution_too_small">Screen size %1$dx%2$d is below the 1280x720 minimum</string>
     <string name="home_toast_reset_resolution_failed">Failed to reset resolution: %1$s</string>
@@ -385,7 +362,6 @@
     <!-- dialog: update found -->
     <string name="dialog_update_found_title">Update Available</string>
     <string name="dialog_update_app_version_line">App version: %1$s\n</string>
-    <string name="dialog_update_resource_version_line">Resource version: %1$s</string>
     <string name="dialog_update_confirm">Download and Update</string>
     <string name="dialog_update_dismiss">Later</string>
 
@@ -443,7 +419,6 @@
     <string name="copilot_not_found">No corresponding file found! %1$s</string>
     <string name="copilot_set_not_found">No corresponding Copilot set found! %1$s</string>
     <string name="copilot_json_error">Copilot Json Error!</string>
-    <string name="copilot_network_service_error">Request to the network service failed!</string>
     <string name="copilot_status_loaded">Copilot loaded: %1$s</string>
     <string name="copilot_status_added_multi">Added %1$d tasks to the job list</string>
     <string name="copilot_unknown_operator">Unknown Operator</string>
@@ -529,6 +504,10 @@
     <string name="bg_auto_mute_on_launch">Mute game audio on launch</string>
     <string name="bg_auto_close_on_end">Close game when task ends</string>
     <string name="bg_toast_auto_closed_on_end">Task finished. Game closed automatically</string>
+    <string name="bg_auto_shutdown_on_end">Shut down after tasks</string>
+    <string name="bg_auto_shutdown_off">Never</string>
+    <string name="bg_auto_shutdown_once">Once</string>
+    <string name="bg_auto_shutdown_always">Always</string>
     <string name="bg_auto_run_duration_limit">Limit run duration</string>
     <string name="bg_auto_run_duration_limit_value">%1$d min</string>
     <string name="bg_auto_run_duration_limit_remaining">Remaining: %1$s</string>
@@ -547,6 +526,7 @@
     <string name="dialog_mute_game_title">Mute the game?</string>
     <string name="dialog_mute_game_message">This relies on system APIs and may not work or may fail to restore audio on some devices.\nA more reliable option is to set media volume to 0 with the volume keys.</string>
     <string name="dialog_mute_game_confirm">Mute anyway</string>
+    <string name="dialog_mute_game_coloros_warning">ColorOS: “Disable permission monitoring” (renamed “Disable system optimization” on newer ColorOS) is off, so the system may block game muting. Please enable it in Developer options; if it is hidden, switch the system language to English temporarily, turn on “Disable system optimization”, then switch back.</string>
     <string name="dialog_hardware_screen_off_title">Turn off display power?</string>
     <string name="dialog_hardware_screen_off_message">When enabled, tapping “Screen Off” turns off the display power instead of showing the screen saver. The phone and tasks keep running with lower power use\n\nBefore enabling, note:\n• While enabled, MaaMeow keeps the system awake when it is in the foreground, so auto-lock does not interrupt tasks\n• After the display is off, press the power button twice to wake it: the lock screen lights up first, then unlock\n• With this off, a screen saver clock is shown so you can check task progress and battery at any time\n• It may not work on some devices due to compatibility issues. After enabling, check that it works as expected</string>
     <string name="dialog_hardware_screen_off_confirm">Got it, enable</string>
@@ -625,14 +605,11 @@
     <string name="settings_about_faq_title">FAQ</string>
     <string name="settings_about_faq_desc">Check here first; most common issues already have answers</string>
     <string name="settings_about_feedback_title">Report an Issue</string>
-    <string name="settings_about_feedback_desc">Please make sure your issue is not covered by the FAQ before reporting it</string>
     <string name="settings_about_qq_group_title">QQ Group</string>
-    <string name="settings_about_qq_group_desc">Join the QQ group to chat with other users</string>
     <string name="settings_about_changelog">Changelog</string>
     <string name="settings_about_changelog_empty">No changelog yet. Once an update check finds a new version, its release notes are kept here.</string>
     <string name="settings_about_announcement">View Announcement</string>
     <string name="settings_about_onboarding">Getting Started</string>
-    <string name="settings_about_onboarding_desc">Replay the walkthrough of the app\'s key areas</string>
     <string name="settings_about_star">⭐ Star us if you like it</string>
 
     <!-- ============================================================
@@ -1026,7 +1003,14 @@
     <string name="copilot_search_set_empty">No copilot sets found</string>
     <string name="copilot_search_set_unavailable">All copilots in this set are deleted or hidden</string>
     <string name="copilot_search_single_hint">｢Multi-Job mode｣ is off; the picked copilot loads as a single job</string>
-    <string name="copilot_search_failed">Search failed: %1$s</string>
+    <string name="copilot_search_retry">Retry</string>
+    <string name="copilot_search_stale">Showing previous results</string>
+    <string name="copilot_error_offline">Can\'t reach Copilot Hub. Check your network</string>
+    <string name="copilot_error_timeout">Copilot Hub timed out. Try again later</string>
+    <string name="copilot_error_network">Connection interrupted. Try again</string>
+    <string name="copilot_error_server_code">Copilot Hub is unavailable (%1$d). Try again later</string>
+    <string name="copilot_error_server">Copilot Hub returned an unexpected response. Try again later</string>
+    <string name="copilot_error_unknown">Request to Copilot Hub failed. Try again later</string>
     <string name="panel_autobattle_tips_title">Tips</string>
     <string name="panel_autobattle_tips_body">1. Make sure the loaded homework matches the selected stage type before starting.\n2. Main Theme, Story Collection, Side Story: start from the screen with the blue \"Start\" button in the bottom right.\n3. SSS: multiple built-in homework files are in resource/copilot. Form your squad manually first, then start from the screen with the \"Start Deployment\" button in the bottom right. It can be used together with \"Loop Times\".\n4. Paradox Simulation: after selecting skills, start from the skill selection screen with the \"Start Simulation\" button. For ½-star operators without skills, start from the screen with the bottom-right \"Start Simulation\" button. If using \"Multi-Job mode\", start from the operator list page.\n5. Other Activities: only single homework and regular Copilot settings are supported. Start directly from the target stage screen. Set import and Multi-Job mode are not supported.\n6. Operators marked as \"Favorite\" may affect \"Auto Squad\" recognition and selection. Consider removing favorites before using Auto Squad, or turn it off and add missing operators manually if prompted.\n7. Copilot codes can be pasted via the paste button on the right side of the input box, or typed in and loaded with \"Load Copilot\". Formats are auto-detected:\n• prts://s = Job set prts:// = Single job\n• Job sets are only supported for Main Theme / Story Collection / Side Story and Paradox Simulation.\n8. Multi-Job mode:\n• After loading homework, check that the stage name below is correct (for example, CV-EX-1).\n• Use \"Remove Unchecked\" / \"Clear List\" to tidy the queue quickly.\n• Start from a screen where the target stage name is visible. Cross-chapter navigation is not supported.\n• The queue stops automatically if sanity is insufficient, battle fails, or the clear is not 3-star.</string>
 
@@ -1072,7 +1056,7 @@
     <string name="panel_fight_medicine_expire_days">Expire days</string>
     <string name="panel_fight_medicine_expire_days_tip">Only use potions shown in game as expiring in under N days; those showing N days or more are left alone</string>
     <string name="panel_fight_use_expire_medicine_for_activity">Use sanity potions that expire this week within 48 hours before the activity ends</string>
-    <string name="panel_fight_use_expire_medicine_for_activity_tip">When an activity is about to end within 2 days, automatically use sanity potions expiring this week.</string>
+    <string name="panel_fight_use_expire_medicine_for_activity_tip">When an activity is about to end within 2 days, automatically use sanity potions expiring this week. Works independently of \"Unlimited use of expiring (&lt;N days) sanity potion\"; with both enabled, potions covered by either option are used.</string>
     <string name="panel_fight_activity_days_left_open">Days left open: </string>
     <string name="panel_fight_activity_less_than_one_day">Less than 1 day</string>
     <string name="panel_fight_stage_tip_affiliated_mini_game">Tools→Useful Tasks→%1$s</string>
@@ -1102,6 +1086,9 @@
     <string name="panel_fight_alternate_stage_placeholder">For example: CE-5</string>
     <string name="panel_fight_add_alternate_stage">Add Alternative Stage</string>
     <string name="panel_fight_remove_stage">Remove this alternative stage</string>
+    <string name="panel_fight_stage_reorder_tip">Drag the handle on the left to reorder; release to save. “Cur/Last” only works in the first slot.</string>
+    <string name="panel_fight_stage_reorder_move_up">Move %1$s (%2$s) up</string>
+    <string name="panel_fight_stage_reorder_move_down">Move %1$s (%2$s) down</string>
     <string name="panel_fight_stage_group_permanent">Permanent Stages</string>
     <string name="panel_fight_stage_name_ce_6">CE-6</string>
     <string name="panel_fight_stage_name_ap_5">AP-5</string>
@@ -1361,7 +1348,6 @@
     <string name="panel_depot_only_changed">Changes only</string>
 
     <!-- panel: mini game -->
-    <string name="panel_mini_game_title">Useful Tasks</string>
     <string name="panel_mini_game_ending">Ending</string>
     <string name="panel_mini_game_use_normal_token">Use regular tokens when Kernel Tokens run out</string>
     <string name="panel_mini_game_event_shop_blacklist">Item blacklist (checked or listed items are not bought)</string>
@@ -1449,9 +1435,12 @@
     <string name="log_a11y_error">Error</string>
     <string name="log_a11y_star">%1$d-star</string>
     <string name="log_a11y_recruit_result">%1$s recruitment result. Best combination %2$s: %3$s</string>
+    <string name="log_a11y_recruit_oper_not_owned">%1$s (not owned)</string>
+    <string name="recruit_oper_not_owned_legend">Red means not owned</string>
+    <string name="recruit_oper_potential_legend">The number in brackets is the potential; MAX means fully maxed</string>
+    <string name="log_a11y_recruit_oper_potential">%1$s, potential %2$d</string>
+    <string name="log_a11y_recruit_oper_potential_max">%1$s, potential maxed</string>
     <string name="panel_log_view_details">View details</string>
-    <string name="panel_log_details_section">Details</string>
-    <string name="panel_log_screenshot_section">Screenshot</string>
 
     <!-- panel: recruit calc -->
     <string name="panel_recruit_calc_auto_time">Auto-set recruit time</string>
@@ -1526,10 +1515,11 @@
     <string name="panel_depot_group_task_behavior">Task behavior</string>
     <string name="panel_depot_group_stage_battle">Stage &amp; battle</string>
     <string name="panel_depot_group_sanity">Sanity recovery</string>
-    <string name="panel_depot_enable_use_medicine">Enable the "Use sanity potions" checkbox</string>
-    <string name="panel_depot_enable_use_stone">Enable the "Use Originium" checkbox</string>
+    <string name="panel_depot_enable_use_medicine">Enable the \"Use sanity potions\" checkbox</string>
+    <string name="panel_depot_enable_use_stone">Enable the \"Use Originium\" checkbox</string>
     <string name="panel_depot_use_expiring_medicine">Use sanity potions expiring within 48 hours</string>
     <string name="panel_depot_use_expiring_medicine_tip">Applies to all plans with a fixed 48-hour threshold; independent of the similarly named option in the Fight task, whose threshold is adjustable</string>
+    <string name="panel_depot_use_expire_medicine_for_activity_tip">Applies to all plans, including those without \"Use sanity potions\" checked; when the current activity has less than 48 hours left, sanity potions expiring this week are used. With \"Use sanity potions expiring within 48 hours\" also enabled, potions covered by either option are used</string>
     <string name="panel_depot_summary_title">Plan overview</string>
     <string name="panel_depot_summary_runnable">%1$d / %2$d will run</string>
     <string name="panel_depot_unplanned_hint">Select an item to add a plan</string>
@@ -1552,7 +1542,6 @@
     <string name="panel_mall_priority_empty">No priority items yet\nTap the button below to add one</string>
 
     <!-- common -->
-    <string name="common_description">Description</string>
 
     <!-- panel: recruit -->
     <string name="panel_recruit_use_expedited">Auto-use expedited plans</string>
@@ -1600,9 +1589,9 @@
     <string name="panel_reclamation_theme_tales">Tales Within the Sand</string>
     <string name="panel_reclamation_theme_fire">Fire Within the Sand (Closed)</string>
     <string name="panel_reclamation_theme_relaunch_anchor">RELAUNCH ANCHOR</string>
-    <string name="panel_reclamation_relaunch_anchor_tip_ra1">Relaunch Anchor RA-1\n\nReward estimate: ~159 Mission Acceptance Slip + ~2 Points per run, ~2 min per round\n\nOperator requirement: None\n\nPrerequisite: Clear RA-1 in the main story\n\nOpen RA-1 on the map and start the task when \"Start\" appears at the bottom-right to loop automatically\n\nNote: Please dismantle the buildings in the base that cause starting with extra items, such as Supply Stations and Corrals...\n\nTask flow: Automatically executes farming, construction, resource delivery, and settlement loop</string>
-    <string name="panel_reclamation_relaunch_anchor_tip_ra4">Relaunch Anchor RA-4\n\nReward estimate: ~421 Mission Acceptance Slip + ~5 Points per run, ~1 min 40 sec per round\n\nOperator requirement: Wis\'adel (support unit allowed)\n\nPrerequisite:\n1. Advance the main story until RA-4 is cleared.\n2. Unlock Strategy Business Management. (Hint: RA-3 with Reed the Flame Shadow)\n3. If you have your own Wis\'adel, manually enter the stage and form a team once, ensuring any 5 operators with lower DP cost than Wis\'adel + Wis\'adel, and Wis\'adel is in the 6th slot (i.e., the last one selected). Then confirm recruitment, abandon the current construction, and start from \"Start\".\n4. If using a support Wis\'adel, ensure that Wis\'adel is on the front page of sniper support units (consider using a friend). Manually enter the stage and add any 5 operators with lower DP cost than Wis\'adel, select support Wis\'adel for the 6th slot, then confirm recruitment, abandon the current construction, and start from \"Start\" (ensure the first five slots have operators and the 6th slot is empty).\n\nOpen RA-4 on the map and start the task when \"Start\" appears at the bottom-right to loop automatically\n\nNote:\n1. Please dismantle the buildings in the base that cause starting with extra items, such as Supply Stations and Corrals...\n2. Keep the game at 60 FPS, otherwise swipes may misbehave and cause the task to fail.\n\nTask flow: Use the Gold from Strategy Business Management to unlock areas, and use Wis\'adel to complete the boss elimination mission.</string>
-    <string name="panel_reclamation_relaunch_anchor_tip_ra15">Relaunch Anchor RA-15\n\nReward estimate: ~500 Mission Acceptance Slip + Points per run, ~2 min per round\n\nOperator requirement: Pramanix the Prerita (support unit allowed)\n\nPrerequisite:\n1. Clear RA-15 in the main story\n2. Unlock Strategy Business Management. (Hint: RA-3 with Reed the Flame Shadow)\n3. If you have Pramanix the Prerita, manually open RA-15 and form a squad once. Use 5 Vanguards (no level requirement) + Pramanix the Prerita, pick her last, then save the squad and exit the stage\n4. If you use support Pramanix the Prerita, make sure she is on the first page of the Caster support list (consider adding as friend)\n\nOpen RA-15 on the map and start the task when \"Start\" appears at the bottom-right to loop automatically\n\nNote: Please dismantle the buildings in the base that cause starting with extra items, such as Supply Stations and Corrals...\n\nTask flow: Automatically use support operator to execute 60-kill mission</string>
+    <string name="panel_reclamation_relaunch_anchor_tip_ra1">Relaunch Anchor RA-1\n\nReward estimate: ~159 Mission Acceptance Slip + ~2 Points per run, ~2 min per round\n\nOperator requirement: None\n\nPrerequisite: Clear RA-1 in the main story\n\nOpen RA-1 on the map and start the task when \"Start\" appears at the bottom-right to loop automatically\n\nNote: Please dismantle the buildings in the base that cause starting with extra items, such as Supply Stations and Corrals…\n\nTask flow: Automatically executes farming, construction, resource delivery, and settlement loop</string>
+    <string name="panel_reclamation_relaunch_anchor_tip_ra4">Relaunch Anchor RA-4\n\nReward estimate: ~421 Mission Acceptance Slip + ~5 Points per run, ~1 min 40 sec per round\n\nOperator requirement: Wis\'adel (support unit allowed)\n\nPrerequisite:\n1. Advance the main story until RA-4 is cleared.\n2. Unlock Strategy Business Management. (Hint: RA-3 with Reed the Flame Shadow)\n3. If you have your own Wis\'adel, manually enter the stage and form a team once, ensuring any 5 operators with lower DP cost than Wis\'adel + Wis\'adel, and Wis\'adel is in the 6th slot (i.e., the last one selected). Then confirm recruitment, abandon the current construction, and start from \"Start\".\n4. If using a support Wis\'adel, ensure that Wis\'adel is on the front page of sniper support units (consider using a friend). Manually enter the stage and add any 5 operators with lower DP cost than Wis\'adel, select support Wis\'adel for the 6th slot, then confirm recruitment, abandon the current construction, and start from \"Start\" (ensure the first five slots have operators and the 6th slot is empty).\n\nOpen RA-4 on the map and start the task when \"Start\" appears at the bottom-right to loop automatically\n\nNote:\n1. Please dismantle the buildings in the base that cause starting with extra items, such as Supply Stations and Corrals…\n2. Keep the game at 60 FPS, otherwise swipes may misbehave and cause the task to fail.\n\nTask flow: Use the Gold from Strategy Business Management to unlock areas, and use Wis\'adel to complete the boss elimination mission.</string>
+    <string name="panel_reclamation_relaunch_anchor_tip_ra15">Relaunch Anchor RA-15\n\nReward estimate: ~500 Mission Acceptance Slip + Points per run, ~2 min per round\n\nOperator requirement: Pramanix the Prerita (support unit allowed)\n\nPrerequisite:\n1. Clear RA-15 in the main story\n2. Unlock Strategy Business Management. (Hint: RA-3 with Reed the Flame Shadow)\n3. If you have Pramanix the Prerita, manually open RA-15 and form a squad once. Use 5 Vanguards (no level requirement) + Pramanix the Prerita, pick her last, then save the squad and exit the stage\n4. If you use support Pramanix the Prerita, make sure she is on the first page of the Caster support list (consider adding as friend)\n\nOpen RA-15 on the map and start the task when \"Start\" appears at the bottom-right to loop automatically\n\nNote: Please dismantle the buildings in the base that cause starting with extra items, such as Supply Stations and Corrals…\n\nTask flow: Automatically use support operator to execute 60-kill mission</string>
     <string name="panel_reclamation_mode_no_save">No save (farm prosperity by entering and exiting stages)</string>
     <string name="panel_reclamation_mode_with_save">Existing save (farm prosperity by crafting props)</string>
     <string name="panel_reclamation_relaunch_anchor_stage">Stage</string>
@@ -1637,10 +1626,7 @@
     <string name="panel_roguelike_use_support_tip">Enter the starting operator first</string>
     <string name="panel_roguelike_starting_oper_position">operator %1$d</string>
     <string name="panel_roguelike_additional_core_chars">Enable the 2nd and 3rd starting operators</string>
-    <string name="panel_roguelike_additional_core_chars_tip">Once enabled, the 2nd and 3rd starting operators can be set in the general settings, and they are recruited in that order.
-The three positions must not share a profession.
-Recruitment only scans the first few pages for the given operator, so a low-cost operator may not be found; that position then falls back to the default strategy.
-Put the operators you want most first.</string>
+    <string name="panel_roguelike_additional_core_chars_tip">Once enabled, the 2nd and 3rd starting operators can be set in the general settings, and they are recruited in that order.\nThe three positions must not share a profession.\nRecruitment only scans the first few pages for the given operator, so a low-cost operator may not be found; that position then falls back to the default strategy.\nPut the operators you want most first.</string>
     <string name="panel_roguelike_nonfriend_support">Enable non-friend support</string>
     <string name="panel_roguelike_starts_count">Stops after starting N times</string>
     <string name="panel_roguelike_exp_settings">Experience Mode Settings</string>
@@ -1655,9 +1641,7 @@ Put the operators you want most first.</string>
     <string name="panel_roguelike_monthly_squad_settings">Monthly Squad Mode Settings</string>
     <string name="panel_roguelike_monthly_squad_auto_iterate">Monthly Squad Auto-Switch</string>
     <string name="panel_roguelike_monthly_squad_comms">Monthly Squad Communication</string>
-    <string name="panel_roguelike_monthly_squad_comms_tip">When checked, MAA verifies that every communication of the current squad is unlocked before moving on to the next monthly squad
-Uncheck it to cut down on repeated runs if you only want the rewards
-If the reward is claimed but not all communications are unlocked, MAA will not end the exploration early for the squad task</string>
+    <string name="panel_roguelike_monthly_squad_comms_tip">When checked, MAA verifies that every communication of the current squad is unlocked before moving on to the next monthly squad\nUncheck it to cut down on repeated runs if you only want the rewards\nMAA keeps exploring until all communications are unlocked: a squad task of reaching the third floor does not end the exploration there, and other squad tasks no longer end it early once the reward is claimed</string>
     <string name="panel_roguelike_exploration_settings">Deep Investigation Mode Settings</string>
     <string name="panel_roguelike_exploration_auto_iterate">Deep Investigation Auto-Switch</string>
     <string name="panel_roguelike_collapse_settings">Collapse Paradigm Mode Settings</string>
@@ -1827,18 +1811,9 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="common_enumeration_separator">, </string>
 
     <!-- i18n: resource init -->
-    <string name="resource_init_in_progress_title">Initializing resources</string>
-    <string name="resource_init_in_progress_message">First launch needs to extract resource files. Please wait…</string>
-    <string name="resource_init_failed_title">Initialization failed</string>
-    <string name="resource_init_failed_message">Resource initialization failed: %1$s\n\nCheck available storage space and try again.</string>
-    <string name="resource_init_retry">Retry</string>
     <string name="resource_init_reinitialize_title">Reinitialize resources</string>
-    <string name="resource_init_reinitialize_message">Reinitialize resources now?\n\nThis deletes existing resources and extracts them again from the bundled package. If you previously updated resources, those updates will be overwritten.</string>
-    <string name="resource_init_reinitialize_confirm">Reinitialize</string>
-    <string name="resource_init_preparing">Preparing…</string>
-    <string name="resource_init_error_copy_failed">Copy failed</string>
-    <string name="resource_init_error_unknown">Unknown error</string>
-    <string name="resource_extract_failed">File %1$s still failed after %2$d attempts</string>
+    <string name="resource_init_reinitialize_message">Reset resources now?\n\nThis clears downloaded resource update packages and restores the bundled baseline resources.</string>
+    <string name="resource_init_reinitialize_confirm">Reset</string>
 
     <!-- i18n: notifications -->
     <string name="notification_settings_title">Notifications</string>
@@ -1974,6 +1949,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="notification_err_qmsg_key_empty">Qmsg key is not set</string>
     <string name="notification_err_serverchan_key_empty">ServerChan SendKey is not set</string>
     <string name="notification_err_serverchan_sctp_fmt">Invalid ServerChan sctp key format</string>
+    <string name="notification_err_serverchan_scx_fmt">Invalid ServerChan scx- key format</string>
     <string name="notification_err_smtp_server_empty">SMTP server address is not set</string>
     <string name="notification_err_smtp_port_invalid">SMTP port is invalid</string>
     <string name="notification_err_smtp_from_empty">SMTP sender address is not set</string>
@@ -2024,7 +2000,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="task_start_warning_game_not_installed">The game package for the current client type was not detected. Check the client type in Wake Up. Start anyway?</string>
     <string name="task_start_warning_eye_protection_enabled">Eye comfort / night mode is enabled, which may affect color recognition accuracy. Start anyway?</string>
     <string name="task_start_warning_adb_input_restricted">“USB debugging (Security settings)” is off, so the system blocks MaaMeow\'s touch input. Please enable it in Developer options (reboot if it does not take effect). Start anyway?</string>
-    <string name="task_start_warning_coloros_permission_monitor">“Disable permission monitoring” (renamed “Disable system optimization” on newer ColorOS) is off, so the system may block MaaMeow\'s permission and control operations. Please enable it in Developer options; if it is hidden, switch the system language to English temporarily, turn on “Disable system optimization”, then switch back. Start anyway?</string>
+    <string name="task_start_warning_coloros_permission_monitor">“Disable permission monitoring” (renamed “Disable system optimization” on newer ColorOS) is off, so the system may block game muting when “Mute game audio on launch” is enabled. Please enable it in Developer options; if it is hidden, switch the system language to English temporarily, turn on “Disable system optimization”, then switch back. Start anyway?</string>
     <string name="task_start_enable_adb_input_with_root">Enable with Root</string>
     <string name="task_start_fix_open_developer_settings">Open Developer options</string>
     <string name="task_start_fix_open_display_settings">Open display settings</string>
@@ -2037,6 +2013,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="task_start_error_scheduled_game_not_installed">The game package for the current client type was not detected. Check the client type in Wake Up. This scheduled run was cancelled</string>
     <string name="task_start_error_game_not_on_background_display">In background mode, the game must be launched by the Wake Up task. Please close the game and enable \"Start Game\" in Wake Up</string>
     <string name="task_start_error_resource_load_failed">Resource loading failed. Try reinitializing resources</string>
+    <string name="task_start_error_environment_unsupported">This system environment cannot run MaaCore (file hook initialization failed). This usually happens in virtual machines or stripped-down ROMs</string>
     <string name="task_start_error_service_connecting">Service is starting up, please try again in a moment</string>
     <string name="task_start_error_already_running">A task is already starting, running, or stopping</string>
     <string name="task_start_error_backend_unavailable">%1$s is unavailable. Start the service and grant permission before starting tasks</string>
@@ -2050,6 +2027,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="task_start_error_connect_timeout">Timed out while starting MaaCore. Please try again</string>
     <string name="task_start_error_start_failed">MaaCore failed to start. Check the task configuration</string>
     <string name="task_start_error_remote_call_stuck">The service stopped responding and was restarted. Please start the task again</string>
+    <string name="task_start_error_service_unbound">The service was disconnected during startup. Please start the task again</string>
     <string name="task_start_success">MAA started successfully</string>
     <string name="task_start_dialog_failed_title">Start failed</string>
     <string name="task_start_dialog_view_log">View logs</string>
@@ -2064,7 +2042,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="task_start_device_memory_unavailable">Device memory: unavailable</string>
     <string name="task_start_eye_protection_warning_log">Eye comfort / night mode is active (%1$s), which may affect normal image recognition. Please turn it off manually</string>
     <string name="task_start_adb_input_restricted_warning_log">“USB debugging (Security settings)” is off, so the system blocks touch input. Please enable it in Developer options (reboot if it does not take effect)</string>
-    <string name="task_start_coloros_permission_monitor_warning_log">“Disable permission monitoring” (renamed “Disable system optimization” on newer ColorOS) is off, so the system may block permission and control operations. Please enable it in Developer options; if hidden, switch the system language to English temporarily, turn on “Disable system optimization”, then switch back</string>
+    <string name="task_start_coloros_permission_monitor_warning_log">“Disable permission monitoring” (renamed “Disable system optimization” on newer ColorOS) is off, so runtime game muting may be blocked by the system. Please enable it in Developer options; if hidden, switch the system language to English temporarily, turn on “Disable system optimization”, then switch back</string>
     <string name="task_start_smart_resolution_warning_log">System “Smart resolution” is enabled, which breaks recognition in background mode. Please turn it off manually in the system display settings</string>
     <string name="task_start_virtual_display_compat_warning_log">This system lacks the permissions a background virtual display needs, so it was created in compatibility mode: tasks pause while the screen is off or locked, and the main screen may lose input focus during the run</string>
     <string name="task_start_virtual_display_group0_warning_log">The virtual display could not obtain an independent display group (landed in main group 0): tasks will pause while the screen is off or locked. Keep the screen awake or use hardware screen-off during runs</string>
@@ -2161,8 +2139,6 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="schedule_close_game_tip">Background mode only. If "Tasks → Options → Close game when task ends" is already enabled, that switch takes precedence; this strategy setting applies only when it is off. Manually stopping a task will not close the game</string>
     <string name="schedule_close_game_effect_foreground">Current effect: run mode is foreground, so this option does nothing</string>
     <string name="schedule_close_game_effect_global">Current effect: the global switch is on, so the game closes when the task ends</string>
-    <string name="schedule_close_game_effect_strategy">Current effect: this strategy closes the game after the task ends normally</string>
-    <string name="schedule_close_game_effect_inactive">Current effect: the game is not closed when the task ends</string>
     <string name="schedule_exit_app_after_task">Exit app</string>
     <string name="schedule_exit_app_tip">When the task ends, stop the Shizuku / Root service and exit MaaMeow. Runs after closing the game and auto sleep, and waits for external notifications to finish sending. In background mode the game closes along with the virtual display. Manually stopping a task will not exit</string>
     <string name="schedule_permission_tip_battery_optimization">Disable battery optimization</string>
@@ -2257,7 +2233,6 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="schedule_countdown_start_now">Start now</string>
 
     <!-- i18n: notification channels & service -->
-    <string name="notification_channel_task_execution">Task Execution</string>
     <string name="notification_channel_task_execution_live">Task Execution Progress</string>
     <string name="notification_channel_task_execution_result">Task Execution Results</string>
     <string name="notification_channel_task_execution_result_desc">Notifications for task completion, stop, or failure</string>
@@ -2288,6 +2263,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
 
     <!-- i18n: schedule trigger journal (pipeline) -->
     <string name="schedule_log_received">Launch request received: %1$s</string>
+    <string name="schedule_log_woken_by_daemon">Alarm was not delivered on time; woken by the schedule wake daemon (%1$d s late)</string>
     <string name="schedule_log_skipped_busy">Another scheduled launch is already in progress</string>
     <string name="schedule_log_silent_start">Phone in use; starting silently with the countdown in the notification instead of opening the app</string>
     <string name="schedule_log_blacklist_hit">Foreground app \"%1$s\" is blacklisted; skipped</string>
@@ -2322,9 +2298,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="schedule_log_wake_keyguard_locked">locked</string>
     <string name="schedule_log_wake_keyguard_unlocked">unlocked</string>
     <string name="schedule_log_wake_trace">Unlock steps:\n%1$s</string>
-    <string name="schedule_log_wake_pin_required">Lock password set but PIN not configured; skipped</string>
     <string name="schedule_log_wake_skipped_screensaver">Screen saver is keeping the screen on; skipped system lock</string>
-    <string name="schedule_log_keyguard_skipped">Keyguard check skipped</string>
 
     <string name="schedule_log_wait_profile">Waiting for task profile…</string>
     <string name="schedule_log_switch_profile">Switching profile: %1$s</string>
@@ -2506,7 +2480,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="achievement_SanitySaver3_desc">Your sanity seems to never run out.</string>
     <string name="achievement_SanitySaver3_condition">Use ｢Sanity Potion｣ function to recover sanity 50 times</string>
     <string name="achievement_RoguelikeGamePass1_title">First Arrival at the End</string>
-    <string name="achievement_RoguelikeGamePass1_desc">If only we could reach... that place...</string>
+    <string name="achievement_RoguelikeGamePass1_desc">If only we could reach… that place…</string>
     <string name="achievement_RoguelikeGamePass1_condition">Clear Integrated Strategies using ｢Auto I.S.｣ 1 time</string>
     <string name="achievement_RoguelikeGamePass2_title">Return to the End</string>
     <string name="achievement_RoguelikeGamePass2_desc">I\'ve walked this path many times.</string>
@@ -2577,7 +2551,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="achievement_MirrorChyanFirstUse_title">Mirror~~☆</string>
     <string name="achievement_MirrorChyanFirstUse_desc">It\'s MirrorChyan! We\'re saved!</string>
     <string name="achievement_MirrorChyanFirstUse_condition">Successfully use MirrorChyan for the first time</string>
-    <string name="achievement_MirrorChyanCdkError_title">Is This... Right?</string>
+    <string name="achievement_MirrorChyanCdkError_title">Is This… Right?</string>
     <string name="achievement_MirrorChyanCdkError_desc">Who ate my alphabet cookies?</string>
     <string name="achievement_MirrorChyanCdkError_condition">Enter incorrect MirrorChyan CDK</string>
     <string name="achievement_Pioneer1_title">Test Pioneer</string>
@@ -2641,7 +2615,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="achievement_CopilotLikeGiven3_desc">50 likes, you\'ve become a like master!</string>
     <string name="achievement_CopilotLikeGiven3_condition">Like copilots 50 times total</string>
     <string name="achievement_CopilotError_title">Oops</string>
-    <string name="achievement_CopilotError_desc">An accident happened...</string>
+    <string name="achievement_CopilotError_desc">An accident happened…</string>
     <string name="achievement_CopilotError_condition">Error occurred in ｢Copilot｣</string>
     <string name="achievement_MapOutdated_title">Impatient King</string>
     <string name="achievement_MapOutdated_desc">I know you\'re in a hurry, but don\'t rush.</string>
@@ -2694,7 +2668,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="achievement_TaskStartWithoutWakeUp_title">No Need to Restart</string>
     <string name="achievement_TaskStartWithoutWakeUp_desc">The game is already ready, just continue.</string>
     <string name="achievement_TaskStartWithoutWakeUp_condition">Start a task successfully without enabling wake-up</string>
-    <string name="achievement_WakeUpWhileGameRunning_title">Starting Again...</string>
+    <string name="achievement_WakeUpWhileGameRunning_title">Starting Again…</string>
     <string name="achievement_WakeUpWhileGameRunning_desc">The game is already running, but wake it up once more.</string>
     <string name="achievement_WakeUpWhileGameRunning_condition">Start a task with wake-up while the game is already running</string>
     <string name="achievement_WakeUpAfterStop_title">Start Over Again</string>
@@ -2713,7 +2687,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="achievement_ProxyOnline3Hours_desc">You have become the Doctor\'s stand-in.</string>
     <string name="achievement_ProxyOnline3Hours_condition">Continuously online for more than 3 hours after starting tasks</string>
     <string name="achievement_TaskStartCancel_title">So Indecisive</string>
-    <string name="achievement_TaskStartCancel_desc">Ah yes yes, ah no no, ah yes yes, ah no no...</string>
+    <string name="achievement_TaskStartCancel_desc" tools:ignore="Typos">Ah yes yes, ah no no, ah yes yes, ah no no…</string>
     <string name="achievement_TaskStartCancel_condition">Stop immediately after starting a task</string>
     <string name="achievement_UseDaily1_title">Daily Check-in</string>
     <string name="achievement_UseDaily1_desc">Seven consecutive days of check-in, too bad there\'s no reward.</string>
@@ -2798,6 +2772,7 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="runlog_backend_not_granted">%1$s is not authorized; start canceled</string>
     <string name="runlog_backend_connect_failed">Failed to start the service via %1$s; start canceled</string>
     <string name="runlog_resource_load_failed">Failed to load resources</string>
+    <string name="runlog_environment_unsupported">This system environment cannot run MaaCore (file hook initialization failed)</string>
     <string name="runlog_portrait_orientation">Currently in portrait mode; foreground mode requires landscape</string>
     <string name="runlog_invalid_aspect_ratio">Current resolution %1$dx%2$d is not 16:9; cannot run in foreground mode</string>
     <string name="runlog_create_instance_failed">Failed to create MaaCore instance</string>
@@ -2808,10 +2783,14 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="runlog_maa_start_failed">Failed to start MaaCore</string>
     <string name="runlog_remote_connect_failed">Cannot connect to remote service: %1$s</string>
     <string name="runlog_remote_call_stuck">Remote service stopped responding and was restarted; this start was canceled</string>
-    <string name="runlog_task_stopping">Stopping tasks...</string>
+    <string name="runlog_remote_unbound_during_start">The privileged service was disconnected during startup (services closed, backend switched, etc.); this start was canceled</string>
+    <string name="runlog_task_stopping">Stopping tasks…</string>
     <string name="runlog_task_stopped">Tasks stopped, status: %1$s</string>
     <string name="runlog_run_duration_limit_reached">Run duration limit reached (%1$d min), stopping tasks</string>
     <string name="runlog_service_terminated">MAA service terminated unexpectedly</string>
+    <string name="runlog_core_terminated">MAA core inference process terminated unexpectedly</string>
+    <string name="runlog_core_exit_worker">Core process exit: %1$s</string>
+    <string name="runlog_remote_service_disconnected">Privileged service (Shizuku / Root) disconnected; stopping tasks</string>
     <string name="runlog_game_process_gone">Game process not started or closed unexpectedly (%1$s)</string>
     <string name="runlog_game_exit_low_memory">Exit cause (%1$s): the system ran low on memory and reclaimed the game [%2$s]. Close other memory-heavy apps; turning off RAM expansion / memory extension may also help</string>
     <string name="runlog_game_exit_background_kill">Exit cause (%1$s): the system\'s background management killed the game [%2$s], typical of vendor ROM power, memory, or game-mode policies</string>
@@ -2989,7 +2968,6 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="blackflow_outcome_floor3_route_completed">Floor 3 speed route completed</string>
     <string name="blackflow_outcome_baby_cultivation_completed">Target swaddled animal obtained</string>
     <string name="blackflow_outcome_baby_cultivation_target_missed">Target swaddled animal not obtained</string>
-    <string name="blackflow_outcome_baby_no_seed">No seed obtained</string>
     <string name="blackflow_outcome_ending_prerequisite_failed">Ending prerequisite not completed</string>
     <string name="blackflow_outcome_strategy_completed">Run objective completed</string>
     <string name="blackflow_outcome_page_recovery_failed">Unable to return to the map</string>
@@ -3290,4 +3268,29 @@ If the reward is claimed but not all communications are unlocked, MAA will not e
     <string name="regular_close_game_disable_time">Disable time</string>
     <string name="regular_close_game_time_hint">Repeats daily in the phone’s local time. Checks Close game at the enable time and unchecks it at the disable time. Applies after tasks finish; it does not close the game immediately.</string>
     <string name="regular_close_game_time_conflict">Enable and disable times must be different.</string>
+    <!-- Labs -->
+    <string name="settings_section_lab">Labs</string>
+    <string name="settings_lab_title">Experimental features</string>
+    <string name="settings_lab_desc">Try experimental features and compatibility fixes under evaluation</string>
+    <string name="search_keywords_lab">lab labs experimental preview feature flag test</string>
+    <string name="settings_lab_enabled_count">%1$d enabled</string>
+    <string name="settings_lab_disclaimer">These are new features and device compatibility fixes still under evaluation, and may be unstable. Turn them on as needed, and turn them off first if anything goes wrong.</string>
+    <string name="settings_lab_reset_all">Turn off all</string>
+    <string name="settings_lab_reset_done">All lab features turned off</string>
+    <string name="settings_lab_not_applicable">Not applicable to this device</string>
+    <string name="lab_hyperos_dim_keep_alive_title">HyperOS: Prevent primary screen dimming in background</string>
+    <string name="lab_hyperos_dim_keep_alive_desc">Fixes taps failing after the primary screen dims about 3 minutes into a background run on Xiaomi devices</string>
+    <string name="lab_magicos_skip_proximity_wnd_title">MagicOS / EMUI: Skip accidental-touch overlay on wake</string>
+    <string name="lab_magicos_skip_proximity_wnd_desc">Temporarily turns off Honor / Huawei accidental-touch protection during wake-up and unlock, then restores it</string>
+    <string name="lab_shutdown_on_task_end_title">Enable \"Shut down after tasks\"</string>
+    <string name="lab_shutdown_on_task_end_desc">Once enabled, choose Once or Always in Options. When tasks end on their own, the device shuts down after a 60-second countdown that can be cancelled from the notification. Stopping manually never shuts down</string>
+    <string name="lab_schedule_wake_daemon_title">Schedule wake daemon</string>
+    <string name="lab_schedule_wake_daemon_desc">Improves scheduled task reliability when the app is frozen or killed in the background, reducing missed triggers (reconnect the service to resume after a reboot or turning off debugging)</string>
+    <string name="shutdown_channel_name">Shutdown countdown</string>
+    <string name="shutdown_channel_desc">Countdown before shutting down after tasks end</string>
+    <string name="shutdown_countdown_title">Shutting down soon</string>
+    <string name="shutdown_countdown_text">Tasks finished. The device shuts down when the countdown ends</string>
+    <string name="shutdown_cancel">Cancel shutdown</string>
+    <string name="shutdown_failed_title">Shutdown failed</string>
+    <string name="shutdown_failed_text">The Shizuku / Root service is unavailable, or the system rejected the shutdown request</string>
 </resources>

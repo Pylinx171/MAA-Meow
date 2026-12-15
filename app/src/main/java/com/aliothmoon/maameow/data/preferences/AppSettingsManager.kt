@@ -25,11 +25,11 @@ import com.aliothmoon.maameow.data.resource.ResourceDataManager
 import com.aliothmoon.maameow.domain.models.AppSettings
 import com.aliothmoon.maameow.domain.models.AutoDownloadPolicy
 import com.aliothmoon.maameow.domain.models.AppSettingsSchema
-import com.aliothmoon.maameow.domain.models.CoreDataLocation
 import com.aliothmoon.maameow.domain.models.OverlayControlMode
 import com.aliothmoon.maameow.domain.models.RemoteBackend
 import com.aliothmoon.maameow.domain.models.RunDurationLimit
 import com.aliothmoon.maameow.domain.models.RunMode
+import com.aliothmoon.maameow.domain.models.ShutdownOnTaskEnd
 import com.aliothmoon.maameow.domain.models.UnlockCredential
 import com.aliothmoon.maameow.domain.models.VirtualDisplayBackend
 import com.aliothmoon.maameow.utils.JsonUtils
@@ -267,15 +267,6 @@ class AppSettingsManager internal constructor(
         }
     }
 
-    // MaaCore 数据目录
-    val coreDataLocation: StateFlow<CoreDataLocation> = setting { CoreDataLocation.parse(it.coreDataLocation) }
-
-    suspend fun setCoreDataLocation(location: CoreDataLocation) {
-        with(AppSettingsSchema) {
-            context.dataStore.edit { it[coreDataLocation] = location.name }
-        }
-    }
-
     // 跳过 Shizuku 检查
     val skipShizukuCheck: StateFlow<Boolean> = setting { it.skipShizukuCheck.toBooleanStrictOrNull() ?: false }
 
@@ -344,12 +335,32 @@ class AppSettingsManager internal constructor(
         }
     }
 
+    val skipColorOsPermissionMonitorWarning: StateFlow<Boolean> =
+        setting { it.skipColorOsPermissionMonitorWarning.toBooleanStrictOrNull() ?: false }
+
+    suspend fun setSkipColorOsPermissionMonitorWarning(skip: Boolean) {
+        with(AppSettingsSchema) {
+            context.dataStore.edit { it[skipColorOsPermissionMonitorWarning] = skip.toString() }
+        }
+    }
+
     // 任务结束时关闭应用
     val closeAppOnTaskEnd: StateFlow<Boolean> = setting { it.closeAppOnTaskEnd.toBooleanStrictOrNull() ?: false }
 
     suspend fun setCloseAppOnTaskEnd(enabled: Boolean) {
         with(AppSettingsSchema) {
             context.dataStore.edit { it[closeAppOnTaskEnd] = enabled.toString() }
+        }
+    }
+
+    val shutdownOnTaskEnd: StateFlow<ShutdownOnTaskEnd> = setting {
+        runCatching { ShutdownOnTaskEnd.valueOf(it.shutdownOnTaskEnd) }
+            .getOrDefault(ShutdownOnTaskEnd.OFF)
+    }
+
+    suspend fun setShutdownOnTaskEnd(mode: ShutdownOnTaskEnd) {
+        with(AppSettingsSchema) {
+            context.dataStore.edit { it[shutdownOnTaskEnd] = mode.name }
         }
     }
 
@@ -705,15 +716,49 @@ class AppSettingsManager internal constructor(
         }
     }
 
-    // 是否启用系统莫奈主题色（Android 12+ Material You）
-    private fun parseUseSystemMonetColor(raw: String): Boolean =
-        raw.toBooleanStrictOrNull() ?: true
+    enum class ThemeColorSource { BUILTIN, SYSTEM, CUSTOM }
 
-    val useSystemMonetColor: StateFlow<Boolean> = setting { parseUseSystemMonetColor(it.useSystemMonetColor) }
+    data class ThemeColor(
+        val source: ThemeColorSource,
+        val seed: Int = DEFAULT_SEED_COLOR,
+    ) {
+        companion object {
+            const val DEFAULT_SEED_COLOR = 0xFF2B6BCA.toInt()
+            val BUILTIN = ThemeColor(ThemeColorSource.BUILTIN)
+            val SYSTEM = ThemeColor(ThemeColorSource.SYSTEM)
 
-    suspend fun setUseSystemMonetColor(enabled: Boolean) {
+            fun parse(settings: AppSettings): ThemeColor {
+                val source = runCatching { ThemeColorSource.valueOf(settings.themeColorSource) }
+                    .getOrElse {
+                        if (settings.useSystemMonetColor.toBooleanStrictOrNull() == true) {
+                            ThemeColorSource.SYSTEM
+                        } else {
+                            ThemeColorSource.BUILTIN
+                        }
+                    }
+                val seed = parseSeedColor(settings.themeSeedColor) ?: DEFAULT_SEED_COLOR
+                return ThemeColor(source, seed)
+            }
+
+            fun parseSeedColor(raw: String): Int? {
+                val hex = raw.trim().removePrefix("#")
+                if (hex.length != 6) return null
+                val rgb = hex.toIntOrNull(16) ?: return null
+                return rgb or 0xFF000000.toInt()
+            }
+
+            fun formatSeedColor(seed: Int): String = "#%06X".format(seed and 0xFFFFFF)
+        }
+    }
+
+    val themeColor: StateFlow<ThemeColor> = setting { ThemeColor.parse(it) }
+
+    suspend fun setThemeColor(color: ThemeColor) {
         with(AppSettingsSchema) {
-            context.dataStore.edit { it[useSystemMonetColor] = enabled.toString() }
+            context.dataStore.edit {
+                it[themeColorSource] = color.source.name
+                it[themeSeedColor] = ThemeColor.formatSeedColor(color.seed)
+            }
         }
     }
 

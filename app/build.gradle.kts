@@ -9,8 +9,16 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.kotlin.parcelize)
     alias(libs.plugins.ksp)
-    id("com.aliothmoon.maameow.asset-manifest")
+    id("com.aliothmoon.maameow.resource-pack")
     id("com.aliothmoon.maameow.i18n-verify")
+}
+
+/** 单测 JVM 的 -javaagent：ByteBuddy agent 原始 jar，版本跟单测类路径上 MockK 带进来的那份走 */
+val mockkAgent: Configuration by configurations.creating {
+    isTransitive = false
+}
+configurations.matching { it.name == "debugUnitTestRuntimeClasspath" }.configureEach {
+    mockkAgent.shouldResolveConsistentlyWith(this)
 }
 
 val localProperties = Properties().apply {
@@ -42,7 +50,9 @@ val gitVersionName: String by lazy {
         when {
             distance.isEmpty() && pre.isEmpty() -> "$major.$minor.$patch"
             distance.isEmpty() -> "$major.$minor.$patch-$pre"
-            else -> "$major.$minor.${patch.toInt() + 1}-alpha.$distance"
+            pre.isEmpty() -> "$major.$minor.${patch.toInt() + 1}-alpha.$distance"
+            // 预发布 tag 之后不能进 patch，否则比随后的正式版还大
+            else -> "$major.$minor.$patch-$pre.alpha.$distance"
         }
     } else {
         desc.removePrefix("v").ifEmpty { "0.0.0-dev" }
@@ -173,6 +183,7 @@ android {
         buildConfig = true
         aidl = true
         compose = true
+        prefab = true
     }
 
     externalNativeBuild {
@@ -197,6 +208,29 @@ android {
     androidResources {
         @Suppress("UnstableApiUsage")
         localeFilters += listOf("zh", "en", "ko")
+        noCompress += listOf("pak")
+    }
+
+    // 应用内切换语言，AAB 不能按语言拆包
+    bundle {
+        language {
+            enableSplit = false
+        }
+    }
+
+    testOptions {
+        unitTests.all {
+            it.maxHeapSize = "1536m"
+            // 每个 fork 都要付一次 MockK agent 冷启动（约 5-10 秒），开多了反而慢
+            it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 4)
+            // MockK 运行时 attach ByteBuddy agent 在 Windows 上要 10 秒以上，启动时直接挂上
+            // 测试类路径上的那份被 AGP 转换过、丢了 manifest，挂不上，单独取原始 jar
+            // 只捕获局部的 FileCollection，捕获脚本对象存不进配置缓存
+            val agent: FileCollection = mockkAgent
+            it.jvmArgumentProviders.add(CommandLineArgumentProvider {
+                listOf("-javaagent:${agent.singleFile.absolutePath}")
+            })
+        }
     }
 }
 
@@ -209,6 +243,7 @@ kotlin {
 dependencies {
     compileOnly(project(":hidden-api"))
     implementation(project(":annotation-api"))
+    implementation(project(":pack-format"))
     ksp(project(":ksp-processor"))
 
     implementation(libs.androidx.core.ktx)
@@ -236,7 +271,6 @@ dependencies {
     implementation(libs.koin.androidx.compose)
 
     // Third-party
-    implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.fastjson2)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
@@ -251,6 +285,11 @@ dependencies {
     implementation(libs.angus.activation)
     implementation(libs.jakarta.activation.api)
     implementation(libs.sentry.android.core)
+    // shadowhook 仅 arm/arm64 运行时需要且缺 x86_64 Prefab，改走 runtimeOnly 避免阻塞 x86_64 CMake
+    implementation(libs.bytehook) {
+        exclude(group = "com.bytedance.android", module = "shadowhook")
+    }
+    runtimeOnly(libs.shadowhook)
     implementation(libs.reorderable)
     implementation(libs.compose.markdown)
 
@@ -262,6 +301,8 @@ dependencies {
     // Kotlin Serialization
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.xzakota.focus.api)
+
+    mockkAgent(libs.bytebuddy.agent)
 
     // 提权进程代码的单测要 mock 隐藏接口
     testImplementation(project(":hidden-api"))
@@ -332,7 +373,54 @@ abstract class GenerateAchievementStringResTask : DefaultTask() {
     }
 }
 
+abstract class VerifyDualAbiNativeLibCountTask : DefaultTask() {
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val mergedNativeLibsDir: DirectoryProperty
+
+    @get:OutputFile
+    abstract val markerFile: RegularFileProperty
+
+    @TaskAction
+    fun verify() {
+        val libRoot = mergedNativeLibsDir.get().asFile.resolve("lib")
+        val arm64 = libRoot.resolve("arm64-v8a").listFiles { f -> f.isFile && f.extension == "so" }
+            ?.map { it.name }?.sorted().orEmpty()
+        val x8664 = libRoot.resolve("x86_64").listFiles { f -> f.isFile && f.extension == "so" }
+            ?.map { it.name }?.sorted().orEmpty()
+
+        if (arm64.isEmpty() || x8664.isEmpty()) {
+            throw GradleException(
+                "双 ABI 原生库目录异常：arm64-v8a=${arm64.size}, x86_64=${x8664.size} ($libRoot)"
+            )
+        }
+        if (x8664.size < arm64.size) {
+            val onlyArm64 = arm64 - x8664.toSet()
+            val onlyX64 = x8664 - arm64.toSet()
+            throw GradleException(
+                "x86_64 .so 数量 (${x8664.size}) 少于 arm64-v8a (${arm64.size})，" +
+                    "MuMu 等模拟器会把双 ABI 包错选为 arm64-v8a；" +
+                    "请更新 app/src/main/native/CMakeLists.txt 中的 abi_pad 占位库 " +
+                    "(only arm64=$onlyArm64, only x86_64=$onlyX64)"
+            )
+        }
+        if (x8664.size > arm64.size) {
+            logger.warn(
+                "[ABI] x86_64 .so 数量 (${x8664.size}) 多于 arm64-v8a (${arm64.size})，可清理多余 abi_pad 占位库"
+            )
+        }
+        markerFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("arm64-v8a=${arm64.size}\nx86_64=${x8664.size}\n")
+        }
+    }
+}
+
 androidComponents {
+    // IDE 运行会注入 android.injected.build.abi，AGP 只编单个 ABI 的 CMake，但 mergeNativeLibs 仍含其他 ABI 预编译库
+    val injectedAbi = providers.gradleProperty("android.injected.build.abi").orNull?.trim().orEmpty()
+    val dualAbi = injectedAbi.isEmpty() && "arm64-v8a" in nativeAbis && "x86_64" in nativeAbis
     onVariants { variant ->
         val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
         val genTask = tasks.register(
@@ -345,5 +433,31 @@ androidComponents {
             stringsFile.set(layout.projectDirectory.file("src/main/res/values/strings.xml"))
         }
         variant.sources.kotlin?.addGeneratedSourceDirectory(genTask) { it.outputDir }
+
+        if (dualAbi) {
+            val mergeTaskName = "merge${variantName}NativeLibs"
+            val verifyAbiTask = tasks.register(
+                "verify${variantName}DualAbiNativeLibCount",
+                VerifyDualAbiNativeLibCountTask::class.java,
+            ) {
+                description = "Ensure x86_64 has at least as many .so files as arm64-v8a"
+                group = "verification"
+                dependsOn(mergeTaskName)
+                mergedNativeLibsDir.set(
+                    layout.buildDirectory.dir(
+                        "intermediates/merged_native_libs/${variant.name}/$mergeTaskName/out"
+                    )
+                )
+                markerFile.set(
+                    layout.buildDirectory.file("intermediates/abi_lib_count/${variant.name}/verified.txt")
+                )
+            }
+            tasks.matching { it.name == mergeTaskName }.configureEach {
+                finalizedBy(verifyAbiTask)
+            }
+            tasks.matching { it.name == "package${variantName}" }.configureEach {
+                dependsOn(verifyAbiTask)
+            }
+        }
     }
 }

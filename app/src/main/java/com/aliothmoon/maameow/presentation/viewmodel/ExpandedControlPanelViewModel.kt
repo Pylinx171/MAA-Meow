@@ -240,10 +240,14 @@ class ExpandedControlPanelViewModel(
         }
     }
 
-    fun onNodeConfigChange(nodeId: String, config: TaskParamProvider) {
+    fun onNodeConfigChange(nodeId: String, config: TaskParamProvider, originalConfig: TaskParamProvider) {
         viewModelScope.launch {
-            chainState.updateNodeConfig(nodeId, config)
+            chainState.updateNodeConfig(nodeId, config, originalConfig)
         }
+    }
+
+    fun onFightStageMove(profileId: String, nodeId: String, order: List<String>, from: Int, to: Int) {
+        viewModelScope.launch { chainState.moveFightStage(profileId, nodeId, order, from, to) }
     }
 
     fun onTabChange(tab: PanelTab) {
@@ -318,9 +322,11 @@ class ExpandedControlPanelViewModel(
         launchManualStart(TaskStartContext(mode = TaskStartMode.MANUAL, fromNodeId = nodeId))
     }
 
-    /** 先取得页签所有权，预检失败和取消确认时释放。 */
+    /** 先取得页签所有权，预检失败和取消确认时释放；等热更期间 Core 仍是 IDLE，不拦会叠出第二次启动。 */
     private fun launchManualStart(context: TaskStartContext, continuation: Boolean = false) {
+        if (_state.value.isStartPending) return
         if (!TaskPageRunLock.claim(PanelTab.TASKS, continuation)) return
+        _state.update { it.copy(isStartPending = true) }
         viewModelScope.launch {
             try {
                 // 与链同时取，准备期间切换配置不串
@@ -362,6 +368,7 @@ class ExpandedControlPanelViewModel(
                     showDialog(application.createStartFailedDialog(message))
                 }
             } finally {
+                _state.update { it.copy(isStartPending = false) }
                 val idle = compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE ||
                     compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR
                 if (idle && pendingStartContext == null) TaskPageRunLock.release(PanelTab.TASKS)

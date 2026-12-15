@@ -188,10 +188,11 @@ fun ExpandedControlPanel(
                                 onToggleAddingTask = viewModel::onToggleAddingTask,
                                 onToggleProfileMode = viewModel::onToggleProfileMode,
                                 onConfigChange = { config ->
-                                    selectedNode?.id?.let {
-                                        viewModel.onNodeConfigChange(it, config)
+                                    selectedNode?.let { node ->
+                                        viewModel.onNodeConfigChange(node.id, config, node.config)
                                     }
                                 },
+                                onFightStageMove = viewModel::onFightStageMove,
                                 onAddNode = viewModel::onAddNode,
                                 onRemoveNode = viewModel::onRemoveNode,
                                 onDuplicateNode = viewModel::onDuplicateNode,
@@ -200,7 +201,7 @@ fun ExpandedControlPanel(
                                     inputFocusManager.clear()
                                     viewModel.onStartTasksFrom(nodeId)
                                 },
-                                canRunFromNode = canStartNow,
+                                canRunFromNode = canStartNow && !uiState.isStartPending,
                                 onSwitchProfile = viewModel::onSwitchProfile,
                                 onRenameProfile = viewModel::onRenameProfile,
                                 onDuplicateProfile = viewModel::onDuplicateProfile,
@@ -273,8 +274,10 @@ fun ExpandedControlPanel(
                                 PanelTab.LOG -> Unit
                             }
                         },
-                        startEnabled = canStartNow,
-                        isStarting = maaState == MaaExecutionState.STARTING,
+                        startEnabled = canStartNow && !uiState.isStartPending,
+                        isStarting = maaState == MaaExecutionState.STARTING || uiState.isStartPending,
+                        // 准备阶段可能是整段旁路任务，不能一直锁着隐藏
+                        canHide = maaState != MaaExecutionState.STARTING,
                         isRegularScheduled = regularScheduledActive,
                         isRegularPaused = isRegularPaused,
                         onLaunchGame = if (regularScheduledActive) {

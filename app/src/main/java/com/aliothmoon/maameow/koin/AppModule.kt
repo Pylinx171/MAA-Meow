@@ -17,11 +17,15 @@ import com.aliothmoon.maameow.data.api.MirrorChyanApiClient
 import com.aliothmoon.maameow.data.api.MirrorChyanCdkStatus
 import com.aliothmoon.maameow.data.api.YituliuApiService
 import com.aliothmoon.maameow.data.config.MaaPathConfig
+import com.aliothmoon.maameow.core.CoreWorkerManager
+import com.aliothmoon.maameow.domain.service.CoreSession
+import com.aliothmoon.maameow.data.core.CoreMountPlanner
+import com.aliothmoon.maameow.core.OutputMirror
 import com.aliothmoon.maameow.data.datasource.AppDownloader
-import com.aliothmoon.maameow.data.datasource.AssetExtractor
 import com.aliothmoon.maameow.data.datasource.ResourceDownloader
-import com.aliothmoon.maameow.data.datasource.ResourceInitDiagnostics
-import com.aliothmoon.maameow.data.datasource.ZipExtractor
+import com.aliothmoon.maameow.data.datasource.ResourcePackRepacker
+import com.aliothmoon.maameow.data.resource.MaaFileSystem
+import com.aliothmoon.maameow.data.migration.UpgradeMigrations
 import com.aliothmoon.maameow.data.datasource.update.AndroidUnmeteredNetworkChecker
 import com.aliothmoon.maameow.data.datasource.update.MirrorChyanAppVersionChecker
 import com.aliothmoon.maameow.data.datasource.update.MirrorChyanResourceVersionChecker
@@ -49,6 +53,7 @@ import com.aliothmoon.maameow.data.notification.provider.ServerChanProvider
 import com.aliothmoon.maameow.data.notification.provider.SmtpProvider
 import com.aliothmoon.maameow.data.notification.provider.TelegramProvider
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
+import com.aliothmoon.maameow.data.preferences.LabSettingsManager
 import com.aliothmoon.maameow.data.preferences.ConfigBackupManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.data.preferences.UnlockGestureStore
@@ -75,6 +80,8 @@ import com.aliothmoon.maameow.domain.launch.LaunchPipeline
 import com.aliothmoon.maameow.domain.launch.PlanSideTaskRunner
 import com.aliothmoon.maameow.domain.launch.ScheduleWaker
 import com.aliothmoon.maameow.domain.launch.StartTaskChainUseCase
+import com.aliothmoon.maameow.domain.models.LabFeatures
+import com.aliothmoon.maameow.domain.models.ShutdownOnTaskEnd
 import com.aliothmoon.maameow.domain.notification.LiveSessionCoordinator
 import com.aliothmoon.maameow.domain.notification.LiveUpdatePublisher
 import com.aliothmoon.maameow.domain.service.AchievementReporter
@@ -84,8 +91,8 @@ import com.aliothmoon.maameow.domain.service.AppWatchdog
 import com.aliothmoon.maameow.domain.service.CopilotManager
 import com.aliothmoon.maameow.domain.service.CopilotOperBoxAssist
 import com.aliothmoon.maameow.domain.service.CopilotOperatorMatching
-import com.aliothmoon.maameow.domain.service.CoreDataPusher
 import com.aliothmoon.maameow.domain.service.CoreFilesGate
+import com.aliothmoon.maameow.domain.service.DeviceShutdown
 import com.aliothmoon.maameow.domain.service.ExternalNotificationService
 import com.aliothmoon.maameow.domain.service.FightDropsRefresher
 import com.aliothmoon.maameow.domain.service.ForegroundScreenGate
@@ -94,6 +101,8 @@ import com.aliothmoon.maameow.domain.service.GameDataReporter
 import com.aliothmoon.maameow.domain.service.GameFpsReader
 import com.aliothmoon.maameow.domain.service.GameFpsWatcher
 import com.aliothmoon.maameow.domain.service.GameMetadataGate
+import com.aliothmoon.maameow.domain.service.HotUpdateGate
+import com.aliothmoon.maameow.domain.service.MaaVfs
 import com.aliothmoon.maameow.domain.service.GameMuteCoordinator
 import com.aliothmoon.maameow.domain.service.LogExportService
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
@@ -105,15 +114,17 @@ import com.aliothmoon.maameow.domain.service.OperBoxYituliuSync
 import com.aliothmoon.maameow.domain.service.RemoteAppAliveChecker
 import com.aliothmoon.maameow.domain.service.RemoteFrameSnapshotter
 import com.aliothmoon.maameow.domain.service.RemoteGameFpsReader
-import com.aliothmoon.maameow.domain.service.ResourceInitService
 import com.aliothmoon.maameow.domain.service.RunTelemetry
 import com.aliothmoon.maameow.domain.service.ScreenPowerController
 import com.aliothmoon.maameow.domain.service.ScreenSaverController
+import com.aliothmoon.maameow.domain.service.ShutdownNotice
 import com.aliothmoon.maameow.domain.service.TaskEndRegistry
 import com.aliothmoon.maameow.domain.service.ToolboxExportService
 import com.aliothmoon.maameow.domain.service.UnifiedStateDispatcher
 import com.aliothmoon.maameow.domain.service.ProcessExitJournal
+import com.aliothmoon.maameow.data.log.CrashLogRecovery
 import com.aliothmoon.maameow.data.log.ProcessExitRecorder
+import com.aliothmoon.maameow.domain.service.CrashRecoveryRecorder
 import com.aliothmoon.maameow.domain.service.UnlockGestureReader
 import com.aliothmoon.maameow.domain.service.WakeCredentialSource
 import com.aliothmoon.maameow.domain.service.WakeUnlockEngine
@@ -132,9 +143,11 @@ import com.aliothmoon.maameow.maa.callback.TaskChainHandler
 import com.aliothmoon.maameow.maa.callback.TaskChainStatusTracker
 import com.aliothmoon.maameow.maa.callback.ToolboxResultCollector
 import com.aliothmoon.maameow.manager.PermissionManager
+import com.aliothmoon.maameow.manager.PrimaryScreenKeepOnSync
 import com.aliothmoon.maameow.manager.RemoteAccessCoordinator
 import com.aliothmoon.maameow.manager.RemoteGameAudioAdapter
 import com.aliothmoon.maameow.manager.RemoteScreenPowerController
+import com.aliothmoon.maameow.manager.LabRemoteSync
 import com.aliothmoon.maameow.manager.RemoteServiceManager
 import com.aliothmoon.maameow.manager.ShizukuReadinessProvider
 import com.aliothmoon.maameow.overlay.OverlayController
@@ -147,6 +160,7 @@ import com.aliothmoon.maameow.schedule.LaunchIntentMapper
 import com.aliothmoon.maameow.schedule.data.ScheduleStrategyRepository
 import com.aliothmoon.maameow.schedule.service.CountdownUIImpl
 import com.aliothmoon.maameow.schedule.service.ScheduleAlarmManager
+import com.aliothmoon.maameow.schedule.service.ScheduleDaemonSync
 import com.aliothmoon.maameow.schedule.service.ScheduleFailureReporter
 import com.aliothmoon.maameow.schedule.service.ScheduleTriggerHandler
 import com.aliothmoon.maameow.schedule.service.ScheduleTriggerLogger
@@ -195,7 +209,7 @@ val appModule = module {
     singleOf(::ETagCacheManager)
     singleOf(::MaaApiService)
     // 与 MaaCompositionService 循环依赖，只能懒取
-    single { HotUpdateSync(get(), get(), inject()) }
+    single { HotUpdateSync(get(), get(), inject()) } bind HotUpdateGate::class
     singleOf(::YituliuApiService)
     singleOf(::AnnouncementManager)
     singleOf(::PermissionManager)
@@ -205,6 +219,8 @@ val appModule = module {
 
 
     single { AppSettingsManager(androidContext(), get()) }
+    single { LabSettingsManager.create(androidContext()) }
+    singleOf(::LabRemoteSync)
     single { UnlockGestureStore(get()) } bind UnlockGestureReader::class
     singleOf(::BackgroundImageStore)
     singleOf(::AchievementRepository)
@@ -214,6 +230,7 @@ val appModule = module {
     singleOf(::ScheduleTriggerLogger)
     singleOf(::ScheduleFailureReporter)
     single { ScheduleAlarmManager(androidContext()) }
+    singleOf(::ScheduleDaemonSync)
     singleOf(::ShizukuDownMonitor)
     single { ScheduleTriggerHandler(get(), get(), get(), get(), get()) }
     singleOf(::LaunchMutex)
@@ -257,6 +274,7 @@ val appModule = module {
             screenSaver = get(),
             screenPower = get(),
             taskEndRegistry = get(),
+            deviceShutdown = get(),
             notificationCenter = get(),
             keyguardLocked = { km.isKeyguardLocked },
             screenInteractive = {
@@ -280,7 +298,7 @@ val appModule = module {
                         BackendBlock(uiTextOf(R.string.runlog_backend_not_granted, backend.display))
 
                     // 先连上，否则拉起失败会被报成锁屏或拉起界面失败
-                    else -> RemoteServiceManager.awaitConnected()?.let {
+                    else -> RemoteServiceManager.awaitConnected("launch-check")?.let {
                         Timber.w(it, "launch: elevated service connect failed")
                         BackendBlock(
                             reason = uiTextOf(R.string.runlog_backend_connect_failed, backend.display),
@@ -339,12 +357,14 @@ val appModule = module {
     }
     singleOf(::ConfigBackupManager)
     singleOf(::MaaPathConfig)
-    singleOf(::CoreDataPusher)
+    singleOf(::MaaFileSystem) { bind<MaaVfs>() }
+    singleOf(::ResourcePackRepacker)
+    singleOf(::CoreMountPlanner)
+    singleOf(::CoreWorkerManager) { bind<CoreSession>() }
+    singleOf(::OutputMirror)
+    singleOf(::UpgradeMigrations)
     singleOf(::ResourceDownloader)
     singleOf(::AppDownloader)
-    singleOf(::ZipExtractor)
-    singleOf(::ResourceInitDiagnostics)
-    single { AssetExtractor(get(), get()) }
 
     // MirrorChyan API Client
     single { MirrorChyanCdkStatus(get()) }
@@ -357,8 +377,6 @@ val appModule = module {
     single<UnmeteredNetworkChecker> { AndroidUnmeteredNetworkChecker(get()) }
     singleOf(::UpdateService)
 
-    // 与 MaaCompositionService 循环依赖，只能懒取
-    single { ResourceInitService(get(), get(), get(), inject(), get(), get()) }
     singleOf(::MaaResourceLoader)
     // scope 走构造默认值
     single {
@@ -418,7 +436,15 @@ val appModule = module {
     singleOf(::TaskChainHandler)
     // 依赖只向仓库与日志层下沉，禁止通过构造函数反向解析组合服务。
     single { com.aliothmoon.maameow.extension.regular.RegularInfrastCallbackHandler(get(), get(), get(), get()) }
-    single { com.aliothmoon.maameow.extension.regular.RegularCallbackRouter(get(), get(), get(), get(), get(), get()) }
+    single {
+        val coreSession = get<CoreSession>()
+        com.aliothmoon.maameow.extension.regular.RegularCallbackRouter(
+            get(), get(), get(), get(), get(), get(),
+            applyDrone = { id, params ->
+                runCatching { coreSession.getOrNull()?.SetTaskParams(id, params) == true }.getOrDefault(false)
+            },
+        )
+    }
     singleOf(::SubTaskHandler)
     single<AppAliveChecker> { RemoteAppAliveChecker() }
     singleOf(::AppWatchdog)
@@ -441,6 +467,7 @@ val appModule = module {
     singleOf(::WakeCredentialSource)
 
     singleOf(::UnifiedStateDispatcher)
+    singleOf(::CrashLogRecovery) { bind<CrashRecoveryRecorder>() }
     singleOf(::ProcessExitRecorder) { bind<ProcessExitJournal>() }
     // scope 走构造默认值，singleOf 会试图解析它
     single {
@@ -450,12 +477,35 @@ val appModule = module {
             closeGameOnEnd = { settings.closeAppOnTaskEnd.value },
         )
     }
-    single { LogExportService(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { ShutdownNotice(get()) }
+    single {
+        val settings = get<AppSettingsManager>()
+        val lab = get<LabSettingsManager>()
+        DeviceShutdown(
+            context = get(),
+            taskEndRegistry = get(),
+            compositionService = get(),
+            mutex = get(),
+            externalNotification = get(),
+            telemetry = get(),
+            notice = get(),
+            mode = {
+                if (LabFeatures.SHUTDOWN_ON_TASK_END in lab.enabledIds.value) {
+                    settings.shutdownOnTaskEnd.value
+                } else {
+                    ShutdownOnTaskEnd.OFF
+                }
+            },
+            setMode = settings::setShutdownOnTaskEnd,
+        )
+    }
+    single { LogExportService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     singleOf(::ToolboxExportService)
 
 
     singleOf(::BorderOverlayManager)
     singleOf(::ScreenSaverOverlayManager) { bind<ScreenSaverController>() }
+    singleOf(::PrimaryScreenKeepOnSync)
     singleOf(::RemoteScreenPowerController) { bind<ScreenPowerController>() }
     singleOf(::OverlayViewModelOwner)
     singleOf(::OverlayController)
@@ -469,7 +519,14 @@ val appModule = module {
     singleOf(::ActivityManager)
     singleOf(::ResourceDataManager)
     // Copilot (自动战斗)
-    singleOf(::CopilotApiService)
+    // 弱网早点报错；readTimeout 是无数据间隔，不截断慢速大响应
+    single {
+        val client = get<OkHttpClient>().newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+        CopilotApiService(HttpClientHelper(client))
+    }
     singleOf(::CopilotRepository)
     singleOf(::CopilotManager)
     singleOf(::CopilotResourceProvider)

@@ -3,7 +3,7 @@
 """
 MAA Core Download & Deploy Script
 Download prebuilt MAA Core artifacts from GitHub Release,
-deploy resources to assets and shared libraries to jniLibs.
+deploy resources to app/maa-resources (packed into maa_base.pak at build time) and shared libraries to jniLibs.
 
 usage:
     python scripts/setup_maa_core.py                    # download latest release and deploy
@@ -12,7 +12,7 @@ usage:
     python scripts/setup_maa_core.py --maafw-tag v5.13.0-beta.5  # override the MaaFramework control unit (default: DEFAULT_MAAFW_TAG)
     python scripts/setup_maa_core.py --maafw-tag ""              # keep the control unit bundled by MAA
 
-Note: target directories (assets/MaaSync/MaaResource and jniLibs/<abi>/<MAA *.so>)
+Note: target directories (app/maa-resources and jniLibs/<abi>/<MAA *.so>)
 are always cleaned before deploy to avoid stale files from previous versions.
 """
 
@@ -57,6 +57,9 @@ IGNORE_EXTENSIONS = {".h"}
 # Android OCR 只用 ncnn，tarball 自 v6.21.0-beta.3 起自带，v6.21.4 起不再带 det/rec onnx
 OCR_ONNX_RE = re.compile(r"(^|/)(det|rec)/inference\.onnx$")
 
+# 桌面端专用：arps/ 是 AdbController 推给实体机的截图端（v6.23.4 起）
+DESKTOP_ONLY_RESOURCE_DIRS = {"arps"}
+
 # MAA CI bundles libMaaAndroidNativeControlUnit.so from MaaFramework's *latest stable*
 # release, which can lag features the app relies on (e.g. multi-touch landed in
 # v5.13.0-beta.3). --maafw-tag swaps in the control unit from a chosen MaaFramework tag.
@@ -67,7 +70,7 @@ MAAFW_ASSET_ARCH = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
 DEFAULT_MAAFW_TAG = "v5.15.0"
 
 # Target paths (relative to project root)
-ASSETS_RESOURCE_DIR = "app/src/main/assets/MaaSync/MaaResource"
+RESOURCE_INPUT_DIR = "app/maa-resources"
 JNILIBS_DIR = "app/src/main/jniLibs"
 CACHE_DIR = ".maa-cache"
 VERSION_FILE = ".maaversion"
@@ -191,13 +194,13 @@ def find_android_assets(assets: list) -> dict:
 
 
 def extract_and_deploy(tarball: Path, abi: str, project_root: Path):
-    assets_dir = project_root / ASSETS_RESOURCE_DIR
+    assets_dir = project_root / RESOURCE_INPUT_DIR
     jnilib_dir = project_root / JNILIBS_DIR / abi
 
     if jnilib_dir.exists():
-        # Only delete MAA-related .so files, keep libjnidispatch.so etc.
+        # jniLibs only holds MAA's prebuilt .so files (JNA's libjnidispatch.so is no longer used)
         for f in jnilib_dir.iterdir():
-            if f.suffix == ".so" and f.name != "libjnidispatch.so":
+            if f.suffix == ".so":
                 f.unlink()
                 print(f"    [DELETE] {abi}/{f.name}")
 
@@ -232,7 +235,7 @@ def extract_and_deploy(tarball: Path, abi: str, project_root: Path):
                 rel_parts = parts[res_idx + 1:]
                 if not rel_parts:
                     continue
-                if OCR_ONNX_RE.search("/".join(rel_parts)):
+                if rel_parts[0] in DESKTOP_ONLY_RESOURCE_DIRS or OCR_ONNX_RE.search("/".join(rel_parts)):
                     stats["skipped"] += 1
                     continue
                 dest = assets_dir / Path(*rel_parts)
@@ -427,7 +430,7 @@ def main():
         sys.exit(1)
 
     # 下载和选包都成功后才清旧资源，失败时保留上一次的完整部署
-    assets_dir = project_root / ASSETS_RESOURCE_DIR
+    assets_dir = project_root / RESOURCE_INPUT_DIR
     if assets_dir.exists():
         print(f"[DELETE] Cleaning resource dir: {assets_dir}")
         shutil.rmtree(assets_dir)
@@ -456,7 +459,7 @@ def main():
         if jnilib_dir.exists():
             so_files = [f.name for f in jnilib_dir.iterdir() if f.suffix == ".so"]
             print(f"  {abi}/: {', '.join(sorted(so_files))}")
-    assets_dir = project_root / ASSETS_RESOURCE_DIR
+    assets_dir = project_root / RESOURCE_INPUT_DIR
     if assets_dir.exists():
         file_count = sum(1 for f in assets_dir.rglob("*") if f.is_file())
         total_size = sum(f.stat().st_size for f in assets_dir.rglob("*") if f.is_file())

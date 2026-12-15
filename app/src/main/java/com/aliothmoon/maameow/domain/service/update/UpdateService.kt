@@ -7,16 +7,16 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.aliothmoon.maameow.BuildConfig
 import com.aliothmoon.maameow.R
-import com.aliothmoon.maameow.constant.MaaFiles
 import com.aliothmoon.maameow.data.achievement.AchievementEvents
 import com.aliothmoon.maameow.data.achievement.AchievementRepository
 import com.aliothmoon.maameow.data.api.CdkRequiredException
 import com.aliothmoon.maameow.data.api.HttpClientHelper
 import com.aliothmoon.maameow.data.api.MirrorChyanApiClient
 import com.aliothmoon.maameow.data.api.MirrorChyanBizException
+import com.aliothmoon.maameow.data.config.MaaPathConfig
 import com.aliothmoon.maameow.data.datasource.AppDownloader
 import com.aliothmoon.maameow.data.datasource.ResourceDownloader
-import com.aliothmoon.maameow.data.datasource.ZipExtractor
+import com.aliothmoon.maameow.data.datasource.ResourcePackRepacker
 import com.aliothmoon.maameow.data.datasource.update.GitHubAppDownloadUrlResolver
 import com.aliothmoon.maameow.data.datasource.update.GitHubResourceDownloadUrlResolver
 import com.aliothmoon.maameow.data.datasource.update.MirrorChyanAppDownloadUrlResolver
@@ -28,16 +28,14 @@ import com.aliothmoon.maameow.data.model.update.UpdateError.MirrorchyanBizError
 import com.aliothmoon.maameow.data.model.update.UpdateProcessState
 import com.aliothmoon.maameow.data.model.update.UpdateSource
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
-import com.aliothmoon.maameow.domain.service.CoreDataPusher
 import com.aliothmoon.maameow.domain.service.CoreFilesGate
-import com.aliothmoon.maameow.domain.service.ResourceInitService
 import com.aliothmoon.maameow.domain.service.update.checker.AppVersionChecker
 import com.aliothmoon.maameow.domain.service.update.checker.ResourceVersionChecker
 import com.aliothmoon.maameow.domain.service.update.resolver.AppDownloadUrlResolver
+import com.aliothmoon.maameow.data.resource.MaaFileSystem
 import com.aliothmoon.maameow.domain.service.update.resolver.ResourceDownloadUrlResolver
 import com.aliothmoon.maameow.extension.PylinxUpdates
 import com.aliothmoon.maameow.extension.UpdateAsset
-import com.aliothmoon.maameow.remote.CoreDataDir
 import com.aliothmoon.maameow.utils.i18n.LocalizedException
 import com.aliothmoon.maameow.utils.i18n.resolve
 import com.aliothmoon.maameow.utils.i18n.uiTextOf
@@ -55,6 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -71,10 +70,10 @@ class UpdateService(
     private val resourceVersionChecker: ResourceVersionChecker,
     private val appDownloader: AppDownloader,
     private val resourceDownloader: ResourceDownloader,
-    private val extractor: ZipExtractor,
+    private val repacker: ResourcePackRepacker,
+    private val pathConfig: MaaPathConfig,
+    private val fileSystem: MaaFileSystem,
     private val achievementRepository: AchievementRepository,
-    private val coreDataPusher: CoreDataPusher,
-    private val resourceInitService: ResourceInitService,
     private val coreFiles: CoreFilesGate,
 ) {
     private val fork = if (BuildConfig.PYLINX_FORK_BUILD) PylinxUpdates(httpClient) else null
@@ -313,7 +312,7 @@ class UpdateService(
                     )
                 )
 
-            val asset = (fork?.resourceAsset(currentVersion) ?: resolver.resolve(currentVersion).map { UpdateAsset(it) }).getOrElse { e ->
+            val asset = (fork?.resourceAsset(currentVersion) ?: resolver.resolveDownload(currentVersion).map { UpdateAsset(it.url) }).getOrElse { e ->
                 currentCoroutineContext().ensureActive()
                 val error = mapToUpdateError(e)
                 _resourceProcessState.value = UpdateProcessState.Failed(error)
@@ -408,14 +407,46 @@ class UpdateService(
     }
 
     private suspend fun applyResource(zip: File, target: File): Result<Unit> {
-        _resourceProcessState.value = UpdateProcessState.Deferred
-        val extractResult = try {
-            coreFiles.whenIdle { extractResource(zip, target) }
+        val applyResult = try {
+            // 锁外完成耗时差分重打包（生成同目录 .tmp 文件），不阻塞正在启动或运行中的任务
+            _resourceProcessState.value = UpdateProcessState.Extracting(0, 0, 0)
+            val stagedResult = repacker.stageFromZip(
+                zipFile = zip,
+                outPackFile = target,
+                baseMeta = fileSystem.baseFileMeta(),
+                prevOverlayPackFile = target.takeIf { it.isFile },
+                onProgress = { progress ->
+                    _resourceProcessState.value = UpdateProcessState.Extracting(
+                        progress = progress.progress,
+                        current = progress.current,
+                        total = progress.total,
+                    )
+                },
+            )
+            stagedResult.mapCatching { staged ->
+                try {
+                    _resourceProcessState.value = UpdateProcessState.Deferred
+                    // 锁内仅执行毫秒级原子文件替换与快照递增；是否重启 worker 由 MaaResourceLoader 统一判定
+                    coreFiles.whenIdle {
+                        repacker.commitStagedPack(staged.stagedFile, target, staged.result)
+                        fileSystem.reloadOverlay()
+                    }
+                    Timber.i(
+                        "Resource update pack applied: version=%s written=%d skipped=%d",
+                        staged.result.version,
+                        staged.result.writtenEntries,
+                        staged.result.skippedUnchanged,
+                    )
+                    staged.result.writtenEntries
+                } finally {
+                    runCatching { staged.stagedFile.delete() }
+                }
+            }
         } finally {
             zip.delete()
         }
 
-        return extractResult.fold(
+        return applyResult.fold(
             onSuccess = {
                 _resourceProcessState.value = UpdateProcessState.Success
                 Timber.i("Resource update completed")
@@ -426,48 +457,24 @@ class UpdateService(
                     UpdateProcessState.Failed(
                         UpdateError.UnknownError(uiTextOf(R.string.update_error_extract_failed))
                     )
-                // 离开 gate 后重解内置资源，防删 version.json 后卡死
-                try {
-                    resourceInitService.reInitialize()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (re: Exception) {
-                    Timber.w(re, "fallback reInitialize after resource extract failure failed")
-                }
                 Result.failure(e)
             }
         )
     }
 
-    private suspend fun extractResource(zip: File, target: File): Result<Int> {
-        _resourceProcessState.value = UpdateProcessState.Extracting(0, 0, 0)
-        target.mkdirs()
-        val result = extractor.extract(
-            zipFile = zip,
-            destDir = target,
-            pathFilter = CoreDataDir::hotUpdateEntryToRelPath,
-            onProgress = { progress ->
-                _resourceProcessState.value = UpdateProcessState.Extracting(
-                    progress = progress.progress,
-                    current = progress.current,
-                    total = progress.total
-                )
-            }
-        )
-        if (result.isFailure) {
-            // 解压中途失败时资源目录处于残缺状态，删除 version.json 让下次重新触发完整更新
-            File(target, MaaFiles.VERSION_FILE).delete()
-            // 文件已动过，core 重载时会发现资源未就绪而拒绝启动
-            resourceInitService.onResourceUpdated()
-            return result
+    /** 当前生效的资源版本：叠加包优先，否则内置基线 */
+    fun currentResourceVersion(): String? = fileSystem.version()
+
+    /** 清除普通资源更新叠加包恢复内置基线，不影响 maa.plus 热更缓存；资源签名随之变化，下次加载自动重启 worker */
+    suspend fun resetResourceOverlay(): Boolean = withContext(Dispatchers.IO) {
+        // 更新进行中删包，增量补丁会叠到内置基线上却记成新版本
+        if (!resourceDownloading.compareAndSet(false, true)) return@withContext false
+        try {
+            coreFiles.whenIdle { fileSystem.clearOverlay() }
+            true
+        } finally {
+            resourceDownloading.set(false)
         }
-        // 留档供独立目录投递
-        val keep = File(target.parentFile, MaaFiles.LAST_RESOURCE_UPDATE_ZIP)
-        runCatching { if (!zip.renameTo(keep)) zip.copyTo(keep, overwrite = true) }
-            .onFailure { Timber.w(it, "keep last resource update zip failed") }
-        resourceInitService.onResourceUpdated()
-        coreDataPusher.pushHotUpdateIfNeeded()
-        return result
     }
 
     private fun failResource(error: UpdateError): Result<Unit> {

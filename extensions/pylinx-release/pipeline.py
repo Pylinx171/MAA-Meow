@@ -87,7 +87,7 @@ def latest_stable(refs):
 def core_for_commit(commit):
     """从上游适配提交中推导核心版本，无法确认时停止。"""
     subjects = git("log", "--format=%s", "-n", "500", commit)
-    match = re.search(r"^(?:chore|feat)[：:]\s*适配\s*(?:MAA|上游)\s*(" + CORE_TAG + r")\s*$", subjects, re.M)
+    match = re.search(r"^(?:chore|feat)[：:]\s*适配\s*(?:(?:MAA|上游)\s*)?(" + CORE_TAG + r")\s*$", subjects, re.M)
     if not match:
         raise ValueError("Pinned MaaCore version could not be inferred from upstream history. Set the maa_core input.")
     return match[1]

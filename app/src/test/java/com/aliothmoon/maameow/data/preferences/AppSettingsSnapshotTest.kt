@@ -1,6 +1,7 @@
 package com.aliothmoon.maameow.data.preferences
 
 import com.aliothmoon.maameow.domain.models.AppSettings
+import com.aliothmoon.maameow.domain.models.LabFeature
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,14 +55,12 @@ class AppSettingsSnapshotTest {
             AppSettings(
                 operBoxUseYituliuApi = "true",
                 customBackgroundEnabled = "true",
-                coreDataLocation = "LOCAL_TMP",
                 runMode = "FOREGROUND",
                 tasksOverrideEnabled = "true",
             )
         )
         assertTrue(map.getValue("operBoxUseYituliuApi") == "true")
         assertTrue(map.getValue("customBackgroundEnabled") == "true")
-        assertTrue(map.getValue("coreDataLocation") == "LOCAL_TMP")
         assertTrue(map.getValue("runMode") == "FOREGROUND")
         assertTrue(map.getValue("tasksOverrideEnabled") == "true")
     }
@@ -73,6 +72,7 @@ class AppSettingsSnapshotTest {
         listOf(
             "muteOnGameLaunch",
             "closeAppOnTaskEnd",
+            "shutdownOnTaskEnd",
             "runDurationLimitEnabled",
             "runDurationLimitMinutes",
             "useHardwareScreenOff",
@@ -121,5 +121,26 @@ class AppSettingsSnapshotTest {
             .filter { suspicious.containsMatchIn(it) }
             .filterNot { it in AppSettingsSnapshot.MASKED || it in allowlist }
         assertTrue("疑似凭证字段未掩码: $leaked", leaked.isEmpty())
+    }
+
+    @Test
+    fun `实验室开关按适用项附带到快照末尾`() {
+        val withoutLab = AppSettingsSnapshot.format(AppSettings())
+        assertFalse(withoutLab.contains("--- Lab Features ---"))
+
+        val withLab = AppSettingsSnapshot.format(
+            AppSettings(),
+            labStates = linkedMapOf(
+                LabFeature("hyperos_dim_keep_alive", 1, 2) to true,
+                LabFeature("magicos_skip_proximity_wnd", 3, 4) to false,
+            ),
+        )
+        assertTrue(withLab.contains("--- Lab Features ---"))
+        val parsed = withLab.lines().mapNotNull { line ->
+            val idx = line.indexOf(" = ").takeIf { it > 0 } ?: return@mapNotNull null
+            line.take(idx).trim() to line.substring(idx + 3)
+        }.toMap()
+        assertTrue(parsed.getValue("lab.hyperos_dim_keep_alive") == "true")
+        assertTrue(parsed.getValue("lab.magicos_skip_proximity_wnd") == "false")
     }
 }

@@ -4,34 +4,45 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Process
 import androidx.core.graphics.scale
 import com.alibaba.fastjson2.JSONObject
 import com.aliothmoon.maameow.BuildConfig
 import com.aliothmoon.maameow.data.config.MaaPathConfig
+import com.aliothmoon.maameow.core.OutputMirror
 import com.aliothmoon.maameow.data.notification.NotificationSettingsManager
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
+import com.aliothmoon.maameow.data.preferences.LabSettingsManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.data.repository.YituliuTokenRepository
 import com.aliothmoon.maameow.data.resource.MaaCoreVersion
+import com.aliothmoon.maameow.data.resource.MaaFileSystem
+import com.aliothmoon.maameow.domain.models.LabFeatures
 import com.aliothmoon.maameow.domain.models.RemoteBackend
 import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.models.VirtualDisplayBackend
+import com.aliothmoon.maameow.domain.models.WorkerStartException
 import com.aliothmoon.maameow.domain.service.GameExitCause
 import com.aliothmoon.maameow.domain.service.LaunchOutcome
-import com.aliothmoon.maameow.domain.service.ResourceInitFailureReport
 import com.aliothmoon.maameow.domain.service.RunKind
 import com.aliothmoon.maameow.domain.service.RunLaunchSource
+import com.aliothmoon.maameow.domain.service.RunTrigger
+import com.aliothmoon.maameow.domain.service.MaaResourceLoader
 import com.aliothmoon.maameow.domain.service.RunTelemetry
 import com.aliothmoon.maameow.domain.service.ScreenPowerController
+import com.aliothmoon.maameow.domain.service.ServiceDeathInfo
 import com.aliothmoon.maameow.domain.service.UnlockAttempt
 import com.aliothmoon.maameow.domain.service.WakeUnlockEngine
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
 import com.aliothmoon.maameow.maa.AsstMsg
 import com.aliothmoon.maameow.maa.task.MaaTaskParams
+import com.aliothmoon.maameow.manager.ProcessExitedException
 import com.aliothmoon.maameow.manager.RemoteAccessCoordinator
 import com.aliothmoon.maameow.manager.RemoteCallStuckException
 import com.aliothmoon.maameow.manager.RemoteServiceManager
 import com.aliothmoon.maameow.remote.VirtualDisplayStatus
+import com.aliothmoon.maameow.root.ScheduleWakePlan
+import com.aliothmoon.maameow.root.userIdOf
 import com.aliothmoon.maameow.schedule.model.ExecutionResult
 import com.aliothmoon.maameow.utils.device.RomDetector
 import io.sentry.Attachment
@@ -48,6 +59,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -68,11 +80,14 @@ import java.util.concurrent.ConcurrentHashMap
 class TelemetryController(
     private val context: Context,
     private val settings: AppSettingsManager,
+    private val labSettings: LabSettingsManager,
     private val notificationSettings: NotificationSettingsManager,
     private val pathConfig: MaaPathConfig,
+    private val fileSystem: MaaFileSystem,
     private val taskChainState: TaskChainState,
     private val screenPower: ScreenPowerController,
     private val yituliuTokens: YituliuTokenRepository,
+    private val outputMirror: OutputMirror,
 ) : RunTelemetry {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -107,16 +122,18 @@ class TelemetryController(
         encodeImage = ::encodeJpeg,
         imagesAllowed = { settings.runMode.value == RunMode.BACKGROUND },
         attachmentSampleRate = failureAttachmentSampleRate(BuildConfig.VERSION_NAME, BuildConfig.DEBUG),
-        beforeSend = { if (it is LaunchFailure || it is ShizukuDown) refreshRunTags() },
+        beforeSend = {
+            if (it is LaunchFailure || it is ShizukuDown || (it is StartFailure && it.runId == null)) {
+                refreshRunTags()
+            }
+        },
+        flushLogs = { outputMirror.flush() },
+        pullDaemonLog = ::pullDaemonLog,
         send = ::send,
     )
 
     private val evidenceStore: EvidenceStore by lazy {
-        RoutingEvidenceStore(
-            local = LocalEvidenceStore(File(pathConfig.debugDir), File(pathConfig.coreDebugDir)),
-            remote = RemoteEvidenceStore { RemoteServiceManager.getInstanceOrNull() },
-            coreSeparated = pathConfig.isCoreSeparated,
-        )
+        LocalEvidenceStore(File(pathConfig.debugDir))
     }
 
     private val forensics by lazy { ServiceDeathForensics(ServiceDeathForensics.PrefsStore(context)) }
@@ -155,6 +172,11 @@ class TelemetryController(
                 .filterIsInstance<RemoteServiceManager.ServiceState.Connected>()
                 .collect { collectDeathForensics() }
         }
+        scope.launch {
+            labSettings.enabledIds.drop(1).collect {
+                if (active) syncLabTags()
+            }
+        }
     }
 
     override fun onRunStarted(
@@ -162,13 +184,15 @@ class TelemetryController(
         tasks: List<MaaTaskParams>,
         launchSource: RunLaunchSource,
         coldWake: Boolean?,
+        trigger: RunTrigger?,
     ): String? {
         if (!active) return null
         val runId = UUID.randomUUID().toString()
-        val runTags = mapOf(
-            LAUNCH_SOURCE_TAG to launchSource.value,
-            LAUNCH_COLD_WAKE_TAG to (coldWake?.toString() ?: LAUNCH_COLD_WAKE_NONE),
-        )
+        val runTags = buildMap {
+            put(LAUNCH_SOURCE_TAG, launchSource.value)
+            put(LAUNCH_COLD_WAKE_TAG, coldWake?.toString() ?: LAUNCH_COLD_WAKE_NONE)
+            putAll(TelemetryRunTags.triggerTags(trigger?.source, trigger?.delayMs))
+        }
         val begun = guarded {
             if (!active) return@guarded false
             runIncidentReported = false
@@ -222,17 +246,31 @@ class TelemetryController(
     override fun onStartFailed(code: String, cause: Throwable?) {
         if (!active || code !in REPORTED_START_FAILURES) return
         reportRunIncident(SpanStatus.INTERNAL_ERROR) {
-            StartFailure(
-                runId = tracer.runId,
-                code = code,
-                // 自家异常类名会被 R8 改掉，卡死按调用名分组
-                what = (cause as? RemoteCallStuckException)?.call ?: cause?.javaClass?.simpleName,
-                cause = cause?.toString(),
-                threadDump = (cause as? RemoteCallStuckException)?.threadDump,
-                tags = tracer.tags,
-            )
+            buildStartFailure(tracer.runId, code, cause, tracer.tags)
         }
     }
+
+    override fun onPreloadFailed(code: String, cause: Throwable?) {
+        if (!active || code !in REPORTED_START_FAILURES) return
+        guarded {
+            if (!active) return@guarded
+            reporter.report(buildStartFailure(null, code, cause, emptyMap()))
+        }
+    }
+
+    private fun buildStartFailure(
+        runId: String?,
+        code: String,
+        cause: Throwable?,
+        tags: Map<String, String>,
+    ) = StartFailure(
+        runId = runId,
+        code = code,
+        what = startFailureWhat(cause),
+        cause = cause?.toString(),
+        threadDump = (cause as? RemoteCallStuckException)?.threadDump,
+        tags = tags,
+    )
 
     override fun onRemoteCallStuck(call: String, threadDump: String?) {
         if (!active) return
@@ -244,25 +282,26 @@ class TelemetryController(
         }
     }
 
-    override fun onServiceDied(state: MaaExecutionState) {
-        // 空闲期死掉多半是用户停了 Shizuku，不算故障
+    override fun onServiceDied(state: MaaExecutionState, info: ServiceDeathInfo) {
+        // 空闲期死掉多半是用户停了 Shizuku 或系统后台查杀，不算故障
         if (!active || state !in RUNNING_STATES) return
-        val serviceState = when (RemoteServiceManager.state.value) {
-            is RemoteServiceManager.ServiceState.Died -> "died"
-            is RemoteServiceManager.ServiceState.Error -> "error"
-            else -> "unknown"
+        val servicePid = when (info.cause) {
+            ServiceDeathInfo.Cause.REMOTE_DIED -> info.pid ?: RemoteServiceManager.lastServicePid
+            ServiceDeathInfo.Cause.CORE_DIED -> info.pid
+            ServiceDeathInfo.Cause.REMOTE_ERROR,
+            ServiceDeathInfo.Cause.REMOTE_REPLACED -> null
         }
         reportRunIncident(SpanStatus.ABORTED) {
             ServiceDeath(
                 runId = tracer.runId,
                 state = state.name.lowercase(),
-                serviceState = serviceState,
+                serviceState = info.cause.wireValue,
                 backend = RemoteAccessCoordinator.configuredBackend().name.lowercase(),
                 taskChain = tracer.currentTaskChain,
                 tags = tracer.tags,
-                // 进程被替换也会走到这，那时它没死
-                servicePid = RemoteServiceManager.lastServicePid.takeIf { serviceState == "died" },
-                diedAtMs = System.currentTimeMillis(),
+                servicePid = servicePid,
+                diedAtMs = info.diedAtMs,
+                coreExit = info.exit,
             )
         }
     }
@@ -292,14 +331,42 @@ class TelemetryController(
                     delayMs = outcome.delayMs,
                     logFile = outcome.logFile,
                     tags = mapOf("run_mode" to outcome.runMode.lowercase()) +
+                            TelemetryRunTags.triggerTags(outcome.triggerSource, outcome.delayMs) +
                             (if (shizuku) TelemetryShizuku.tags(context) else emptyMap()) +
                             missedTags +
                             outcome.unlock?.let(::unlockTags).orEmpty(),
                     extras = if (shizuku) TelemetryShizuku.extras() else emptyMap(),
                     withBootLogs = outcome.result == ExecutionResult.FAILED_START,
+                    daemonLog = if (LabFeatures.SCHEDULE_WAKE_DAEMON in labSettings.enabledIds.value &&
+                        (outcome.triggerSource != null || outcome.result == ExecutionResult.MISSED)
+                    ) {
+                        ScheduleWakePlan.logFileName(userIdOf(Process.myUid()))
+                    } else {
+                        null
+                    },
                 )
             )
         }
+    }
+
+    /** 经提权服务读取守护进程日志尾部（仅在内存附加，不落盘；正在连接时短暂等待，未连接直接跳过） */
+    private suspend fun pullDaemonLog(): String? {
+        val service = when (val state = RemoteServiceManager.state.value) {
+            is RemoteServiceManager.ServiceState.Connected -> state.service
+            is RemoteServiceManager.ServiceState.Connecting -> withTimeoutOrNull(DAEMON_LOG_CONNECT_WAIT_MS) {
+                RemoteServiceManager.state
+                    .filterIsInstance<RemoteServiceManager.ServiceState.Connected>()
+                    .first()
+                    .service
+            }
+
+            else -> null
+        } ?: return null
+        // 拼接 .old 与当前日志，避免刚轮转后内容过短
+        val text = ScheduleWakePlan.logFileNames(userIdOf(Process.myUid())).joinToString("") {
+            runCatching { service.readRuntimeLogTail(it, DAEMON_LOG_TAIL_BYTES) }.getOrDefault("")
+        }
+        return text.takeLast(DAEMON_LOG_TAIL_BYTES).ifBlank { null }
     }
 
     /** 唤醒解锁没成才有；SKIPPED_LOCKED 必然带着它 */
@@ -327,28 +394,6 @@ class TelemetryController(
                     extras = TelemetryShizuku.extras(),
                 )
             )
-        }
-    }
-
-    override fun onResourceInitFailed(report: ResourceInitFailureReport) {
-        if (BuildConfig.SENTRY_DSN.isBlank()) return
-        // 冷启动资源初始化可能早于 SentryAndroid.init 完成，等配置就绪后再按开关决定是否上报
-        if (!configured.isCompleted) {
-            scope.launch {
-                withTimeoutOrNull(CONFIGURE_WAIT_TIMEOUT_MS) { configured.await() }
-                reportResourceInitFailure(report)
-            }
-            return
-        }
-        reportResourceInitFailure(report)
-    }
-
-    private fun reportResourceInitFailure(report: ResourceInitFailureReport) {
-        if (!active) return
-        scope.launch { runCatching { refreshRunTags() } }
-        guarded {
-            if (!active) return@guarded
-            reporter.report(ResourceInitFailure(report = report))
         }
     }
 
@@ -386,10 +431,21 @@ class TelemetryController(
     }
 
     /** 由 [reporter] 在后台取完证之后调用，不在锁里 */
-    private fun send(incident: Incident, evidence: Evidence) {
+    private suspend fun send(incident: Incident, evidence: Evidence) {
         val event = incident.toSentryEvent().apply { setEvidence(evidence) }
-        if (incident is ServiceDeath && incident.backend == SHIZUKU_BACKEND) TelemetryShizuku.enrich(event, context)
-        val logContext = event.diagnosticLogContext(incident, extraAttributes = logEnvAttributes())
+        if (incident is ServiceDeath) {
+            when {
+                incident.serviceState == ServiceDeathInfo.Cause.CORE_DIED.wireValue ->
+                    incident.coreExit?.let { TelemetryCoreExit.applyTo(event, it) }
+                incident.backend == SHIZUKU_BACKEND ->
+                    TelemetryShizuku.enrich(event, context)
+            }
+        }
+        val extraLogAttrs = buildMap {
+            putAll(logEnvAttributes())
+            event.getTag(TelemetryCoreExit.REASON_TAG)?.let { put(TelemetryCoreExit.REASON_TAG, it) }
+        }
+        val logContext = event.diagnosticLogContext(incident, extraAttributes = extraLogAttrs)
         evidence.logs?.let { emitLogs(it.entries, logContext) }
         val attachments = (evidence.attachment as? AttachmentOutcome.Attached)?.images.orEmpty()
             .map { Attachment(it.bytes, it.filename, JPEG_CONTENT_TYPE) }
@@ -532,8 +588,12 @@ class TelemetryController(
     }
 
     private fun refreshRunTags() {
-        TelemetryRunTags.collect(context, settings, taskChainState, pathConfig, screenPower.poweredOff)
+        TelemetryRunTags.collect(context, settings, labSettings, taskChainState, fileSystem, screenPower.poweredOff)
             .forEach { (key, value) -> setEnvTag(key, value) }
+    }
+
+    private fun syncLabTags() {
+        TelemetryRunTags.labTags(labSettings.states()).forEach { (key, value) -> setEnvTag(key, value) }
     }
 
     private fun setEnvTag(key: String, value: String) {
@@ -603,7 +663,9 @@ class TelemetryController(
         const val TRACES_SAMPLE_RATE = 1.0
 
         const val INCIDENT_FLUSH_TIMEOUT_MS = 10_000L
-        const val CONFIGURE_WAIT_TIMEOUT_MS = 5_000L
+        private const val DAEMON_LOG_CONNECT_WAIT_MS = 5_000L
+
+        private const val DAEMON_LOG_TAIL_BYTES = 16 * 1024
 
         val TRACKED_MESSAGES = setOf(
             AsstMsg.TaskChainStart,
@@ -637,11 +699,13 @@ class TelemetryController(
         /**
          * 算故障的启动失败，取值同 MaaCompositionService 里的会话状态码
          *
-         * 横屏、分辨率、后端没授权、服务还在连这几种是用户侧条件，不报
+         * 横屏、分辨率、后端没授权、服务还在连、启动途中主动断开服务这几种是用户侧条件，不报
          */
         val REPORTED_START_FAILURES = setOf(
             "RESOURCE_ERROR",
-            "CORE_DATA_PUSH_ERROR",
+            "PRELOAD_RESOURCE_ERROR",
+            "ENVIRONMENT_UNSUPPORTED",
+            "CORE_NOT_LOADED",
             "REMOTE_ACCESS_UNAVAILABLE",
             "CREATE_INSTANCE_ERROR",
             "SET_TOUCH_MODE_ERROR",
@@ -652,5 +716,20 @@ class TelemetryController(
             "START_ERROR",
             "REMOTE_CALL_STUCK",
         )
+    }
+}
+
+// 固定自家异常名防 R8 混淆，并解包 launcher 日志外层包装
+internal fun startFailureWhat(cause: Throwable?): String? = when (cause) {
+    null -> null
+    is RemoteCallStuckException -> cause.call
+    is ProcessExitedException -> "ProcessExitedException"
+    is WorkerStartException -> "WorkerStartException"
+    is MaaResourceLoader.RemoteServiceConnectException ->
+        startFailureWhat(cause.cause) ?: "RemoteServiceConnectException"
+    else -> when (val inner = cause.cause) {
+        is RemoteCallStuckException -> inner.call
+        is ProcessExitedException -> "ProcessExitedException"
+        else -> cause.javaClass.simpleName
     }
 }

@@ -33,6 +33,7 @@ import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
 import com.aliothmoon.maameow.domain.state.isIdle
 import com.aliothmoon.maameow.domain.usecase.PrepareTaskStartUseCase
+import com.aliothmoon.maameow.domain.usecase.TaskStartAcknowledgement
 import com.aliothmoon.maameow.domain.usecase.TaskStartContext
 import com.aliothmoon.maameow.domain.usecase.TaskStartDecision
 import com.aliothmoon.maameow.domain.usecase.TaskStartMode
@@ -196,6 +197,7 @@ class BackgroundTaskViewModel(
 
     private data class PendingStart(
         val context: TaskStartContext,
+        val acknowledgement: TaskStartAcknowledgement,
     )
 
     init {
@@ -617,10 +619,14 @@ class BackgroundTaskViewModel(
         }
     }
 
-    fun onNodeConfigChange(nodeId: String, config: TaskParamProvider) {
+    fun onNodeConfigChange(nodeId: String, config: TaskParamProvider, originalConfig: TaskParamProvider) {
         viewModelScope.launch {
-            chainState.updateNodeConfig(nodeId, config)
+            chainState.updateNodeConfig(nodeId, config, originalConfig)
         }
+    }
+
+    fun onFightStageMove(profileId: String, nodeId: String, order: List<String>, from: Int, to: Int) {
+        viewModelScope.launch { chainState.moveFightStage(profileId, nodeId, order, from, to) }
     }
 
     // ==================== UI State ====================
@@ -661,15 +667,23 @@ class BackgroundTaskViewModel(
     }
 
     /** 在异步预检之前取得页签所有权，拒绝重复点击与另一页的启动。 */
-    private fun launchManualStart(context: TaskStartContext, continuation: Boolean = false) {
+    private fun launchManualStart(
+        context: TaskStartContext,
+        continuation: Boolean = false,
+        beforeStart: suspend () -> Unit = {},
+    ) {
+        if (_state.value.isStartPending) return
         if (!TaskPageRunLock.claim(PanelTab.TASKS, continuation)) return
+        _state.update { it.copy(isStartPending = true) }
         viewModelScope.launch {
             try {
+                beforeStart()
                 val message = startTasksInternal(context = context)
                 if (message != null && state.value.dialog == null) {
                     showStartFailedDialog(message)
                 }
             } finally {
+                _state.update { it.copy(isStartPending = false) }
                 val idle = compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.IDLE ||
                     compositionService.state.value == com.aliothmoon.maameow.domain.state.MaaExecutionState.ERROR
                 if (idle && pendingStart == null) TaskPageRunLock.release(PanelTab.TASKS)
@@ -688,7 +702,10 @@ class BackgroundTaskViewModel(
         val plan = when (
             val decision = prepareTaskStart(
                 chain = chainState.chain.value,
-                context = context.copy(profileId = runProfileId),
+                context = context.copy(
+                    profileId = runProfileId,
+                    willMuteGame = appSettingsManager.muteOnGameLaunch.value,
+                ),
             )
         ) {
             is TaskStartDecision.Ready -> {
@@ -705,7 +722,10 @@ class BackgroundTaskViewModel(
             }
 
             is TaskStartDecision.RequiresConfirmation -> {
-                pendingStart = PendingStart(context.acknowledged(decision.acknowledgement))
+                pendingStart = PendingStart(
+                    context = context.acknowledged(decision.acknowledgement),
+                    acknowledgement = decision.acknowledgement,
+                )
                 val message = decision.message
                 showDialog(application.createStartWarningDialog(decision.acknowledgement, message))
                 return message
@@ -720,8 +740,8 @@ class BackgroundTaskViewModel(
             return null
         }
 
-        // 必须先于静音，换进程会让旧进程收尾时解除静音
-        compositionService.prepareResources(plan.clientType)
+        // 必须先于静音，换进程会让旧进程收尾时解除静音；链分析已等过热更
+        compositionService.prepareResources(plan.clientType, awaitHotUpdate = false)
 
         // 先静音后拉起游戏：appops 状态持久，提前设置零成本，消除游戏启动初期的漏音空窗
         val muteRequested = appSettingsManager.muteOnGameLaunch.value
@@ -786,19 +806,25 @@ class BackgroundTaskViewModel(
         }
     }
 
-    /**
-     * 请求远端进程抓取当前帧缓冲并保存 PNG 到 {coreRootDir}/debug/screenshots，
-     * 结果通过 [screenshotMessage] 反馈给 UI。
-     *
-     * 由远端（shell 进程）直接落盘——它对 userDir/debug 有写权限（同 logcat 抓取），
-     * 避免跨进程读取 ashmem 被 SELinux 拒绝。
-     */
+    /** App 侧在 debug/screenshots 建文件并把可写 FD 交给特权进程写入 PNG */
     fun onCaptureScreenshot() {
         viewModelScope.launch(Dispatchers.IO) {
             val savedName = runCatching {
-                RemoteServiceManager.getInstanceOrNull()
-                    ?.captureFramePng(pathConfig.coreDebugScreenshotsDir)
-                    ?.let { File(it).name }
+                val remote = RemoteServiceManager.getInstanceOrNull() ?: return@runCatching null
+                val dir = File(pathConfig.debugScreenshotsDir).apply { mkdirs() }
+                val ts = java.text.SimpleDateFormat("yyyyMMdd_HHmmss_SSS", java.util.Locale.US)
+                    .format(java.util.Date())
+                val file = File(dir, "screenshot_$ts.png")
+                val ok = android.os.ParcelFileDescriptor.open(
+                    file,
+                    android.os.ParcelFileDescriptor.MODE_CREATE or
+                        android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or
+                        android.os.ParcelFileDescriptor.MODE_TRUNCATE,
+                ).use { pfd -> remote.captureFramePngToFd(pfd) }
+                if (ok) file.name else {
+                    file.delete()
+                    null
+                }
             }.onFailure { Timber.e(it, "captureScreenshot failed") }
                 .getOrNull()
             val message = savedName
@@ -826,7 +852,7 @@ class BackgroundTaskViewModel(
         _state.update { it.copy(dialog = null) }
     }
 
-    fun onDialogConfirm() {
+    fun onDialogConfirm(dontRemind: Boolean = false) {
         when (state.value.dialog?.confirmAction) {
             PanelDialogConfirmAction.DISMISS_ONLY -> {
                 onDialogDismiss()
@@ -837,7 +863,13 @@ class BackgroundTaskViewModel(
                 _state.update { it.copy(dialog = null) }
                 pendingStart = null
                 if (pending != null) {
-                    launchManualStart(pending.context, continuation = true)
+                    launchManualStart(pending.context, continuation = true) {
+                        if (dontRemind
+                            && pending.acknowledgement == TaskStartAcknowledgement.COLOROS_PERMISSION_MONITOR_ENABLED
+                        ) {
+                            appSettingsManager.setSkipColorOsPermissionMonitorWarning(true)
+                        }
+                    }
                 }
             }
 

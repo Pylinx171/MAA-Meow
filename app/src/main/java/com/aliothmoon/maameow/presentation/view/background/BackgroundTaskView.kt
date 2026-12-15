@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -14,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -23,15 +25,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
@@ -80,6 +86,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,6 +101,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -109,18 +117,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.constant.DefaultDisplayConfig
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
+import com.aliothmoon.maameow.data.preferences.LabSettingsManager
+import com.aliothmoon.maameow.domain.models.LabFeatures
 import com.aliothmoon.maameow.domain.models.RunMode
+import com.aliothmoon.maameow.domain.models.ShutdownOnTaskEnd
 import com.aliothmoon.maameow.domain.service.LogChannel
 import com.aliothmoon.maameow.domain.service.MaaCompositionService
 import com.aliothmoon.maameow.domain.service.UnifiedStateDispatcher
 import com.aliothmoon.maameow.domain.state.MaaExecutionState
 import com.aliothmoon.maameow.extension.FullscreenPinchExitTracker
 import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
+import com.aliothmoon.maameow.manager.ColorOsPermissionMonitorProbe
 import com.aliothmoon.maameow.manager.PermissionManager
 import com.aliothmoon.maameow.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maameow.presentation.LocalInputFocusManager
 import com.aliothmoon.maameow.presentation.components.AdaptiveTaskPromptDialog
+import com.aliothmoon.maameow.presentation.components.DialogMessageWithDontRemind
 import com.aliothmoon.maameow.presentation.components.PanelPromptDialog
+import com.aliothmoon.maameow.presentation.components.openSystemSettings
 import com.aliothmoon.maameow.presentation.components.BackendReadyFixHost
 import com.aliothmoon.maameow.presentation.components.LocalPageVisible
 import com.aliothmoon.maameow.presentation.components.PageBackHandler
@@ -217,7 +231,7 @@ fun BackgroundTaskView(
     val pageRunBlocked = TaskPageRunLock.blocked(state.current, runOwner) || regularLocksTasks
     val gameOnDisplay by viewModel.gameOnDisplay.collectAsStateWithLifecycle()
     val isTaskActive = maaState != MaaExecutionState.IDLE && maaState != MaaExecutionState.ERROR
-    val canStartNow = !isTaskActive && runOwner == null
+    val canStartNow = !isTaskActive && !state.isStartPending && runOwner == null
     var showCancelRegularConfirm by remember { mutableStateOf(false) }
     var showLaunchGameImminentConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(hasRegularCountdowns, state.current) {
@@ -627,7 +641,7 @@ fun BackgroundTaskView(
                                                             toolboxViewModel.onStartGacha(once = true)
                                                         }
                                                     },
-                                                    enabled = !isTaskActive && !pageRunBlocked && runOwner == null,
+                                                    enabled = canStartNow && !pageRunBlocked,
                                                     colors = if (startBlocked) {
                                                         ButtonDefaults.buttonColors(
                                                             containerColor = MaterialTheme.colorScheme.onSurface.copy(
@@ -643,7 +657,7 @@ fun BackgroundTaskView(
                                                     modifier = Modifier.weight(1f),
                                                     shape = RoundedCornerShape(8.dp),
                                                 ) {
-                                                    if (maaState == MaaExecutionState.STARTING) {
+                                                    if (maaState == MaaExecutionState.STARTING || state.isStartPending) {
                                                         StartBarProgress(visible = showStartBar, color = MaterialTheme.colorScheme.onPrimary)
                                                     } else {
                                                         Text(
@@ -658,7 +672,7 @@ fun BackgroundTaskView(
                                                             toolboxViewModel.onStartGacha(once = false)
                                                         }
                                                     },
-                                                    enabled = !isTaskActive && !pageRunBlocked && runOwner == null,
+                                                    enabled = canStartNow && !pageRunBlocked,
                                                     modifier = Modifier.weight(1f),
                                                     shape = RoundedCornerShape(8.dp),
                                                 ) {
@@ -795,7 +809,7 @@ fun BackgroundTaskView(
                                                     modifier = Modifier.weight(1f),
                                                     shape = RoundedCornerShape(8.dp)
                                                 ) {
-                                                    if (maaState == MaaExecutionState.STARTING) {
+                                                    if (maaState == MaaExecutionState.STARTING || state.isStartPending) {
                                                         StartBarProgress(visible = showStartBar, color = MaterialTheme.colorScheme.onPrimary)
                                                     } else {
                                                         Text(
@@ -887,10 +901,11 @@ fun BackgroundTaskView(
                                                     onToggleAddingTask = viewModel::onToggleAddingTask,
                                                     onToggleProfileMode = viewModel::onToggleProfileMode,
                                                     onConfigChange = { config ->
-                                                        val nodeId = selectedNode?.id
+                                                        val node = selectedNode
                                                             ?: return@TaskListDetailLayout
-                                                        viewModel.onNodeConfigChange(nodeId, config)
+                                                        viewModel.onNodeConfigChange(node.id, config, node.config)
                                                     },
+                                                    onFightStageMove = viewModel::onFightStageMove,
                                                     onAddNode = viewModel::onAddNode,
                                                     onRemoveNode = viewModel::onRemoveNode,
                                                     onDuplicateNode = viewModel::onDuplicateNode,
@@ -1151,15 +1166,27 @@ fun BackgroundTaskView(
         }
 
         val activeDialog = state.dialog ?: copilotDialog ?: toolboxDialog
-        val activeDialogCallbacks = when {
-            state.dialog != null -> viewModel::onDialogDismiss to viewModel::onDialogConfirm
-            copilotDialog != null -> copilotViewModel::onDialogDismiss to copilotViewModel::onDialogConfirm
-            toolboxDialog != null -> toolboxViewModel::onDialogDismiss to toolboxViewModel::onDialogConfirm
-            else -> null
-        }
         activeDialog?.let { dialog ->
-            val (onDismiss, onConfirm) = activeDialogCallbacks!!
-            PanelPromptDialog(dialog, onDismiss = onDismiss, onConfirm = onConfirm)
+            when {
+                state.dialog != null -> PanelPromptDialog(
+                    dialog,
+                    onDismiss = viewModel::onDialogDismiss,
+                    onConfirm = { viewModel.onDialogConfirm(dontRemind = false) },
+                    onConfirmWithDontRemind = { viewModel.onDialogConfirm(dontRemind = true) },
+                )
+
+                copilotDialog != null -> PanelPromptDialog(
+                    dialog,
+                    onDismiss = copilotViewModel::onDialogDismiss,
+                    onConfirm = copilotViewModel::onDialogConfirm,
+                )
+
+                toolboxDialog != null -> PanelPromptDialog(
+                    dialog,
+                    onDismiss = toolboxViewModel::onDialogDismiss,
+                    onConfirm = toolboxViewModel::onDialogConfirm,
+                )
+            }
         }
 
         if (showCloseConfirm) {
@@ -1245,6 +1272,11 @@ private fun viewToVirtualDisplay(
 }
 
 
+private data class PendingMutePrompt(
+    val showColorOsWarning: Boolean,
+    val action: () -> Unit,
+)
+
 @Composable
 private fun BackgroundMoreActionsOverlay(
     onDismissRequest: () -> Unit,
@@ -1263,10 +1295,14 @@ private fun BackgroundMoreActionsOverlay(
     onStartGame: () -> Unit,
     onCloseApp: () -> Unit,
     appSettingsManager: AppSettingsManager = koinInject(),
+    labSettingsManager: LabSettingsManager = koinInject(),
 ) {
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val muteOnGameLaunch by appSettingsManager.muteOnGameLaunch.collectAsStateWithLifecycle()
     val closeAppOnTaskEnd by appSettingsManager.closeAppOnTaskEnd.collectAsStateWithLifecycle()
+    val shutdownOnTaskEnd by appSettingsManager.shutdownOnTaskEnd.collectAsStateWithLifecycle()
+    val labEnabledIds by labSettingsManager.enabledIds.collectAsStateWithLifecycle()
     val runDurationLimitEnabled by appSettingsManager.runDurationLimitEnabled.collectAsStateWithLifecycle()
     val runDurationLimitMinutes by appSettingsManager.runDurationLimitMinutes.collectAsStateWithLifecycle()
     val useHardwareScreenOff by appSettingsManager.useHardwareScreenOff.collectAsStateWithLifecycle()
@@ -1274,7 +1310,25 @@ private fun BackgroundMoreActionsOverlay(
     var showHardwareScreenOffConfirm by remember { mutableStateOf(false) }
     var showRunDurationInput by remember { mutableStateOf(false) }
     // 非空表示静音确认框待确认，确认后执行；仅静音方向弹，解除不弹
-    var pendingMuteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingMutePrompt by remember { mutableStateOf<PendingMutePrompt?>(null) }
+    var checkingMutePrompt by remember { mutableStateOf(false) }
+    val requestMuteConfirmation: (() -> Unit) -> Unit = { action ->
+        if (pendingMutePrompt == null && !checkingMutePrompt) {
+            checkingMutePrompt = true
+            coroutineScope.launch {
+                try {
+                    val showColorOsWarning = !appSettingsManager.skipColorOsPermissionMonitorWarning.value &&
+                        ColorOsPermissionMonitorProbe.shouldRemindUser()
+                    pendingMutePrompt = PendingMutePrompt(
+                        showColorOsWarning = showColorOsWarning,
+                        action = action,
+                    )
+                } finally {
+                    checkingMutePrompt = false
+                }
+            }
+        }
+    }
 
     val overlayInteractionSource = remember { MutableInteractionSource() }
     val cardInteractionSource = remember { MutableInteractionSource() }
@@ -1362,7 +1416,7 @@ private fun BackgroundMoreActionsOverlay(
                                 label = if (isGameMuted) stringResource(R.string.bg_action_game_muted)
                                 else stringResource(R.string.bg_action_mute_game),
                                 onClick = {
-                                    if (isGameMuted) onToggleGameSound() else pendingMuteAction = onToggleGameSound
+                                    if (isGameMuted) onToggleGameSound() else requestMuteConfirmation(onToggleGameSound)
                                 },
                                 modifier = Modifier.weight(1f),
                                 containerColor = if (isGameMuted) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
@@ -1411,7 +1465,7 @@ private fun BackgroundMoreActionsOverlay(
                                         coroutineScope.launch { appSettingsManager.setMuteOnGameLaunch(checked) }
                                         Unit
                                     }
-                                    if (checked) pendingMuteAction = apply else apply()
+                                    if (checked) requestMuteConfirmation(apply) else apply()
                                 })
                         }
                         SettingSearchTarget(R.string.bg_auto_close_on_end) {
@@ -1421,6 +1475,13 @@ private fun BackgroundMoreActionsOverlay(
                                 checked = closeAppOnTaskEnd,
                                 onCheckedChange = {
                                     coroutineScope.launch { appSettingsManager.setCloseAppOnTaskEnd(it) }
+                                })
+                        }
+                        if (LabFeatures.SHUTDOWN_ON_TASK_END in labEnabledIds) {
+                            ShutdownOnEndRow(
+                                mode = shutdownOnTaskEnd,
+                                onModeChange = {
+                                    coroutineScope.launch { appSettingsManager.setShutdownOnTaskEnd(it) }
                                 })
                         }
                         // 本轮已按开始时的设置计时，运行中禁改
@@ -1488,24 +1549,60 @@ private fun BackgroundMoreActionsOverlay(
         }
     }
 
-    pendingMuteAction?.let { action ->
-        // 不鼓励开启实验性静音：高亮「取消」，把「仍要静音」降为文字按钮，点外面仍按取消处理
-        AdaptiveTaskPromptDialog(
-            visible = true,
-            title = stringResource(R.string.dialog_mute_game_title),
-            message = AnnotatedString(stringResource(R.string.dialog_mute_game_message)),
-            onDismissRequest = { pendingMuteAction = null },
-            onConfirm = { pendingMuteAction = null },
-            confirmText = stringResource(R.string.common_cancel),
-            dismissText = stringResource(R.string.dialog_mute_game_confirm),
-            onDismissClick = {
-                pendingMuteAction = null
-                action()
-            },
-            icon = Icons.AutoMirrored.Filled.VolumeOff,
-            iconTint = MaterialTheme.colorScheme.primary,
-            confirmColor = MaterialTheme.colorScheme.primary,
-        )
+    pendingMutePrompt?.let { prompt ->
+        var dontRemindChecked by remember(prompt) { mutableStateOf(false) }
+        val confirmMute: () -> Unit = {
+            pendingMutePrompt = null
+            prompt.action()
+            if (prompt.showColorOsWarning && dontRemindChecked) {
+                coroutineScope.launch { appSettingsManager.setSkipColorOsPermissionMonitorWarning(true) }
+            }
+        }
+        if (prompt.showColorOsWarning) {
+            val messageText = stringResource(R.string.dialog_mute_game_message) +
+                "\n\n" +
+                stringResource(R.string.dialog_mute_game_coloros_warning)
+            AdaptiveTaskPromptDialog(
+                visible = true,
+                title = stringResource(R.string.dialog_mute_game_title),
+                onDismissRequest = { pendingMutePrompt = null },
+                confirmText = stringResource(R.string.task_start_fix_open_developer_settings),
+                onConfirm = {
+                    pendingMutePrompt = null
+                    openSystemSettings(context, Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                },
+                neutralText = stringResource(R.string.common_cancel),
+                onNeutralClick = { pendingMutePrompt = null },
+                dismissText = stringResource(R.string.dialog_mute_game_confirm),
+                onDismissClick = confirmMute,
+                icon = Icons.AutoMirrored.Filled.VolumeOff,
+                iconTint = MaterialTheme.colorScheme.tertiary,
+                confirmColor = MaterialTheme.colorScheme.primary,
+                content = {
+                    DialogMessageWithDontRemind(
+                        message = messageText,
+                        checked = dontRemindChecked,
+                        onCheckedChange = { dontRemindChecked = it },
+                        label = stringResource(R.string.common_dont_remind_again),
+                    )
+                },
+            )
+        } else {
+            // 不鼓励开启实验性静音：高亮「取消」，把「仍要静音」降为文字按钮，点外面仍按取消处理
+            AdaptiveTaskPromptDialog(
+                visible = true,
+                title = stringResource(R.string.dialog_mute_game_title),
+                message = AnnotatedString(stringResource(R.string.dialog_mute_game_message)),
+                onDismissRequest = { pendingMutePrompt = null },
+                onConfirm = { pendingMutePrompt = null },
+                confirmText = stringResource(R.string.common_cancel),
+                dismissText = stringResource(R.string.dialog_mute_game_confirm),
+                onDismissClick = confirmMute,
+                icon = Icons.AutoMirrored.Filled.VolumeOff,
+                iconTint = MaterialTheme.colorScheme.primary,
+                confirmColor = MaterialTheme.colorScheme.primary,
+            )
+        }
     }
 
     // 任务开始即收起，结束后不再冒出来
@@ -1635,6 +1732,70 @@ private fun SettingSwitchRow(
                 enabled = enabled,
                 modifier = Modifier.size(20.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun ShutdownOnEndRow(
+    mode: ShutdownOnTaskEnd,
+    onModeChange: (ShutdownOnTaskEnd) -> Unit,
+) {
+    val bleed = LocalSettingRowBleed.current
+    val shape = RoundedCornerShape(6.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 32.dp)
+            .horizontalBleed(bleed)
+            .padding(horizontal = bleed),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Filled.PowerSettingsNew,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = stringResource(R.string.bg_auto_shutdown_on_end),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            modifier = Modifier
+                .height(24.dp)
+                .clip(shape)
+                .border(0.5.dp, MaterialTheme.colorScheme.outline, shape)
+                .selectableGroup()
+        ) {
+            ShutdownOnTaskEnd.entries.forEach { option ->
+                val selected = option == mode
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .selectable(selected = selected, role = Role.RadioButton) { onModeChange(option) }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(
+                            when (option) {
+                                ShutdownOnTaskEnd.OFF -> R.string.bg_auto_shutdown_off
+                                ShutdownOnTaskEnd.ONCE -> R.string.bg_auto_shutdown_once
+                                ShutdownOnTaskEnd.ALWAYS -> R.string.bg_auto_shutdown_always
+                            }
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 }

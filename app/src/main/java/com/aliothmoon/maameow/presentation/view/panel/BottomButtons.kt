@@ -34,6 +34,7 @@ fun BottomButtons(
     onStart: () -> Unit,
     startEnabled: Boolean = true,
     isStarting: Boolean = false,
+    canHide: Boolean = !isStarting,
     isRegularScheduled: Boolean = false,
     isRegularPaused: Boolean = false,
     onLaunchGame: (() -> Unit)? = null,
@@ -49,7 +50,7 @@ fun BottomButtons(
                 .height(36.dp),
             shape = RoundedCornerShape(8.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            enabled = !isStarting,
+            enabled = canHide,
             colors = ButtonDefaults.outlinedButtonColors(
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = MaaThemeAlphas.DISABLED)

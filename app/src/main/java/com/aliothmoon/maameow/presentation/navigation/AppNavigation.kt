@@ -37,9 +37,7 @@ import com.aliothmoon.maameow.data.resource.BackgroundImageStore
 import com.aliothmoon.maameow.domain.models.RunMode
 import com.aliothmoon.maameow.domain.service.AchievementReporter
 import com.aliothmoon.maameow.domain.service.ExternalNotificationService
-import com.aliothmoon.maameow.domain.service.ResourceInitService
 import com.aliothmoon.maameow.extension.PylinxUiPolicy
-import com.aliothmoon.maameow.domain.state.ResourceInitState
 import com.aliothmoon.maameow.overlay.OverlayController
 import com.aliothmoon.maameow.presentation.LocalToaster
 import com.aliothmoon.maameow.presentation.components.AnnouncementDialog
@@ -58,10 +56,12 @@ import com.aliothmoon.maameow.presentation.view.settings.AchievementDebugView
 import com.aliothmoon.maameow.presentation.view.settings.AchievementView
 import com.aliothmoon.maameow.presentation.view.settings.ErrorLogView
 import com.aliothmoon.maameow.presentation.view.settings.GamePackageSettingsView
+import com.aliothmoon.maameow.presentation.view.settings.LabSettingsView
 import com.aliothmoon.maameow.presentation.view.settings.YituliuSettingsView
 import com.aliothmoon.maameow.presentation.view.settings.LogHistoryView
 import com.aliothmoon.maameow.presentation.view.settings.LiveUpdateSettingsView
 import com.aliothmoon.maameow.presentation.view.settings.TaskOverrideEditorView
+import com.aliothmoon.maameow.presentation.view.settings.ThemeColorSettingsView
 import com.aliothmoon.maameow.presentation.view.settings.WallpaperSettingsView
 import com.aliothmoon.maameow.presentation.viewmodel.AppEventsViewModel
 import com.aliothmoon.maameow.presentation.viewmodel.BackgroundTaskViewModel
@@ -99,7 +99,6 @@ fun AppNavigation(
     overlayController: OverlayController = koinInject(),
     announcementManager: AnnouncementManager = koinInject(),
     achievementReporter: AchievementReporter = koinInject(),
-    resourceInitService: ResourceInitService = koinInject(),
     mainTabNavigator: MainTabNavigator = koinInject(),
     telemetry: TelemetryController = koinInject(),
     appEventsViewModel: AppEventsViewModel = koinViewModel(),
@@ -135,10 +134,8 @@ fun AppNavigation(
     val effectiveNeedsOnboarding = needsOnboarding && !PylinxUiPolicy.HIDE_ANNOUNCEMENTS_AND_ONBOARDING
     val onboardingState = remember { OnboardingState(pending = effectiveNeedsOnboarding) }
     LaunchedEffect(effectiveNeedsOnboarding) { onboardingState.pending = effectiveNeedsOnboarding }
-    val resourceInitState by resourceInitService.state.collectAsStateWithLifecycle()
-    val resourceReady = resourceInitState is ResourceInitState.Ready
-    LaunchedEffect(resourceReady, effectiveNeedsOnboarding) {
-        if (!resourceReady || !effectiveNeedsOnboarding) return@LaunchedEffect
+    LaunchedEffect(effectiveNeedsOnboarding) {
+        if (!effectiveNeedsOnboarding) return@LaunchedEffect
         appSettings.awaitLoaded()
         // 从没看完过才强制；上次没走完（被杀 / 崩溃 / 退出）再弹时放开跳过，免得卡死的设备进不来
         val forced = appSettings.onboardingNeverSeen.value
@@ -264,6 +261,9 @@ fun AppNavigation(
                     composable(Routes.WALLPAPER) {
                         WallpaperSettingsView(navController = navController)
                     }
+                    composable(Routes.THEME_COLOR) {
+                        ThemeColorSettingsView(navController = navController)
+                    }
                     composable(Routes.ACHIEVEMENT) {
                         AchievementView(navController = navController)
                     }
@@ -318,6 +318,9 @@ fun AppNavigation(
                     }
                     composable(Routes.YITULIU) {
                         YituliuSettingsView(navController = navController)
+                    }
+                    composable(Routes.LAB) {
+                        LabSettingsView(navController = navController)
                     }
                 }
             }
@@ -375,6 +378,7 @@ fun AppNavigation(
                             AnnouncementConfig.imageAssetPath(language)
                         },
                         markdown = shownAnnouncement.markdown,
+                        alreadyRead = shownAnnouncement.hash == announcementReadHash,
                         onDismiss = { dontShowAgain ->
                             forceShowAnnouncement = false
                             if (dontShowAgain) {

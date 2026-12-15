@@ -4,10 +4,13 @@ import android.content.Context
 import android.os.PowerManager
 import com.aliothmoon.maameow.constant.Packages
 import com.aliothmoon.maameow.constant.VirtualDisplayUpgradeOutcome
-import com.aliothmoon.maameow.data.config.MaaPathConfig
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
+import com.aliothmoon.maameow.data.preferences.LabSettingsManager
+import com.aliothmoon.maameow.domain.models.LabFeature
+import com.aliothmoon.maameow.data.resource.MaaFileSystem
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.domain.service.GameExitCause
+import com.aliothmoon.maameow.domain.service.RunTriggerSource
 import com.aliothmoon.maameow.domain.service.ScreenPowerController
 import com.aliothmoon.maameow.manager.RemoteAccessCoordinator
 import com.aliothmoon.maameow.manager.ShizukuManager
@@ -25,16 +28,16 @@ internal object TelemetryRunTags {
     fun collect(
         context: Context,
         settings: AppSettingsManager,
+        labSettings: LabSettingsManager,
         taskChainState: TaskChainState,
-        pathConfig: MaaPathConfig,
+        fileSystem: MaaFileSystem,
         screenPowerOff: ScreenPowerController.Origin?,
     ): Map<String, String> = buildMap {
         val clientType = taskChainState.clientType
         put("client_type", clientType)
         put("run_mode", settings.runMode.value.name.lowercase())
         put("backend", RemoteAccessCoordinator.configuredBackend().name.lowercase())
-        put("core_location", pathConfig.coreLocation.name.lowercase())
-        pathConfig.readDiskResourceVersion()?.let { put("resource.version", it) }
+        fileSystem.version()?.let { put("resource.version", it) }
         put("background_resolution", settings.backgroundResolution.value.name.lowercase())
         put("game.version", gameVersion(context, clientType))
         put("shizuku.identity", shizukuIdentity())
@@ -46,6 +49,30 @@ internal object TelemetryRunTags {
         put("hardware_screen_off", settings.useHardwareScreenOff.value.toString())
         // 定时策略的硬件熄屏不看全局开关，另记开跑时屏是否被关着
         put("screen_power_off", screenPowerOff?.name?.lowercase() ?: "none")
+        putAll(labTags(labSettings.states()))
+    }
+
+    internal fun labTags(states: Map<LabFeature, Boolean>): Map<String, String> = buildMap {
+        for ((feature, enabled) in states) {
+            if (!feature.telemetryEnabled) continue
+            put(feature.telemetryTagKey, enabled.toString())
+        }
+    }
+
+    internal fun triggerTags(source: RunTriggerSource?, delayMs: Long?): Map<String, String> =
+        if (source == null) emptyMap() else mapOf(
+            "trigger.source" to source.value,
+            "trigger.delay" to triggerDelayBucket(delayMs ?: -1L),
+        )
+
+    /** 定时触发点到开跑的偏移，分桶压低基数 */
+    internal fun triggerDelayBucket(delayMs: Long): String = when {
+        delayMs < 0L -> UNKNOWN
+        delayMs < 10_000L -> "under_10s"
+        delayMs < 60_000L -> "10s_1m"
+        delayMs < 5 * 60_000L -> "1m_5m"
+        delayMs < 30 * 60_000L -> "5m_30m"
+        else -> "30m_plus"
     }
 
     private fun gameVersion(context: Context, clientType: String): String {
