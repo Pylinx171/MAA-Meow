@@ -259,6 +259,7 @@ class RegularInfrastCallbackHandler(
                 )
             }
             run { upsert(items) }
+            com.aliothmoon.maameow.extension.ClueReciprocitySync.syncNow()
             ClueReciprocity.notifyLedgerChanged()
         }
 

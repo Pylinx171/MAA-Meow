@@ -39,4 +39,10 @@ interface ICoreHost {
 
     // 输出 fd 被拒收时 worker 自身日志环改写提权侧运行目录，导出经 readRuntimeLogTail 读
     void attachLocalCoreLog();
+
+    // 读取 worker userdir/clue-reciprocity 下全部账本文件的 JSON 映射 {文件名: 内容}，供 App 镜像展示
+    @nullable String readClueLedgersJson();
+
+    // 仅当 worker userdir/clue-reciprocity 尚无账本时，将旧版 App 账本迁移写入，返回写入文件数
+    int seedClueLedgersIfEmpty(String filesJson);
 }

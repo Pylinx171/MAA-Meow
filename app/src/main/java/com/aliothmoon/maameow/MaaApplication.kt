@@ -143,6 +143,7 @@ class MaaApplication : Application() {
         applicationScope.launch { get<ProcessExitRecorder>().recordSelf() }
         RemoteServiceManager.initialize(this, appSettingsManager, labSettingsManager, pathConfig)
         get<LabRemoteSync>().start()
+        com.aliothmoon.maameow.extension.ClueReciprocitySync.start(this)
         get<ScheduleDaemonSync>().start()
         get<PrimaryScreenKeepOnSync>().start()
         overlayController.setup()

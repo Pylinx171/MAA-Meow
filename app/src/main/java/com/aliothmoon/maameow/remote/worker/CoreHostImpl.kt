@@ -126,6 +126,52 @@ internal class CoreHostImpl(
         }.onFailure { Ln.w("$TAG: attach local core log failed: ${it.message}") }
     }
 
+    override fun readClueLedgersJson(): String {
+        val dir = File(RemoteRuntimePaths.WORKER_USER_DIR, CLUE_LEDGER_DIR)
+        val result = JSONObject()
+        if (!dir.isDirectory) return result.toString()
+        dir.listFiles()?.forEach { file ->
+            if (!file.isFile || !isAllowedClueLedgerFile(file.name)) return@forEach
+            if (file.length() > MAX_CLUE_LEDGER_BYTES) return@forEach
+            runCatching { result.put(file.name, file.readText(Charsets.UTF_8)) }
+                .onFailure { Ln.w("$TAG: read clue ledger ${file.name} failed: ${it.message}") }
+        }
+        return result.toString()
+    }
+
+    override fun seedClueLedgersIfEmpty(filesJson: String?): Int {
+        if (filesJson.isNullOrBlank()) return 0
+        val dir = File(RemoteRuntimePaths.WORKER_USER_DIR, CLUE_LEDGER_DIR)
+        // 远端已有任意 JSON 账本时绝不覆盖，防止旧镜像反写新账本
+        if (dir.isDirectory && dir.listFiles()?.any { it.isFile && it.name.endsWith(".json") } == true) {
+            return 0
+        }
+        val payload = runCatching { JSONObject(filesJson) }.getOrNull() ?: return 0
+        if (!dir.exists() && !dir.mkdirs()) return 0
+        var written = 0
+        val keys = payload.keys()
+        while (keys.hasNext()) {
+            val name = keys.next()
+            if (!isAllowedClueLedgerFile(name)) continue
+            val content = payload.optString(name, "")
+            if (content.length > MAX_CLUE_LEDGER_BYTES) continue
+            val target = File(dir, name)
+            val temp = File(dir, "$name.tmp")
+            val ok = runCatching {
+                temp.writeText(content, Charsets.UTF_8)
+                temp.renameTo(target) || (target.delete() && temp.renameTo(target))
+            }.getOrDefault(false)
+            if (ok) written++ else temp.delete()
+        }
+        if (written > 0) Ln.i("$TAG: seeded $written legacy clue ledger files")
+        return written
+    }
+
+    private fun isAllowedClueLedgerFile(name: String): Boolean {
+        if (name.isEmpty() || '/' in name || '\\' in name || ".." in name) return false
+        return name == ".epoch" || name.endsWith(".json") || (name.startsWith("last_player_") && name.endsWith(".txt"))
+    }
+
     override fun pullOutput(name: String?, offset: Long, sink: ParcelFileDescriptor?): Long {
         if (sink == null) return PULL_BAD_PATH.toLong()
         if (name !in LogCatalog.LOCAL_OUTPUTS) {
@@ -261,5 +307,7 @@ internal class CoreHostImpl(
         const val PULL_BAD_PATH = -1
         const val OUTPUT_NOT_FOUND = -2L
         const val PIPE_CHUNK = 64 * 1024
+        const val CLUE_LEDGER_DIR = "clue-reciprocity"
+        const val MAX_CLUE_LEDGER_BYTES = 256 * 1024
     }
 }
