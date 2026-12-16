@@ -3,6 +3,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maameow.extension.regular.*
+import com.aliothmoon.maameow.data.model.RoguelikeConfig
 import com.aliothmoon.maameow.data.model.WakeUpConfig
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.LogItem
@@ -83,10 +84,24 @@ class RegularWeedingViewModel(
                 }
         }
     }
-    /** 仅修改本页节点启用状态。 */
+    /** 保存本页节点启用状态；取消当前档案的定期肉鸽时立即停止并清除续跑意图。 */
     fun onNodeEnabledChange(nodeId: String, enabled: Boolean) {
         viewModelScope.launch {
-            runCatching { chainState.setNodeEnabled(nodeId, enabled) }
+            runCatching {
+                chainState.setNodeEnabled(nodeId, enabled)
+                if (!enabled && chainState.chain.value.any { it.id == nodeId && it.config is RoguelikeConfig }) {
+                    val store = countdownStore
+                    store?.resumeRoguelikeAfterPreempt = false
+                    // 仅停止当前档案的定期肉鸽，避免编辑其他档案时误停运行任务。
+                    if (store?.isRegularRoguelikeRunning == true &&
+                        (store.regularRoguelikeProfileId == null ||
+                            store.regularRoguelikeProfileId == chainState.profileId.value)) {
+                        store.isRegularRoguelikeRunning = false
+                        store.regularRoguelikeProfileId = null
+                        compositionService.stop()
+                    }
+                }
+            }
                 .onFailure { e -> Timber.e(e, "Failed to update node enabled: ${e.message}") }
         }
     }

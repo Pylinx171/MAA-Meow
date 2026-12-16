@@ -99,6 +99,30 @@ class RegularCountdownExecutor(
         }
     }
 
+    /** 恢复暂停后仅在空闲且仍有倒计时时补启肉鸽，到期高优任务始终先执行。 */
+    suspend fun resumeIdleRoguelikeAfterUnpause() = executionMutex.withLock {
+        try {
+            store.awaitLoaded()
+            regularChainState.isLoaded.first { it }
+            if (store.isPaused.value || store.items.value.isEmpty()) return@withLock
+            if (RegularPriorityPolicy.nextDue(store.items.value, nowMillis() + 1_000L) != null) {
+                executeBatch()
+                return@withLock
+            }
+            if (compositionService.state.value !in setOf(MaaExecutionState.IDLE, MaaExecutionState.ERROR)) return@withLock
+            val targetProfileId = store.regularRoguelikeProfileId?.takeIf { it.isNotBlank() }
+                ?: store.items.value.firstOrNull()?.profileId ?: regularChainState.profileId.value
+            val profile = profileFor(targetProfileId) ?: return@withLock
+            if (profile.chain.none { it.enabled && it.config is RoguelikeConfig }) return@withLock
+            val wasAwake = screenInteractive() && !keyguardLocked()
+            if (!wakeAndUnlockIfNeeded(store.policy.value, wasAwake)) return@withLock
+            resumeRoguelikeIfNeeded(targetProfileId)
+        } finally {
+            // 提前退出、启动失败与取消均重新同步闹钟，不移动原倒计时。
+            scheduler.syncAsync()
+        }
+    }
+
     /** 同一轮仅消费到期模块；暂停不移动条目时间，恢复后仍按权重处理。 */
     private suspend fun executeBatch() {
         store.awaitLoaded()
@@ -116,7 +140,9 @@ class RegularCountdownExecutor(
             saver = engageDuringRunPolicy(policy, !wasAwake)
             var next: RegularCountdownItem? = first
             var lastClientType: String? = null
+            var lastProfileId: String? = null
             while (next != null && !store.isPaused.value) {
+                lastProfileId = next.profileId
                 lastClientType = profileFor(next.profileId)?.chain
                     ?.firstNotNullOfOrNull { (it.config as? WakeUpConfig)?.clientType }
                 val succeeded = runDueItem(next)
@@ -124,7 +150,7 @@ class RegularCountdownExecutor(
                 if (succeeded) runSameModuleWaitLoop(next.module, next.profileId)
                 next = RegularPriorityPolicy.nextDue(store.items.value, nowMillis())
             }
-            if (!resumeRoguelikeIfNeeded()) finalizeAfterBatch(policy, wasAwake, saver, lastClientType)
+            if (!resumeRoguelikeIfNeeded(lastProfileId)) finalizeAfterBatch(policy, wasAwake, saver, lastClientType)
         } finally {
             // 取消同样必须释放执行态与屏保；隐藏失败也不能阻断重排闹钟。
             store.activeInfrastTrigger = null
@@ -175,12 +201,14 @@ class RegularCountdownExecutor(
     }
 
     /** 高优任务排空后重新进入肉鸽；只读取当前仍勾选的配置，不复活用户已取消的任务。 */
-    private suspend fun resumeRoguelikeIfNeeded(): Boolean {
-        if (!store.resumeRoguelikeAfterPreempt || store.isPaused.value) return false
-        val profile = profileFor(store.regularRoguelikeProfileId.orEmpty()) ?: return false
+    private suspend fun resumeRoguelikeIfNeeded(fallbackProfileId: String? = null): Boolean {
+        store.resumeRoguelikeAfterPreempt = false
+        if (store.isPaused.value) return false
+        val profileId = store.regularRoguelikeProfileId?.takeIf { it.isNotBlank() }
+            ?: fallbackProfileId ?: regularChainState.profileId.value
+        val profile = profileFor(profileId) ?: return false
         val chain = profile.chain
         val rogue = chain.firstOrNull { it.enabled && it.config is RoguelikeConfig }
-        store.resumeRoguelikeAfterPreempt = false
         if (rogue == null) return false
         val wake = chain.firstOrNull { it.config is WakeUpConfig }?.copy(enabled = true)
         var started = false
@@ -193,7 +221,7 @@ class RegularCountdownExecutor(
         } finally {
             if (!started) store.isRegularRoguelikeRunning = false
         }
-        Timber.i("定期除草抢占后续跑肉鸽 started=%s", started)
+        Timber.i("定期除草自动续跑肉鸽 started=%s", started)
         return started
     }
 

@@ -38,7 +38,7 @@ class RegularCountdownExecutorTest {
             TaskChainNode(name = "recruit", config = RecruitConfig()),
             TaskChainNode(name = "infrast", config = InfrastConfig()),
             TaskChainNode(name = "fight", config = FightConfig()),
-            TaskChainNode(name = "rogue", config = RoguelikeConfig()),
+            TaskChainNode(name = "rogue", enabled = false, config = RoguelikeConfig()),
         ))
         val store = mockk<RegularCountdownStore>(relaxed = true)
         val chain = mockk<TaskChainState>()
@@ -168,6 +168,7 @@ class RegularCountdownExecutorTest {
     /** 肉鸽即使未开启强制启动也要让出；停止回调不得清掉抢占后的续跑意图。 */
     @Test fun dueTaskPreemptsRogueThenResumesOnlyEnabledRogue() = runTest {
         val f = Fixture()
+        f.nodes.value = f.nodes.value.map { if (it.name == "rogue") it.copy(enabled = true) else it }
         f.items.value = listOf(f.item("r"))
         f.state.value = MaaExecutionState.RUNNING
         f.rogueRunning = true
@@ -204,6 +205,36 @@ class RegularCountdownExecutorTest {
         assertEquals(listOf("recruit"), f.started)
         assertFalse(f.resumeRogue)
         assertFalse(f.rogueRunning)
+    }
+
+    /** 无抢占历史也要在高优批次结束后进入肉鸽，且跳过关闭游戏收尾。 */
+    @Test fun enabledRogueStartsAfterDueBatchEvenWithoutPriorPreemption() = runTest {
+        val f = Fixture()
+        f.nodes.value = f.nodes.value.map { if (it.name == "rogue") it.copy(enabled = true) else it }
+        f.policy.value = f.policy.value.copy(closeGameAfterTask = true)
+        f.items.value = listOf(f.item("r"))
+        f.onStart = { StartTaskChainUseCase.Result.Success }
+        f.executor().execute(RegularCountdownModule.RECRUIT, 0)
+        assertEquals(listOf("recruit", "rogue"), f.started)
+        coVerify(exactly = 0) { f.composition.closeGame(any()) }
+        assertFalse(f.resumeRogue)
+    }
+
+    /** 恢复后保留未来倒计时；仅勾选肉鸽时启动，未勾选不唤醒设备。 */
+    @Test fun unpauseWithNoDueItemsStartsEnabledRoguelike() = runTest {
+        for (enabled in listOf(false, true)) {
+            val f = Fixture()
+            f.nodes.value = f.nodes.value.map { if (it.name == "rogue") it.copy(enabled = enabled) else it }
+            val future = listOf(f.item("future", at = 600_000L))
+            f.items.value = future
+            f.awake = false
+            f.onStart = { StartTaskChainUseCase.Result.Success }
+            f.executor().resumeIdleRoguelikeAfterUnpause()
+            assertEquals(if (enabled) listOf("rogue") else emptyList<String>(), f.started)
+            assertEquals(future, f.items.value)
+            verify(exactly = 1) { f.scheduler.syncAsync() }
+            if (!enabled) coVerify(exactly = 0) { f.wake.wakeAndLaunch(any(), any()) }
+        }
     }
 
     /** 单次 120 秒及累计 240 秒均含边界；再多一毫秒就结束本轮等待。 */

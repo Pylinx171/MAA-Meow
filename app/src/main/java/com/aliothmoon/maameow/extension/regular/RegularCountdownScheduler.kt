@@ -35,6 +35,8 @@ class RegularCountdownScheduler(
     companion object {
         val ACTION_REGULAR_COUNTDOWN_TRIGGER =
             "${BuildConfig.APPLICATION_ID}.REGULAR_COUNTDOWN_TRIGGER"
+        const val ACTION_REGULAR_RESUME_IDLE_ROGUELIKE =
+            "${BuildConfig.APPLICATION_ID}.REGULAR_RESUME_IDLE_ROGUELIKE"
         const val EXTRA_REGULAR_MODULE = "regular_module"
         const val EXTRA_REGULAR_TRIGGER_AT = "regular_trigger_at"
         private const val REQUEST_CODE = 0x524547 // 定期闹钟独立请求码
@@ -69,9 +71,18 @@ class RegularCountdownScheduler(
             sync()
             if (paused || store.isPaused.value || store.isCountdownExecuting) return@launch
             val due = RegularPriorityPolicy.nextDue(store.items.value, System.currentTimeMillis())
-                ?: return@launch
-            triggerImmediateDue(due)
+            if (due != null) triggerImmediateDue(due)
+            else if (store.items.value.isNotEmpty()) triggerIdleRoguelikeResume()
         }
+    }
+
+    /** 无到期高优条目时，由执行器串行检查是否需要补启已勾选的肉鸽。 */
+    private fun triggerIdleRoguelikeResume() {
+        val intent = Intent(context, ScheduleExecutionService::class.java).apply {
+            action = ACTION_REGULAR_RESUME_IDLE_ROGUELIKE
+        }
+        runCatching { ContextCompat.startForegroundService(context, intent) }
+            .onFailure { Timber.e(it, "定期除草恢复后拉起空闲肉鸽检查失败") }
     }
 
     /** 恢复执行时若已有倒计时归零，直接拉起前台服务执行最早到期模块。 */

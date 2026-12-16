@@ -84,8 +84,11 @@ class ScheduleExecutionService : Service() {
     /** 区分普通策略与定期倒计时入口，两者共用前台服务保活。 */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
-        if (intent?.action == com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.ACTION_REGULAR_COUNTDOWN_TRIGGER) {
-            return handleRegularCountdownStart(intent)
+        if (intent?.action in setOf(
+                com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.ACTION_REGULAR_COUNTDOWN_TRIGGER,
+                com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.ACTION_REGULAR_RESUME_IDLE_ROGUELIKE,
+            )) {
+            return handleRegularCountdownStart(requireNotNull(intent))
         }
         val strategyId = intent?.getStringExtra(ScheduleAlarmManager.EXTRA_STRATEGY_ID)
         if (intent?.action != ScheduleAlarmManager.ACTION_SCHEDULE_TRIGGER
@@ -166,7 +169,9 @@ class ScheduleExecutionService : Service() {
         val module = moduleName?.let {
             runCatching { com.aliothmoon.maameow.extension.regular.RegularCountdownModule.valueOf(it) }.getOrNull()
         }
-        if (module == null) {
+        val resumeIdle = intent.action ==
+            com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler.ACTION_REGULAR_RESUME_IDLE_ROGUELIKE
+        if (module == null && !resumeIdle) {
             stopIfIdle()
             return START_NOT_STICKY
         }
@@ -185,7 +190,10 @@ class ScheduleExecutionService : Service() {
                     (application as MaaApplication).awaitReady()
                 }
                 observeSilentStart()
-                withContext(Dispatchers.IO) { regularExecutor.execute(module, triggeredAt) }
+                withContext(Dispatchers.IO) {
+                    if (resumeIdle) regularExecutor.resumeIdleRoguelikeAfterUnpause()
+                    else regularExecutor.execute(requireNotNull(module), triggeredAt)
+                }
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 Timber.e(e, "$TAG: regular countdown trigger failed: %s", module)
