@@ -1,0 +1,186 @@
+package com.aliothmoon.maameow.presentation.view.home
+
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.annotation.Keep
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.aliothmoon.maameow.R
+import com.aliothmoon.maameow.extension.assets.EffectiveGachaCounts
+import com.aliothmoon.maameow.extension.assets.buildLastSettingsMergeJs
+import timber.log.Timber
+
+private const val GACHA_URL = "https://ark.yituliu.cn/tools/gachaCalc"
+
+/** 网页仅在展开后创建；关闭时释放原生资源并废止已排队的桥接回调。 */
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun YituliuGachaWebSheet(
+    counts: EffectiveGachaCounts,
+    onDismiss: () -> Unit,
+    onSummary: (String, String) -> Unit,
+) {
+    val context = LocalContext.current
+    val latestSummary = rememberUpdatedState(onSummary)
+    val webView = remember(context) { WebView(context) }
+    val bridge = remember(webView) { MaaGachaBridge(webView) { pool, summary -> latestSummary.value(pool, summary) } }
+    DisposableEffect(webView) {
+        onDispose {
+            bridge.active = false
+            webView.removeJavascriptInterface("MaaGachaBridge")
+            webView.stopLoading()
+            webView.webViewClient = WebViewClient()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetGesturesEnabled = false, dragHandle = null,
+    ) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
+            GachaWebToolbar(onRefresh = { webView.reload() }, onDismiss = onDismiss)
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                factory = {
+                    webView.apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        addJavascriptInterface(bridge, "MaaGachaBridge")
+                        webViewClient = GachaWebClient(counts, bridge)
+                        loadUrl(GACHA_URL)
+                    }
+                },
+            )
+        }
+    }
+}
+
+/** 固定栏独立于网页滚动；关闭依靠按钮和系统返回，避免网页手势带动底部弹层。 */
+@Composable
+private fun GachaWebToolbar(onRefresh: () -> Unit, onDismiss: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.home_assets_web_title), Modifier.weight(1f))
+        IconButton(onClick = onRefresh) {
+            Icon(Icons.Rounded.Refresh, stringResource(R.string.home_assets_refresh))
+        }
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Rounded.Close, stringResource(R.string.home_assets_close))
+        }
+    }
+}
+
+/** WebView 桥接从后台线程进入；URL 校验与落库均在主线程执行。 */
+private class MaaGachaBridge(
+    private val webView: WebView,
+    private val onSummary: (String, String) -> Unit,
+) {
+    // 主线程置为失效后，旧网页的已排队回调不再写回资产。
+    var active = true
+
+    // Release 混淆保留网页按名称调用的方法。
+    @Keep
+    @JavascriptInterface
+    fun onSummaryChanged(poolName: String, summary: String) {
+        webView.post {
+            if (!active || !isGachaOrigin(webView.url) || summary.isBlank()) return@post
+            onSummary(poolName.take(512), summary.take(4096))
+            Timber.d("攒抽网页摘要回写：卡池长度=%d，摘要长度=%d", poolName.length, summary.length)
+        }
+    }
+}
+
+/** 每次展开最多一次库存合并刷新；后续 DOM 变化只观察并回写摘要。 */
+private class GachaWebClient(
+    private val counts: EffectiveGachaCounts,
+    private val bridge: MaaGachaBridge,
+) : WebViewClient() {
+    private var hasInjectedReload = false
+
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+        !isGachaOrigin(request.url.toString())
+
+    override fun onPageFinished(view: WebView, url: String) {
+        if (!bridge.active || !isGachaOrigin(url) || !isGachaOrigin(view.url)) return
+        if (hasInjectedReload) {
+            view.evaluateJavascript(summaryObserverJs(), null)
+            return
+        }
+        view.evaluateJavascript(buildLastSettingsMergeJs(counts)) { result ->
+            if (!bridge.active || !isGachaOrigin(view.url)) return@evaluateJavascript
+            if (result.trim('"') == "RELOAD") {
+                hasInjectedReload = true
+                Timber.d("攒抽网页库存已合并，执行一次刷新")
+                view.reload()
+            } else {
+                view.evaluateJavascript(summaryObserverJs(), null)
+            }
+        }
+    }
+}
+
+/** 只允许一图流 HTTPS 来源访问桥接与注入，站外跳转留在当前页面。 */
+private fun isGachaOrigin(url: String?): Boolean {
+    val uri = url?.let(Uri::parse) ?: return false
+    return uri.scheme == "https" && uri.host == "ark.yituliu.cn"
+}
+
+/** 观察器可重复注入；300ms 防抖并按文本去重，首次立即尝试读取异步渲染结果。 */
+private fun summaryObserverJs(): String = """
+    (function() {
+        if (window.__maaGachaObserver) window.__maaGachaObserver.disconnect();
+        clearTimeout(window.__maaGachaTimer);
+        var last = "";
+        function text(selector) {
+            var node = document.querySelector(selector);
+            return node ? (node.textContent || "").replace(/\s+/g, " ").trim() : "";
+        }
+        function read() {
+            var summary = text(".collapse-title-font");
+            var pool = text(".el-radio-button.is-active .radio-title");
+            var key = JSON.stringify([pool, summary]);
+            if (summary && key !== last) {
+                last = key;
+                MaaGachaBridge.onSummaryChanged(pool, summary);
+            }
+        }
+        window.__maaGachaObserver = new MutationObserver(function() {
+            clearTimeout(window.__maaGachaTimer);
+            window.__maaGachaTimer = setTimeout(read, 300);
+        });
+        window.__maaGachaObserver.observe(document.documentElement,
+            {subtree:true, childList:true, characterData:true, attributes:true});
+        read();
+    })();
+""".trimIndent()

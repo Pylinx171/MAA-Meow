@@ -58,6 +58,7 @@ import com.aliothmoon.maameow.data.preferences.ConfigBackupManager
 import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.data.preferences.UnlockGestureStore
 import com.aliothmoon.maameow.data.repository.CopilotRepository
+import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
 import com.aliothmoon.maameow.data.repository.DepotRepository
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
@@ -419,6 +420,8 @@ val appModule = module {
 
     // 仓库 / 干员箱持久化（按配置档分片）
     single { DepotRepository.create(get(), get()) }
+    // 资产按配置档独立保存，不与仓库识别快照混写。
+    single { GachaAssetsStore.create(get(), get()) }
     single { OperBoxRepository.create(get(), get()) }
     single { InfrastTeamRepository.create(get(), get()) }
     single { YituliuTokenRepository.create(get(), get(), get()) }

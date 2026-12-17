@@ -3293,4 +3293,20 @@
     <string name="shutdown_cancel">Cancel shutdown</string>
     <string name="shutdown_failed_title">Shutdown failed</string>
     <string name="shutdown_failed_text">The Shizuku / Root service is unavailable, or the system rejected the shutdown request</string>
+
+    <!-- 首页资产统计与攒抽预算 -->
+    <string name="home_tab_countdown">Task countdowns</string>
+    <string name="home_tab_assets">Assets</string>
+    <string name="home_assets_local_estimate">About %1$d pulls saved · Tap to sync Yituliu budget</string>
+    <string name="home_assets_edit">Edit current inventory</string>
+    <string name="home_assets_expand">Expand pull budget</string>
+    <string name="home_assets_orundum">Orundum</string>
+    <string name="home_assets_originium">Originite Prime</string>
+    <string name="home_assets_ten_ticket">Ten-roll Headhunting Permit</string>
+    <string name="home_assets_single_ticket">Headhunting Permit</string>
+    <string name="home_assets_save">Save</string>
+    <string name="home_assets_cancel">Cancel</string>
+    <string name="home_assets_web_title">Yituliu pull calculator</string>
+    <string name="home_assets_refresh">Refresh calculator</string>
+    <string name="home_assets_close">Close calculator</string>
 </resources>

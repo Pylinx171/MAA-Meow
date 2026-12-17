@@ -1,0 +1,124 @@
+package com.aliothmoon.maameow.extension.assets
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.preferencesDataStore
+import com.aliothmoon.maameow.data.preferences.TaskChainState
+import com.aliothmoon.maameow.data.repository.DepotSnapshot
+import com.aliothmoon.maameow.data.repository.ProfileShardStore
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlin.math.floor
+
+/** 单个配置档的攒抽资产；货币、手改票券和网页摘要各自保留更新时间。 */
+@Serializable
+data class GachaAssetsSnapshot(
+    val orundum: Int = 0,
+    val originium: Int = 0,
+    val manualSingleTicket: Int? = null,
+    val manualTenTicket: Int? = null,
+    val manualTicketsUpdatedAtMs: Long = 0L,
+    val yituliuSummary: String = "",
+    val yituliuPoolName: String = "",
+    val summaryUpdatedAtMs: Long = 0L,
+    val currencyUpdatedAtMs: Long = 0L,
+)
+
+/** 按票券来源优先级合并后，供本地估算和网页注入使用的库存。 */
+@Serializable
+data class EffectiveGachaCounts(
+    val orundum: Int,
+    val originium: Int,
+    val singleTicket: Int,
+    val tenTicket: Int,
+)
+
+/** 仅新的全量仓库扫描覆盖手改票券；时间相同时手改优先。 */
+fun resolveEffectiveCounts(snap: GachaAssetsSnapshot, depot: DepotSnapshot): EffectiveGachaCounts {
+    val depotNewer = depot.syncTimeMillis > snap.manualTicketsUpdatedAtMs
+    return EffectiveGachaCounts(
+        snap.orundum, snap.originium,
+        if (depotNewer) depot.countOf("7003") else snap.manualSingleTicket ?: depot.countOf("7003"),
+        if (depotNewer) depot.countOf("7004") else snap.manualTenTicket ?: depot.countOf("7004"),
+    )
+}
+
+/** 本地只估算当前库存，不替代一图流包含未来收入与支出的预算。 */
+fun estimateLocalDraws(counts: EffectiveGachaCounts): Int =
+    counts.orundum / 600 + floor(counts.originium * 0.3).toInt() +
+        counts.singleTicket + counts.tenTicket * 10
+
+/** 只注入整数字面量；合并四项库存，保留网页内月卡、预算等其他设置。 */
+fun buildLastSettingsMergeJs(counts: EffectiveGachaCounts): String = """
+    (function() {
+        var obj = {};
+        try { obj = JSON.parse(localStorage.getItem("LastSettings") || "{}"); } catch (e) {}
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) obj = {};
+        var next = {existOrundum:${counts.orundum},existOriginium:${counts.originium},
+            existGachaTicket:${counts.singleTicket},existTenGachaTicket:${counts.tenTicket}};
+        var changed = Object.keys(next).some(function(k) { return obj[k] !== next[k]; });
+        if (!changed) return "OK";
+        Object.keys(next).forEach(function(k) { obj[k] = next[k]; });
+        localStorage.setItem("LastSettings", JSON.stringify(obj));
+        return "RELOAD";
+    })();
+""".trimIndent()
+
+/** 按配置档持久化资产；页面显式传档案，后台识别可回退至当前活跃档。 */
+class GachaAssetsStore(store: DataStore<Preferences>, taskChainState: TaskChainState) {
+    private val shards = ProfileShardStore(
+        store = store, taskChainState = taskChainState, keyPrefix = "gacha_assets_",
+        serializer = GachaAssetsSnapshot.serializer(), empty = ::GachaAssetsSnapshot,
+    )
+
+    fun snapshotsFor(profileId: String) = shards.all.map { it[profileId] ?: GachaAssetsSnapshot() }
+
+    fun start() = shards.start()
+
+    /** 手改四项库存时统一打时间戳，使票券能与下一次仓库全量扫描比较。 */
+    fun updateManualCounts(
+        profileId: String?, orundum: Int, originium: Int, singleTicket: Int, tenTicket: Int,
+    ) {
+        require(listOf(orundum, originium, singleTicket, tenTicket).all { it >= 0 })
+        val now = System.currentTimeMillis()
+        update(profileId) {
+            it.copy(orundum = orundum, originium = originium, manualSingleTicket = singleTicket,
+                manualTenTicket = tenTicket, manualTicketsUpdatedAtMs = now, currencyUpdatedAtMs = now)
+        }
+    }
+
+    /** 货币识别不能覆盖手改票券或已保存的网页预算。 */
+    fun updateCurrencyFromOcr(profileId: String?, orundum: Int, originium: Int) {
+        require(orundum >= 0 && originium >= 0)
+        val now = System.currentTimeMillis()
+        update(profileId) { it.copy(orundum = orundum, originium = originium, currencyUpdatedAtMs = now) }
+    }
+
+    /** 网页暂无摘要时保留旧值，避免加载过程中的空 DOM 清空卡片。 */
+    fun updateYituliuSummary(profileId: String?, poolName: String, summary: String) {
+        if (summary.isBlank()) return
+        val now = System.currentTimeMillis()
+        update(profileId) {
+            if (it.yituliuPoolName == poolName && it.yituliuSummary == summary) it
+            else it.copy(yituliuPoolName = poolName, yituliuSummary = summary, summaryUpdatedAtMs = now)
+        }
+    }
+
+    private fun update(profileId: String?, transform: (GachaAssetsSnapshot) -> GachaAssetsSnapshot) {
+        if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
+    }
+
+    companion object {
+        private val Context.gachaAssetsStore: DataStore<Preferences> by preferencesDataStore(
+            name = "gacha_assets",
+            corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+        )
+
+        /** 复用进程内唯一的 DataStore 实例，避免同文件多实例写入。 */
+        fun create(context: Context, taskChainState: TaskChainState) =
+            GachaAssetsStore(context.gachaAssetsStore, taskChainState)
+    }
+}

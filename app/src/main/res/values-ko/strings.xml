@@ -3349,4 +3349,20 @@
     <string name="shutdown_cancel">전원 끄기 취소</string>
     <string name="shutdown_failed_title">전원 끄기 실패</string>
     <string name="shutdown_failed_text">Shizuku / Root 서비스를 사용할 수 없거나 시스템이 전원 끄기 요청을 거부했습니다</string>
+
+    <!-- 首页资产统计与攒抽预算 -->
+    <string name="home_tab_countdown">작업 카운트다운</string>
+    <string name="home_tab_assets">자산 통계</string>
+    <string name="home_assets_local_estimate">현재 약 %1$d회 모집 가능 · 탭하여 이튤리우 예산 동기화</string>
+    <string name="home_assets_edit">현재 보유량 편집</string>
+    <string name="home_assets_expand">모집 예산 펼치기</string>
+    <string name="home_assets_orundum">합성옥</string>
+    <string name="home_assets_originium">순오리지늄</string>
+    <string name="home_assets_ten_ticket">10회 헤드헌팅 허가증</string>
+    <string name="home_assets_single_ticket">헤드헌팅 허가증</string>
+    <string name="home_assets_save">저장</string>
+    <string name="home_assets_cancel">취소</string>
+    <string name="home_assets_web_title">이튤리우 모집 계산기</string>
+    <string name="home_assets_refresh">계산기 새로고침</string>
+    <string name="home_assets_close">계산기 닫기</string>
 </resources>

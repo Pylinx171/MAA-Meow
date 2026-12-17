@@ -16,6 +16,9 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -25,6 +28,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +45,8 @@ import androidx.navigation.NavController
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.datasource.ResourceDownloader
 import com.aliothmoon.maameow.data.model.InfrastConfig
+import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
+import com.aliothmoon.maameow.extension.assets.GachaAssetsSnapshot
 import com.aliothmoon.maameow.extension.PylinxUiPolicy
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot
@@ -59,8 +66,11 @@ import kotlinx.coroutines.delay
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 
+/** 首页二级页签只响应点击，不参与主导航的横向滑动。 */
+private enum class HomeSubTab { COUNTDOWN, ASSETS }
+
 /**
- * 首页：保留冷启动资源初始化、更新检查与弹窗，页面主体展示定期除草倒计时总览。
+ * 首页保留冷启动弹窗，以二级页签切换定期倒计时和资产统计。
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,21 +82,62 @@ fun HomeView(
     teamRepository: InfrastTeamRepository = koinInject(),
     regularWeeding: RegularWeedingViewModel = koinInject(),
     depotRepository: com.aliothmoon.maameow.data.repository.DepotRepository = koinInject(),
+    gachaAssetsStore: GachaAssetsStore = koinInject(),
 ) {
     HomeStartupEffectsAndDialogs(viewModel = viewModel, updateViewModel = updateViewModel)
+    var selectedTab by rememberSaveable { mutableStateOf(HomeSubTab.COUNTDOWN) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             HomeTopBar()
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item {
-                    HomeDashboardContent(countdownStore, teamRepository, regularWeeding, depotRepository)
+            if (selectedTab == HomeSubTab.COUNTDOWN) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        HomeDashboardContent(countdownStore, teamRepository, regularWeeding, depotRepository)
+                    }
                 }
+            } else {
+                HomeAssetsContent(regularWeeding, depotRepository, gachaAssetsStore, Modifier.fillMaxWidth().weight(1f))
+            }
+            HomeSubTabs(selectedTab) { selectedTab = it }
+        }
+    }
+}
+
+/** 订阅与定期页一致的档案；切档销毁旧弹层，避免异步摘要写入另一档。 */
+@Composable
+private fun HomeAssetsContent(
+    regularWeeding: RegularWeedingViewModel,
+    depotRepository: com.aliothmoon.maameow.data.repository.DepotRepository,
+    store: GachaAssetsStore,
+    modifier: Modifier,
+) {
+    val profileId by regularWeeding.chainState.profileId.collectAsStateWithLifecycle()
+    key(profileId) {
+        val snap by remember(store, profileId) { store.snapshotsFor(profileId) }
+            .collectAsStateWithLifecycle(initialValue = GachaAssetsSnapshot())
+        val depotSnap by remember(depotRepository, profileId) { depotRepository.snapshotsFor(profileId) }
+            .collectAsStateWithLifecycle(initialValue = com.aliothmoon.maameow.data.repository.DepotSnapshot())
+        HomeAssetsTab(profileId, snap, depotSnap, store, modifier)
+    }
+}
+
+/** 紧凑点击页签位于主导航正上方，不使用额外的横向手势容器。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeSubTabs(selectedTab: HomeSubTab, onSelect: (HomeSubTab) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        HomeSubTab.entries.forEachIndexed { index, tab ->
+            SegmentedButton(
+                selected = selectedTab == tab, onClick = { onSelect(tab) },
+                shape = SegmentedButtonDefaults.itemShape(index, HomeSubTab.entries.size),
+            ) {
+                Text(stringResource(if (tab == HomeSubTab.COUNTDOWN) R.string.home_tab_countdown else R.string.home_tab_assets))
             }
         }
     }

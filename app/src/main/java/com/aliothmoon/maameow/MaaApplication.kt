@@ -17,6 +17,7 @@ import com.aliothmoon.maameow.data.datasource.AppDownloader
 import com.aliothmoon.maameow.data.datasource.ResourcePackRepacker
 import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.data.preferences.LabSettingsManager
+import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
 import com.aliothmoon.maameow.data.repository.DepotRepository
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
 import com.aliothmoon.maameow.data.repository.YituliuTokenRepository
@@ -91,6 +92,7 @@ class MaaApplication : Application() {
     private val scheduleRepository: ScheduleStrategyRepository by inject()
     private val scheduleAlarmManager: ScheduleAlarmManager by inject()
     private val depotRepository: DepotRepository by inject()
+    private val gachaAssetsStore: GachaAssetsStore by inject()
     private val operBoxRepository: OperBoxRepository by inject()
     private val telemetry: TelemetryController by inject()
 
@@ -154,6 +156,8 @@ class MaaApplication : Application() {
         get<DeviceShutdown>().start()
         gameMuteCoordinator.startAutoRestore()
         depotRepository.start()
+        // 同步启动资产分片清理，删除配置档后不保留旧库存。
+        gachaAssetsStore.start()
         operBoxRepository.start()
         get<com.aliothmoon.maameow.extension.regular.InfrastTeamRepository>().start()
         get<YituliuTokenRepository>().start()
