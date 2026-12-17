@@ -16,8 +16,13 @@ import com.aliothmoon.maameow.domain.state.MaaExecutionState
 import com.aliothmoon.maameow.maa.AsstMsg
 import com.aliothmoon.maameow.maa.CallbackJsonAbbreviator
 import com.aliothmoon.maameow.maa.CallbackLogPolicy
+import com.aliothmoon.maameow.domain.service.FrameSnapshotter
+import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
+import com.aliothmoon.maameow.extension.assets.MainScreenCurrencyOcr
+import kotlinx.coroutines.*
 import timber.log.Timber
 
+/** 核心回调只做分发，静默识别隔离在后台，避免影响任务收尾。 */
 class MaaCallbackDispatcher(
     applicationContext: Context,
     private val sessionLogger: MaaSessionLogger,
@@ -29,8 +34,11 @@ class MaaCallbackDispatcher(
     private val gameDataReporter: GameDataReporter,
     private val telemetry: RunTelemetry,
     private val setParamsErrors: SetParamsErrorSignal,
+    private val frameSnapshotter: FrameSnapshotter? = null,
+    private val gachaAssetsStore: GachaAssetsStore? = null,
 ) {
     private val resources = applicationContext.resources
+    private val ocrScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     fun onEvent(msg: Int, json: String?) {
         val message = AsstMsg.fromValue(msg)
@@ -108,7 +116,16 @@ class MaaCallbackDispatcher(
         if (!stopping) {
             // 必须赶在 IDLE 之前：IDLE 一到 TaskEndRegistry 就会关游戏、息屏
             screenshot = notificationCenter.captureCompletionScreenshot()
+            val ocrFrameBytes = runCatching { screenshot?.bytes ?: frameSnapshotter?.captureJpeg() }
+                .onFailure { Timber.w(it, "货币识别抓帧失败") }.getOrNull()
             stateHolder.reportRunState(MaaExecutionState.IDLE)
+            if (ocrFrameBytes != null && gachaAssetsStore != null) ocrScope.launch {
+                try {
+                    val result = MainScreenCurrencyOcr.recognize(ocrFrameBytes) ?: return@launch
+                    gachaAssetsStore.updateCurrencyFromOcr(profileId = null, orundum = result.orundum, originium = result.originium)
+                    Timber.i("静默货币识别：合成玉=%d，源石=%d", result.orundum, result.originium)
+                } catch (e: Exception) { Timber.w(e, "静默货币识别失败") }
+            }
         }
         // 不依赖 details：全部完成的收尾（清运行时登记、写总结、发通知）
         // 不该因为这一条回调的 JSON 解析失败而被整个跳过
