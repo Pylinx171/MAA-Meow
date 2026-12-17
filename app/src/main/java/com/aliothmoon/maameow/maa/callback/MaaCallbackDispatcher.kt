@@ -6,6 +6,7 @@ import com.alibaba.fastjson2.JSONObject
 import com.aliothmoon.maameow.BuildConfig
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.LogLevel
+import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.domain.models.NotificationImage
 import com.aliothmoon.maameow.domain.service.CoreReportRequest
 import com.aliothmoon.maameow.domain.service.GameDataReporter
@@ -118,11 +119,13 @@ class MaaCallbackDispatcher(
             screenshot = notificationCenter.captureCompletionScreenshot()
             val ocrFrameBytes = runCatching { screenshot?.bytes ?: frameSnapshotter?.captureJpeg() }
                 .onFailure { Timber.w(it, "货币识别抓帧失败") }.getOrNull()
+            // 空闲收尾可能清除执行档案，必须在启动异步识别前同步保存归属。
+            val ocrProfileId = TaskChainState.executionState?.profileId?.value
             stateHolder.reportRunState(MaaExecutionState.IDLE)
             if (ocrFrameBytes != null && gachaAssetsStore != null) ocrScope.launch {
                 try {
                     val result = MainScreenCurrencyOcr.recognize(ocrFrameBytes) ?: return@launch
-                    gachaAssetsStore.updateCurrencyFromOcr(profileId = null, orundum = result.orundum, originium = result.originium)
+                    gachaAssetsStore.updateCurrencyFromOcr(profileId = ocrProfileId, orundum = result.orundum, originium = result.originium)
                     Timber.i("静默货币识别：合成玉=%d，源石=%d", result.orundum, result.originium)
                 } catch (e: Exception) { Timber.w(e, "静默货币识别失败") }
             }

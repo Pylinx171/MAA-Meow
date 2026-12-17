@@ -108,7 +108,10 @@ class GachaAssetsStore(store: DataStore<Preferences>, taskChainState: TaskChainS
     }
 
     private fun update(profileId: String?, transform: (GachaAssetsSnapshot) -> GachaAssetsSnapshot) {
-        if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
+        // 未显式指定档案时优先使用实际执行档案，避免跨任务链写入错误分片。
+        val target = profileId?.takeIf { it.isNotEmpty() }
+            ?: TaskChainState.executionState?.profileId?.value?.takeIf { it.isNotEmpty() }
+        if (target != null) shards.mutate(target, transform) else shards.mutate(transform)
     }
 
     companion object {

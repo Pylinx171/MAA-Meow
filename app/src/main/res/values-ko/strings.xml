@@ -3355,6 +3355,7 @@
     <string name="home_tab_assets">자산 통계</string>
     <string name="home_assets_local_estimate">현재 약 %1$d회 모집 가능 · 탭하여 이튤리우 예산 동기화</string>
     <string name="home_assets_edit">현재 보유량 편집</string>
+    <string name="home_assets_collapse">모집 예산 접기</string>
     <string name="home_assets_expand">모집 예산 펼치기</string>
     <string name="home_assets_orundum">합성옥</string>
     <string name="home_assets_originium">순오리지늄</string>

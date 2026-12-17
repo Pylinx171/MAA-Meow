@@ -14,9 +14,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -62,7 +64,9 @@ fun HomeAssetsTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            GachaBudgetCard(counts, snap, onEdit = { editing = true }, onExpand = { expanded = true })
+            GachaBudgetCard(counts, snap, expanded, onEdit = { editing = true },
+                onToggleExpand = { expanded = !expanded },
+                onSummary = { pool, summary -> store.updateYituliuSummary(profileId, pool, summary) })
         }
     }
     if (editing) {
@@ -71,21 +75,19 @@ fun HomeAssetsTab(
             editing = false
         }
     }
-    if (expanded) {
-        YituliuGachaWebSheet(counts, onDismiss = { expanded = false }) { pool, summary ->
-            store.updateYituliuSummary(profileId, pool, summary)
-        }
-    }
 }
 
-/** 卡片严格保留库存与预算两行；库存编辑和网页展开各有独立点击区域。 */
+/** 卡片保留库存与预算两行入口，展开时在卡内创建网页，折叠即释放。 */
 @Composable
 private fun GachaBudgetCard(
     counts: EffectiveGachaCounts,
     snap: GachaAssetsSnapshot,
+    expanded: Boolean,
     onEdit: () -> Unit,
-    onExpand: () -> Unit,
+    onToggleExpand: () -> Unit,
+    onSummary: (String, String) -> Unit,
 ) {
+    val toggleLabel = stringResource(if (expanded) R.string.home_assets_collapse else R.string.home_assets_expand)
     val labels = gachaInventoryLabels()
     val numbers = listOf(counts.orundum, counts.originium, counts.tenTicket, counts.singleTicket)
     val itemIds = listOf("4003", "4002", "7004", "7003")
@@ -111,12 +113,16 @@ private fun GachaBudgetCard(
         }
         Row(
             Modifier.fillMaxWidth().clickable(
-                role = Role.Button, onClickLabel = stringResource(R.string.home_assets_expand), onClick = onExpand,
+                role = Role.Button, onClickLabel = toggleLabel, onClick = onToggleExpand,
             ).heightIn(min = 48.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(summary, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Rounded.KeyboardArrowDown, stringResource(R.string.home_assets_expand))
+            Icon(if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, toggleLabel)
+        }
+        if (expanded) {
+            HorizontalDivider()
+            YituliuGachaInlinePanel(counts, onCollapse = onToggleExpand, onSummary = onSummary)
         }
     }
 }

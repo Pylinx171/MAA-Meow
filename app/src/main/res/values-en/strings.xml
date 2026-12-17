@@ -3299,6 +3299,7 @@
     <string name="home_tab_assets">Assets</string>
     <string name="home_assets_local_estimate">About %1$d pulls saved · Tap to sync Yituliu budget</string>
     <string name="home_assets_edit">Edit current inventory</string>
+    <string name="home_assets_collapse">Collapse pull budget</string>
     <string name="home_assets_expand">Expand pull budget</string>
     <string name="home_assets_orundum">Orundum</string>
     <string name="home_assets_originium">Originite Prime</string>

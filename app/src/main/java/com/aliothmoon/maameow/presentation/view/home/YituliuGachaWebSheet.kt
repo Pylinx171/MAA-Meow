@@ -2,6 +2,7 @@ package com.aliothmoon.maameow.presentation.view.home
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -11,17 +12,14 @@ import androidx.annotation.Keep
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -39,13 +37,12 @@ import timber.log.Timber
 
 private const val GACHA_URL = "https://ark.yituliu.cn/tools/gachaCalc"
 
-/** 网页仅在展开后创建；关闭时释放原生资源并废止已排队的桥接回调。 */
-@SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
+/** 网页仅在展开后创建；折叠时释放原生资源并废止已排队的桥接回调。 */
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-fun YituliuGachaWebSheet(
+fun YituliuGachaInlinePanel(
     counts: EffectiveGachaCounts,
-    onDismiss: () -> Unit,
+    onCollapse: () -> Unit,
     onSummary: (String, String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -62,41 +59,45 @@ fun YituliuGachaWebSheet(
             webView.destroy()
         }
     }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetGesturesEnabled = false, dragHandle = null,
-    ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f)) {
-            GachaWebToolbar(onRefresh = { webView.reload() }, onDismiss = onDismiss)
-            AndroidView(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                factory = {
-                    webView.apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        addJavascriptInterface(bridge, "MaaGachaBridge")
-                        webViewClient = GachaWebClient(counts, bridge)
-                        loadUrl(GACHA_URL)
+    Column(Modifier.fillMaxWidth()) {
+        GachaWebToolbar(onRefresh = { webView.reload() }, onCollapse = onCollapse)
+        AndroidView(
+            modifier = Modifier.fillMaxWidth().height(380.dp),
+            factory = {
+                webView.apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    // 网页滚动期间阻止外层列表抢占触摸，结束后恢复父级拦截。
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        false
                     }
-                },
-            )
-        }
+                    addJavascriptInterface(bridge, "MaaGachaBridge")
+                    webViewClient = GachaWebClient(counts, bridge)
+                    loadUrl(GACHA_URL)
+                }
+            },
+        )
     }
 }
 
-/** 固定栏独立于网页滚动；关闭依靠按钮和系统返回，避免网页手势带动底部弹层。 */
+/** 紧凑工具栏独立于网页滚动，刷新与折叠各有独立按钮。 */
 @Composable
-private fun GachaWebToolbar(onRefresh: () -> Unit, onDismiss: () -> Unit) {
+private fun GachaWebToolbar(onRefresh: () -> Unit, onCollapse: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.home_assets_web_title), Modifier.weight(1f))
         IconButton(onClick = onRefresh) {
             Icon(Icons.Rounded.Refresh, stringResource(R.string.home_assets_refresh))
         }
-        IconButton(onClick = onDismiss) {
-            Icon(Icons.Rounded.Close, stringResource(R.string.home_assets_close))
+        IconButton(onClick = onCollapse) {
+            Icon(Icons.Rounded.KeyboardArrowUp, stringResource(R.string.home_assets_collapse))
         }
     }
 }

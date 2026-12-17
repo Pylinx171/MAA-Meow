@@ -1,5 +1,11 @@
 package com.aliothmoon.maameow.extension.assets
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.File
@@ -19,6 +25,36 @@ class MainScreenCurrencyOcrTest {
         assertEquals(1280, image.width)
         assertEquals(576, image.height)
         assertEquals(expected, recognize(image))
+    }
+
+    @Test
+    fun virtualDisplayHomeRecognizedExactly() {
+        val bytes = requireNotNull(javaClass.getResourceAsStream(
+            "/assets_ocr/k60_vd_1280x720_pos_209510_1525.jpg")).use { it.readBytes() }
+        val image = bytes.inputStream().use { requireNotNull(ImageIO.read(it)) }
+        assertEquals(1280, image.width)
+        assertEquals(720, image.height)
+        // JVM 没有 Android 解码器，仅适配解码边界；识别输入仍为真实 JPEG 的完整像素。
+        val bitmap = mockk<Bitmap>(relaxed = true)
+        every { bitmap.width } returns image.width
+        every { bitmap.height } returns image.height
+        every { bitmap.getPixels(any(), any(), any(), any(), any(), any(), any()) } answers {
+            image.getRGB(arg(3), arg(4), arg(5), arg(6), firstArg<IntArray>(), arg(1), arg(2))
+            Unit
+        }
+        mockkStatic(BitmapFactory::class)
+        try {
+            every { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } returns bitmap
+            assertEquals(MainScreenCurrencyResult(209510, 1525), MainScreenCurrencyOcr.recognize(bytes))
+        } finally { unmockkStatic(BitmapFactory::class) }
+    }
+
+    @Test
+    fun virtualDisplayFlameHomeRecognizedExactly() {
+        val image = load("k60_vd_1280x720_flame_pos_209510_1525.jpg")
+        assertEquals(1280, image.width)
+        assertEquals(720, image.height)
+        assertEquals(MainScreenCurrencyResult(209510, 1525), recognize(image))
     }
 
     @Test

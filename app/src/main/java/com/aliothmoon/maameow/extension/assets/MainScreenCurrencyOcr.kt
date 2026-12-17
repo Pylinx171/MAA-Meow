@@ -35,7 +35,9 @@ object MainScreenCurrencyOcr {
         val red = anchor(pixels, width, height, left, contentW, false) ?: return null
         val gold = anchor(pixels, width, height, left, contentW, true) ?: return null
         if (gold.cx <= red.cx + contentW * 0.10 || abs(gold.cy - red.cy) >= height * 0.08) return null
-        val orundum = readNumber(pixels, width, height, red, gold.minX, 7) ?: return null
+        // 金色光晕可能向左扩张，结合质心保留合成玉加号的完整轮廓。
+        val orundumEnd = minOf(right + 1, maxOf(gold.minX, (gold.cx - height * 0.038).toInt()))
+        val orundum = readNumber(pixels, width, height, red, orundumEnd, 7) ?: return null
         val originium = readNumber(pixels, width, height, gold, right + 1, 5) ?: return null
         return if (orundum in 0..9_999_999 && originium in 0..99_999)
             MainScreenCurrencyResult(orundum, originium) else null
@@ -88,16 +90,16 @@ object MainScreenCurrencyOcr {
         val height get() = maxY - minY + 1
     }
 
-    private fun components(p: IntArray, w: Int, h: Int, x0: Int, x1: Int): List<Glyph> {
-        val top = (h * .015).toInt()
-        val bottom = (h * .17).toInt()
+    private fun components(
+        p: IntArray, w: Int, x0: Int, x1: Int, top: Int, bottom: Int, threshold: Int,
+    ): List<Glyph> {
         val mask = BooleanArray(w * (bottom - top + 1))
         for (y in top..bottom) for (x in x0 until x1) {
             val c = p[y * w + x]
             val r = c shr 16 and 255
             val g = c shr 8 and 255
             val b = c and 255
-            mask[(y - top) * w + x] = (r + g + b) / 3 >= 185 && maxOf(r, g, b) - minOf(r, g, b) <= 45
+            mask[(y - top) * w + x] = (r + g + b) / 3 >= threshold && maxOf(r, g, b) - minOf(r, g, b) <= 45
         }
         val result = mutableListOf<Glyph>()
         for (y in top..bottom) for (x in x0 until x1) {
@@ -125,7 +127,19 @@ object MainScreenCurrencyOcr {
     }
 
     private fun readNumber(p: IntArray, w: Int, h: Int, icon: Anchor, end: Int, limit: Int): Int? {
-        val parts = components(p, w, h, icon.maxX + 1, end)
+        // 优先保留较暗笔画，识别失败再提高阈值分离亮色字符；扫描带避开下方饰带。
+        return readNumberAtThreshold(p, w, h, icon, end, limit, 185)
+            ?: readNumberAtThreshold(p, w, h, icon, end, limit, 215)
+    }
+
+    private fun readNumberAtThreshold(
+        p: IntArray, w: Int, h: Int, icon: Anchor, end: Int, limit: Int, threshold: Int,
+    ): Int? {
+        // 图标右侧光晕可能扩大边界，以质心限制起点，避免漏掉首位数字。
+        val start = minOf(icon.maxX + 1, (icon.cx + h * 0.036).toInt())
+        val parts = components(p, w, start, end,
+            top = maxOf(0, (icon.cy - h * 0.075).toInt()),
+            bottom = minOf(h - 1, (icon.cy + h * 0.045).toInt()), threshold = threshold)
         val plus = parts.filter {
             it.width >= h * .032 && it.width <= h * .065 &&
                 it.height >= h * .032 && it.height <= h * .065 &&

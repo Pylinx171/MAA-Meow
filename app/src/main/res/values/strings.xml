@@ -3357,6 +3357,7 @@
     <string name="home_tab_assets">资产统计</string>
     <string name="home_assets_local_estimate">现有库存约 %1$d 抽 · 点击同步一图流预算</string>
     <string name="home_assets_edit">编辑现有库存</string>
+    <string name="home_assets_collapse">收起攒抽预算</string>
     <string name="home_assets_expand">展开攒抽预算</string>
     <string name="home_assets_orundum">合成玉</string>
     <string name="home_assets_originium">至纯源石</string>
