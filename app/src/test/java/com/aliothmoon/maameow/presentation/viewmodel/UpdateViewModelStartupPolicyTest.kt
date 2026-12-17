@@ -12,6 +12,7 @@ import com.aliothmoon.maameow.data.preferences.AppSettingsManager
 import com.aliothmoon.maameow.domain.models.AutoDownloadPolicy
 import com.aliothmoon.maameow.domain.service.update.UnmeteredNetworkChecker
 import com.aliothmoon.maameow.domain.service.update.UpdateService
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -45,6 +46,7 @@ class UpdateViewModelStartupPolicyTest {
     private lateinit var updateService: UpdateService
     private lateinit var settings: AppSettingsManager
     private lateinit var policyFlow: MutableStateFlow<AutoDownloadPolicy>
+    private lateinit var skippedVersionFlow: MutableStateFlow<String>
     private var networkCheckedCount = 0
 
     @Before
@@ -52,6 +54,7 @@ class UpdateViewModelStartupPolicyTest {
         Dispatchers.setMain(dispatcher)
         networkCheckedCount = 0
         policyFlow = MutableStateFlow(AutoDownloadPolicy.OFF)
+        skippedVersionFlow = MutableStateFlow("")
 
         updateService = mockk {
             every { resourceProcessState } returns MutableStateFlow(UpdateProcessState.Idle)
@@ -64,6 +67,11 @@ class UpdateViewModelStartupPolicyTest {
         }
 
         settings = mockk {
+            coEvery { awaitLoaded() } just runs
+            every { skippedUpdateReminderVersion } returns skippedVersionFlow
+            coEvery { setSkippedUpdateReminderVersion(any()) } answers {
+                skippedVersionFlow.value = firstArg<String>().trim().removePrefix("v").removePrefix("V")
+            }
             every { updateSource } returns MutableStateFlow(UpdateSource.GITHUB)
             every { mirrorChyanCdk } returns MutableStateFlow("")
             every { mirrorChyanCdkExpiresAt } returns MutableStateFlow(0L)
@@ -79,7 +87,7 @@ class UpdateViewModelStartupPolicyTest {
         Dispatchers.resetMain()
     }
 
-    private fun createViewModel(isUnmetered: Boolean): UpdateViewModel {
+    private fun createViewModel(isUnmetered: Boolean, currentAppVersion: String = "0.30.1"): UpdateViewModel {
         val context = mockk<Context>(relaxed = true)
         val pathConfig = mockk<MaaPathConfig> {
             every { overlayPackFile } returns File(System.getProperty("java.io.tmpdir"), "maameow-test-maa_overlay.pak")
@@ -92,7 +100,7 @@ class UpdateViewModelStartupPolicyTest {
             networkCheckedCount++
             isUnmetered
         }
-        return UpdateViewModel(context, updateService, settings, pathConfig, cdkStatus, checker, ioDispatcher = dispatcher)
+        return UpdateViewModel(context, updateService, settings, pathConfig, cdkStatus, checker, ioDispatcher = dispatcher, currentAppVersion = currentAppVersion)
     }
 
     @Test
@@ -179,5 +187,69 @@ class UpdateViewModelStartupPolicyTest {
 
         coVerify(exactly = 1) { updateService.downloadApp(UpdateSource.GITHUB, appInfo.version, UpdateChannel.STABLE) }
         coVerify(exactly = 1) { updateService.downloadResource(UpdateSource.GITHUB, any(), any()) }
+    }
+    @Test
+    fun `skipping current version suppresses startup checks in a new view model`() = runTest(dispatcher) {
+        val vm = createViewModel(isUnmetered = true, currentAppVersion = " v0.30.1 ")
+        vm.checkUpdatesOnStartup()
+        advanceUntilIdle()
+        assertNotNull(vm.startupUpdateDialog.value)
+        vm.dismissStartupDialog(skipCurrentVersion = true)
+        advanceUntilIdle()
+        assertNull(vm.startupUpdateDialog.value)
+        assertEquals("0.30.1", skippedVersionFlow.value)
+        clearMocks(updateService, answers = false)
+
+        val restarted = createViewModel(isUnmetered = true)
+        restarted.checkUpdatesOnStartup()
+        advanceUntilIdle()
+
+        assertNull(restarted.startupUpdateDialog.value)
+        coVerify(exactly = 0) { updateService.checkAppUpdate(any()) }
+        coVerify(exactly = 0) { updateService.checkResourceUpdate(any()) }
+    }
+
+    @Test
+    fun `upgrading installed version restores startup reminder`() = runTest(dispatcher) {
+        skippedVersionFlow.value = "0.30.1"
+        val vm = createViewModel(isUnmetered = true, currentAppVersion = "0.30.2")
+        vm.checkUpdatesOnStartup()
+        advanceUntilIdle()
+
+        assertNotNull(vm.startupUpdateDialog.value)
+        coVerify(exactly = 1) { updateService.checkAppUpdate(any()) }
+        coVerify(exactly = 1) { updateService.checkResourceUpdate(any()) }
+    }
+
+    @Test
+    fun `skipped startup reminder does not block manual checks`() = runTest(dispatcher) {
+        skippedVersionFlow.value = "0.30.1"
+        val vm = createViewModel(isUnmetered = true)
+        vm.checkAppUpdate()
+        vm.checkResourceUpdate()
+        advanceUntilIdle()
+
+        assertEquals(UpdateCheckResult.Available(appInfo), vm.appCheckResult.value)
+        assertEquals(UpdateCheckResult.Available(resInfo), vm.resourceCheckResult.value)
+        coVerify(exactly = 1) { updateService.checkAppUpdate(any()) }
+        coVerify(exactly = 1) { updateService.checkResourceUpdate(any()) }
+    }
+
+    @Test
+    fun `dismiss without skipping preserves reminder on next startup`() = runTest(dispatcher) {
+        val vm = createViewModel(isUnmetered = true)
+        vm.checkUpdatesOnStartup()
+        advanceUntilIdle()
+        assertNotNull(vm.startupUpdateDialog.value)
+        vm.dismissStartupDialog(skipCurrentVersion = false)
+        advanceUntilIdle()
+        assertNull(vm.startupUpdateDialog.value)
+        assertEquals("", skippedVersionFlow.value)
+        coVerify(exactly = 0) { settings.setSkippedUpdateReminderVersion(any()) }
+
+        val restarted = createViewModel(isUnmetered = true)
+        restarted.checkUpdatesOnStartup()
+        advanceUntilIdle()
+        assertNotNull(restarted.startupUpdateDialog.value)
     }
 }

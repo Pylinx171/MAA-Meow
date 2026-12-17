@@ -2,4 +2,5 @@
     <string name="pylinx_update_source">Pylinx171 GitHub 发布</string>
     <string name="pylinx_update_index_changed">更新版本已变化，请重新检查更新</string>
     <string name="pylinx_update_checksum_failed">下载文件的 SHA-256 校验失败，请重新下载</string>
+    <string name="pylinx_update_skip_current_version">是否跳过当前版本更新提醒</string>
 </resources>

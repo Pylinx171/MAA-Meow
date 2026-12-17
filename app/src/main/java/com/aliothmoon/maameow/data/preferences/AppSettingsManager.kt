@@ -255,6 +255,17 @@ class AppSettingsManager internal constructor(
         }
     }
 
+    // 已跳过启动更新提醒的应用版本号（空串表示未跳过）
+    val skippedUpdateReminderVersion: StateFlow<String> =
+        setting { it.skippedUpdateReminderVersion }
+
+    suspend fun setSkippedUpdateReminderVersion(versionName: String) {
+        val normalized = versionName.trim().removePrefix("v").removePrefix("V")
+        with(AppSettingsSchema) {
+            context.dataStore.edit { it[skippedUpdateReminderVersion] = normalized }
+        }
+    }
+
     // IPC服务启动模式
     val startupBackend: StateFlow<RemoteBackend> = setting {
         runCatching { RemoteBackend.valueOf(it.startupBackend) }

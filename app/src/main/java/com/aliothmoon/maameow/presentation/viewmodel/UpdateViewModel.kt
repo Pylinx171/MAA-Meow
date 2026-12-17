@@ -47,6 +47,7 @@ class UpdateViewModel(
     private val cdkStatus: MirrorChyanCdkStatus,
     private val unmeteredNetworkChecker: UnmeteredNetworkChecker,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    val currentAppVersion: String = BuildConfig.VERSION_NAME,
 ) : ViewModel() {
 
     // ==================== 资源更新 ====================
@@ -171,12 +172,24 @@ class UpdateViewModel(
     private val _startupUpdateDialog = MutableStateFlow<StartupUpdateResult?>(null)
     val startupUpdateDialog: StateFlow<StartupUpdateResult?> = _startupUpdateDialog.asStateFlow()
 
+    private fun normalizeVersionName(version: String): String =
+        version.trim().removePrefix("v").removePrefix("V")
+
+    // 跳过标记只约束当前安装版本的启动检查，升级后重新提醒。
+    private fun isCurrentVersionUpdateReminderSkipped(): Boolean {
+        val skipped = normalizeVersionName(appSettingsManager.skippedUpdateReminderVersion.value)
+        val current = normalizeVersionName(currentAppVersion)
+        return skipped.isNotEmpty() && skipped == current
+    }
+
     fun checkUpdatesOnStartup() {
         if (hasCheckedOnStartup) return
         hasCheckedOnStartup = true
 
         viewModelScope.launch {
+            appSettingsManager.awaitLoaded()
             if (!appSettingsManager.autoCheckUpdate.value) return@launch
+            if (isCurrentVersionUpdateReminderSkipped()) return@launch
 
             val currentVersion = loadResourceVersion()
 
@@ -255,8 +268,14 @@ class UpdateViewModel(
         }
     }
 
-    fun dismissStartupDialog() {
+    // 仅关闭时按勾选状态持久化；确认下载不写入跳过标记。
+    fun dismissStartupDialog(skipCurrentVersion: Boolean = false) {
         _startupUpdateDialog.value = null
+        if (skipCurrentVersion) {
+            viewModelScope.launch {
+                appSettingsManager.setSkippedUpdateReminderVersion(currentAppVersion)
+            }
+        }
     }
 
     fun reset() {
@@ -266,8 +285,6 @@ class UpdateViewModel(
     // ==================== App 更新 ====================
 
     val appUpdateState = updateService.appProcessState
-
-    val currentAppVersion: String = BuildConfig.VERSION_NAME
 
     fun checkAppUpdate() {
         val currentState = appUpdateState.value

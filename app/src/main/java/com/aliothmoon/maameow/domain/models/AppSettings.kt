@@ -41,6 +41,10 @@ data class AppSettings(
     @PrefKey(default = "OFF")
     val autoDownloadUpdate: String = "OFF",
 
+    /** 已跳过启动更新提醒的应用版本号（标准化 VERSION_NAME，空串表示未跳过） */
+    @PrefKey(default = "")
+    val skippedUpdateReminderVersion: String = "",
+
     @PrefKey(default = "SHIZUKU")
     val startupBackend: String = "SHIZUKU",
 

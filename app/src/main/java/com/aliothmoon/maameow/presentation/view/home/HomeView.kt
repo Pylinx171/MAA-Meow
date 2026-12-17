@@ -6,14 +6,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -33,11 +37,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -258,12 +264,13 @@ private fun HomeStartupEffects(
     }
 }
 
-/** 确认弹窗沿用原有下载选择与关闭语义，不切换更新源。 */
+/** 启动弹窗保留下载选择，关闭时可跳过当前安装版本的提醒。 */
 @Composable
 private fun HomeStartupUpdateDialog(
     updateViewModel: UpdateViewModel,
     result: com.aliothmoon.maameow.data.model.update.StartupUpdateResult,
 ) {
+    var skipCurrentVersion by remember(result) { mutableStateOf(false) }
     val appVersionLine = result.appUpdate?.let { stringResource(R.string.dialog_update_app_version_line, it.version) }.orEmpty()
     val resourceMessage = result.resourceUpdate?.let {
         stringResource(R.string.update_confirm_message_resource, ResourceDownloader.formatVersionForDisplay(it.version))
@@ -281,12 +288,34 @@ private fun HomeStartupUpdateDialog(
         onConfirm = {
             if (result.appUpdate != null) updateViewModel.confirmAppDownload(result.appUpdate.version)
             else updateViewModel.confirmResourceDownload()
-            updateViewModel.dismissStartupDialog()
+            updateViewModel.dismissStartupDialog(skipCurrentVersion = false)
         },
-        onDismissRequest = { updateViewModel.dismissStartupDialog() },
+        onDismissRequest = { updateViewModel.dismissStartupDialog(skipCurrentVersion = skipCurrentVersion) },
         content = {
-            if (!releaseNote.isNullOrBlank()) ReleaseNoteText(markdown = releaseNote, modifier = Modifier.fillMaxWidth())
-            else Text(appVersionLine + resourceMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!releaseNote.isNullOrBlank()) ReleaseNoteText(markdown = releaseNote, modifier = Modifier.fillMaxWidth())
+                else Text(appVersionLine + resourceMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                SkipCurrentVersionCheckboxRow(checked = skipCurrentVersion, onCheckedChange = { skipCurrentVersion = it })
+            }
         },
     )
+}
+
+/** 整行作为复选框点击区域，避免内部复选框重复处理切换。 */
+@Composable
+private fun SkipCurrentVersionCheckboxRow(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(
+            stringResource(R.string.pylinx_update_skip_current_version),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
