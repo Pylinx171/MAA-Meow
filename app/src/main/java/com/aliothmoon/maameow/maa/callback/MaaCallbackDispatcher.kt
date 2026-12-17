@@ -19,6 +19,7 @@ import com.aliothmoon.maameow.maa.CallbackJsonAbbreviator
 import com.aliothmoon.maameow.maa.CallbackLogPolicy
 import com.aliothmoon.maameow.domain.service.FrameSnapshotter
 import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
+import com.aliothmoon.maameow.extension.assets.DepotTicketOcr
 import com.aliothmoon.maameow.extension.assets.MainScreenCurrencyOcr
 import kotlinx.coroutines.*
 import timber.log.Timber
@@ -187,6 +188,20 @@ class MaaCallbackDispatcher(
     }
 
     private fun handleSubTaskExtraInfo(details: JSONObject?) {
+        // 必须在同步分发收尾前抓帧及确定档案，防止任务切页或切档污染识别。
+        if (details?.getString("taskchain") == "Depot" &&
+            details.getJSONObject("details")?.getBooleanValue("done") == true) {
+            val frameBytes = runCatching { frameSnapshotter?.captureJpeg() }
+                .onFailure { Timber.w(it, "仓库票券抓帧失败") }.getOrNull()
+            val ocrProfileId = TaskChainState.executionState?.profileId?.value
+            if (frameBytes != null && gachaAssetsStore != null) ocrScope.launch {
+                runCatching {
+                    val result = DepotTicketOcr.recognize(frameBytes) ?: return@launch
+                    gachaAssetsStore.updateTicketsFromOcr(ocrProfileId, result.singleTicket, result.tenTicket)
+                    Timber.i("仓库票券识别完成 single=%d ten=%d", result.singleTicket, result.tenTicket)
+                }.onFailure { Timber.w(it, "仓库票券识别失败") }
+            }
+        }
         details?.let { subTaskHandler.onSubTaskExtraInfo(it) }
     }
 

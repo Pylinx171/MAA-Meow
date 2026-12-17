@@ -77,6 +77,10 @@ class TaskChainState(
         fun ownerOfProfile(profileId: String): TaskChainState? =
             instances.firstOrNull { state -> state.profiles.value.any { it.id == profileId } }
 
+        /** 返回定期除草页当前活跃配置档，供小工具等非定期入口同步静默资产识别结果。 */
+        fun regularWeedingActiveProfileId(): String? =
+            instances.firstOrNull { it.isRegularWeeding }?.profileId?.value?.takeIf { it.isNotEmpty() }
+
         /** 任一页面的配置档未加载完成时，禁止把未知归属视为已删除。 */
         fun hasPendingLoads(): Boolean = instances.any { !it.isLoaded.value }
 

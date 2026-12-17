@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.aliothmoon.maameow.presentation.LocalInputFocusManager
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.repository.DepotSnapshot
 import com.aliothmoon.maameow.extension.assets.EffectiveGachaCounts
@@ -55,6 +56,7 @@ fun HomeAssetsTab(
     store: GachaAssetsStore,
     modifier: Modifier = Modifier,
 ) {
+    val inputFocusManager = LocalInputFocusManager.current
     val counts = resolveEffectiveCounts(snap, depot)
     var editing by remember(profileId) { mutableStateOf(false) }
     var expanded by remember(profileId) { mutableStateOf(false) }
@@ -65,7 +67,11 @@ fun HomeAssetsTab(
     ) {
         item {
             GachaBudgetCard(counts, snap, expanded, onEdit = { editing = true },
-                onToggleExpand = { expanded = !expanded },
+                onToggleExpand = {
+                    // 先释放输入目标，再移除网页，避免键盘和焦点滞留。
+                    if (expanded) inputFocusManager.clear(force = true)
+                    expanded = !expanded
+                },
                 onSummary = { pool, summary -> store.updateYituliuSummary(profileId, pool, summary) })
         }
     }

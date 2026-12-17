@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.aliothmoon.maameow.presentation.LocalInputFocusManager
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.extension.assets.EffectiveGachaCounts
 import com.aliothmoon.maameow.extension.assets.buildLastSettingsMergeJs
@@ -46,6 +47,7 @@ fun YituliuGachaInlinePanel(
     onSummary: (String, String) -> Unit,
 ) {
     val context = LocalContext.current
+    val inputFocusManager = rememberUpdatedState(LocalInputFocusManager.current)
     val latestSummary = rememberUpdatedState(onSummary)
     val webView = remember(context) { WebView(context) }
     val bridge = remember(webView) { MaaGachaBridge(webView) { pool, summary -> latestSummary.value(pool, summary) } }
@@ -55,6 +57,11 @@ fun YituliuGachaInlinePanel(
             webView.removeJavascriptInterface("MaaGachaBridge")
             webView.stopLoading()
             webView.webViewClient = WebViewClient()
+            // 移除前禁止原生焦点搜索，清除 Compose 输入目标及键盘。
+            webView.isFocusable = false
+            webView.isFocusableInTouchMode = false
+            webView.clearFocus()
+            inputFocusManager.value.clear(force = true)
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
         }

@@ -25,6 +25,9 @@ data class GachaAssetsSnapshot(
     val yituliuPoolName: String = "",
     val summaryUpdatedAtMs: Long = 0L,
     val currencyUpdatedAtMs: Long = 0L,
+    val ocrSingleTicket: Int? = null,
+    val ocrTenTicket: Int? = null,
+    val ticketsUpdatedAtMs: Long = 0L,
 )
 
 /** 按票券来源优先级合并后，供本地估算和网页注入使用的库存。 */
@@ -36,14 +39,18 @@ data class EffectiveGachaCounts(
     val tenTicket: Int,
 )
 
-/** 仅新的全量仓库扫描覆盖手改票券；时间相同时手改优先。 */
+/** 缺项仓库不参与竞争；同刻手改优先，OCR 不影响货币与网页摘要。 */
 fun resolveEffectiveCounts(snap: GachaAssetsSnapshot, depot: DepotSnapshot): EffectiveGachaCounts {
-    val depotNewer = depot.syncTimeMillis > snap.manualTicketsUpdatedAtMs
-    return EffectiveGachaCounts(
-        snap.orundum, snap.originium,
-        if (depotNewer) depot.countOf("7003") else snap.manualSingleTicket ?: depot.countOf("7003"),
-        if (depotNewer) depot.countOf("7004") else snap.manualTenTicket ?: depot.countOf("7004"),
-    )
+    fun ticket(id: String, manual: Int?, ocr: Int?): Int {
+        val latest = maxOf(snap.manualTicketsUpdatedAtMs, snap.ticketsUpdatedAtMs)
+        if (depot.items.containsKey(id) && depot.syncTimeMillis > latest) return depot.countOf(id)
+        if (snap.manualTicketsUpdatedAtMs >= snap.ticketsUpdatedAtMs && manual != null) return manual
+        if (snap.ticketsUpdatedAtMs > 0 && ocr != null) return ocr
+        return depot.countOf(id)
+    }
+    return EffectiveGachaCounts(snap.orundum, snap.originium,
+        ticket("7003", snap.manualSingleTicket, snap.ocrSingleTicket),
+        ticket("7004", snap.manualTenTicket, snap.ocrTenTicket))
 }
 
 /** 本地只估算当前库存，不替代一图流包含未来收入与支出的预算。 */
@@ -94,7 +101,15 @@ class GachaAssetsStore(store: DataStore<Preferences>, taskChainState: TaskChainS
     fun updateCurrencyFromOcr(profileId: String?, orundum: Int, originium: Int) {
         require(orundum >= 0 && originium >= 0)
         val now = System.currentTimeMillis()
-        update(profileId) { it.copy(orundum = orundum, originium = originium, currencyUpdatedAtMs = now) }
+        updateOcr(profileId) { it.copy(orundum = orundum, originium = originium, currencyUpdatedAtMs = now) }
+    }
+
+    /** 仓库全部页 OCR 只写票券，按抓帧时确定的执行档归属更新。 */
+    fun updateTicketsFromOcr(profileId: String?, singleTicket: Int, tenTicket: Int) {
+        require(singleTicket >= 0 && tenTicket >= 0)
+        val now = System.currentTimeMillis()
+        updateOcr(profileId) { it.copy(ocrSingleTicket = singleTicket, ocrTenTicket = tenTicket,
+            ticketsUpdatedAtMs = now) }
     }
 
     /** 网页暂无摘要时保留旧值，避免加载过程中的空 DOM 清空卡片。 */
@@ -104,6 +119,18 @@ class GachaAssetsStore(store: DataStore<Preferences>, taskChainState: TaskChainS
         update(profileId) {
             if (it.yituliuPoolName == poolName && it.yituliuSummary == summary) it
             else it.copy(yituliuPoolName = poolName, yituliuSummary = summary, summaryUpdatedAtMs = now)
+        }
+    }
+
+    /** 非定期入口同步当前定期档；定期任务只写执行档，避免不同定期配置互串。 */
+    private fun updateOcr(profileId: String?, transform: (GachaAssetsSnapshot) -> GachaAssetsSnapshot) {
+        val target = profileId?.takeIf { it.isNotEmpty() }
+            ?: TaskChainState.executionState?.profileId?.value?.takeIf { it.isNotEmpty() }
+        if (target != null) shards.mutate(target, transform) else shards.mutate(transform)
+        if (target == null || TaskChainState.ownerOfProfile(target)?.isRegularWeeding != true) {
+            TaskChainState.regularWeedingActiveProfileId()?.takeIf { it != target }?.let {
+                shards.mutate(it, transform)
+            }
         }
     }
 

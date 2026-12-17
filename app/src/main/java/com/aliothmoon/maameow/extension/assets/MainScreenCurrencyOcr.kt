@@ -23,6 +23,8 @@ object MainScreenCurrencyOcr {
 
     fun recognizeFromArgb(pixels: IntArray, width: Int, height: Int): MainScreenCurrencyResult? {
         if (width <= 0 || height <= 0 || width.toLong() * height != pixels.size.toLong()) return null
+        // 任务完成帧可能仍停留仓库，不能把物品与数量当作首页货币。
+        if (DepotTicketOcr.isDepotAllFrame(pixels, width, height)) return null
         fun nonBlack(x: Int) = (0 until height).any { y ->
             val c = pixels[y * width + x]
             maxOf(c shr 16 and 255, c shr 8 and 255, c and 255) > 16
@@ -34,7 +36,7 @@ object MainScreenCurrencyOcr {
         if (contentW < height) return null
         val red = anchor(pixels, width, height, left, contentW, false) ?: return null
         val gold = anchor(pixels, width, height, left, contentW, true) ?: return null
-        if (gold.cx <= red.cx + contentW * 0.10 || abs(gold.cy - red.cy) >= height * 0.08) return null
+        if (gold.cx <= red.cx + contentW * 0.10 || abs(gold.cy - red.cy) >= height * 0.04) return null
         // 金色光晕可能向左扩张，结合质心保留合成玉加号的完整轮廓。
         val orundumEnd = minOf(right + 1, maxOf(gold.minX, (gold.cx - height * 0.038).toInt()))
         val orundum = readNumber(pixels, width, height, red, orundumEnd, 7) ?: return null
@@ -145,7 +147,8 @@ object MainScreenCurrencyOcr {
                 it.height >= h * .032 && it.height <= h * .065 &&
                 it.width.toDouble() / it.height in .75..1.33 &&
                 it.points.size.toDouble() / (it.width * it.height) >= .52 &&
-                abs(it.minY + it.height / 2.0 - icon.cy) < h * .06
+                abs(it.minY + it.height / 2.0 - icon.cy) < h * .03 &&
+                isHollowPlus(p, w, it)
         }.minByOrNull { it.minX } ?: return null
         val digits = parts.filter {
             it.maxX < plus.minX && it.height >= h * .024 && it.height <= h * .055 &&
@@ -161,6 +164,29 @@ object MainScreenCurrencyOcr {
             value = value * 10 + best
         }
         return value
+    }
+
+    /** 真正的加号为白色圆面上的暗色十字；四个亮对角与暗轴线必须同时成立。 */
+    private fun isHollowPlus(p: IntArray, w: Int, plus: Glyph): Boolean {
+        fun brightness(x: Int, y: Int): Int {
+            val c = p[y * w + x]
+            return ((c shr 16 and 255) + (c shr 8 and 255) + (c and 255)) / 3
+        }
+        val cx = (plus.minX + plus.maxX) / 2
+        val cy = (plus.minY + plus.maxY) / 2
+        val ring = plus.points.sumOf { brightness(it % w, it / w) }.toDouble() / plus.points.size
+        val radius = maxOf(1, minOf(plus.width, plus.height) / 12)
+        var center = 0.0
+        for (dy in -radius..radius) for (dx in -radius..radius) center += brightness(cx + dx, cy + dy)
+        center /= (radius * 2 + 1) * (radius * 2 + 1)
+        if (center >= 150 || ring - center < 70) return false
+        val axesDark = (-2..2).all { step ->
+            brightness(cx + step * plus.width / 10, cy) < ring - 60 &&
+                brightness(cx, cy + step * plus.height / 10) < ring - 60
+        }
+        return axesDark && listOf(-1, 1).all { dx -> listOf(-1, 1).all { dy ->
+            brightness(cx + dx * plus.width / 5, cy + dy * plus.height / 5) > 180
+        } }
     }
 
     /** 网格直接保留 HUD 斜切轮廓，模板也采用同一归一化，避免重复插值抹掉细笔画。 */

@@ -59,18 +59,26 @@ class MainScreenCurrencyOcrTest {
 
     @Test
     fun scaledAndBorderlessHomeRecognizedExactly() {
-        val image = load("k60_home_pos_209510_1525.jpg")
-        for ((w, h) in listOf(1920 to 864, 960 to 432)) {
-            val scaled = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
-            val graphics = scaled.createGraphics()
-            try {
-                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                    RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-                graphics.drawImage(image, 0, 0, w, h, null)
-            } finally { graphics.dispose() }
-            assertEquals("${w}x${h}", expected, recognize(scaled))
+        for (name in listOf("k60_home_pos_209510_1525.jpg", "k60_vd_1280x720_pos_209510_1525.jpg",
+            "k60_vd_1280x720_flame_pos_209510_1525.jpg")) {
+            val image = load(name)
+            for (scale in listOf(1.5, .75)) {
+                val w = (image.width * scale).toInt()
+                val h = (image.height * scale).toInt()
+                val scaled = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+                val graphics = scaled.createGraphics()
+                try {
+                    graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                    graphics.drawImage(image, 0, 0, w, h, null)
+                } finally { graphics.dispose() }
+                assertEquals("$name ${w}x${h}", expected, recognize(scaled))
+            }
+            // 原始横屏样本含左右黑边，虚拟屏样本本身已无黑边。
+            val borderless = if (name == "k60_home_pos_209510_1525.jpg") image.getSubimage(128, 0, 1024, 576)
+                else image
+            assertEquals(name, expected, recognize(borderless))
         }
-        assertEquals(expected, recognize(image.getSubimage(128, 0, 1024, 576)))
     }
 
     @Test
@@ -82,6 +90,14 @@ class MainScreenCurrencyOcrTest {
         // 遮住真实截图顶栏，确认缺少锚点时不会覆盖库存。
         pixels.fill(0, 0, image.width * (image.height / 5))
         assertNull(MainScreenCurrencyOcr.recognizeFromArgb(pixels, image.width, image.height))
+    }
+
+    @Test
+    fun depotAllFrameNeverOverwritesHomeCurrency() {
+        val image = load("k60_vd_1280x720_depot_all_pos_3_13.jpg")
+        val pixels = image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+        assertTrue(DepotTicketOcr.isDepotAllFrame(pixels, image.width, image.height))
+        assertNull(recognize(image))
     }
 
     @Test
