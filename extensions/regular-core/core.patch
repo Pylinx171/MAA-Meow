@@ -522,10 +522,9 @@
      bool m_send_clue = true;
 --- a/src/MaaCore/Task/Interface/InfrastTask.cpp
 +++ b/src/MaaCore/Task/Interface/InfrastTask.cpp
-@@ -14,6 +14,8 @@
+@@ -14,5 +14,7 @@
  #include "Task/Infrast/InfrastProcessingTask.h"
  #include "Task/Infrast/InfrastReceptionTask.h"
- #include "Task/Infrast/Pylinx/ClueReciprocityPlayerStore.h"
 +#include "Task/Infrast/Pylinx/InfrastScheduledShiftTask.h"
 +#include "Task/Infrast/Pylinx/InfrastTeamScanTask.h"
  #include "Task/Infrast/InfrastRecycleTask.h"

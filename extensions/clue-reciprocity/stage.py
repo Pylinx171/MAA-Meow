@@ -207,10 +207,12 @@ def plan_core(root):
     reception = root / CORE_TASKS / "Infrast/InfrastReceptionTask.cpp"
     header = reception.with_suffix(".h")
     interface = root / CORE_TASKS / "Interface/InfrastTask.cpp"
+    startup = root / CORE_TASKS / "Interface/StartUpTask.cpp"
     already_staged = (
         '#include "Pylinx/ClueReciprocityTask.h"' in reception.read_text(),
         "set_clue_reciprocity_config(" in header.read_text(),
         "set_clue_reciprocity_config(" in interface.read_text(),
+        "PlayerIdCapturePlugin" in startup.read_text(),
     )
     if all(already_staged):
         return {}
@@ -245,21 +247,35 @@ def plan_core(root):
     }
     else {
 """ + "\n".join("    " + line if line else "" for line in stock_path.splitlines()) + "\n    }\n\n"
-    interface_src = replace_once(
+    return {
+        reception: source[:start] + native_hook + source[end:],
+        header: patch_core_header(header),
+        interface: patch_core_interface(interface),
+        startup: patch_core_startup(startup),
+    }
+
+
+def patch_core_startup(startup):
+    """将账号捕获插件挂到唤醒流程，在离开登录页前识别。"""
+    startup_src = replace_once(
+        startup.read_text(),
+        '#include "Task/ProcessTask.h"',
+        '#include "Task/ProcessTask.h"\n#include "Task/Infrast/Pylinx/ClueReciprocityPlayerStore.h"',
+        startup,
+    )
+    return replace_once(
+        startup_src,
+        "m_account_switch_task_ptr->set_retry_times(0);",
+        "m_account_switch_task_ptr->set_retry_times(0);\n"
+        "    m_start_up_task_ptr->register_plugin<clue_reciprocity::PlayerIdCapturePlugin>();",
+        startup,
+    )
+
+
+def patch_core_interface(interface):
+    """基建入口仅传递礼尚往来配置，不在首页捕获账号。"""
+    return replace_once(
         interface.read_text(),
-        '#include "Task/Infrast/InfrastReceptionTask.h"',
-        '#include "Task/Infrast/InfrastReceptionTask.h"\n#include "Task/Infrast/Pylinx/ClueReciprocityPlayerStore.h"',
-        interface,
-    )
-    interface_src = replace_once(
-        interface_src,
-        "    m_infrast_begin_task_ptr->register_plugin<ScreenshotTaskPlugin>();",
-        "    m_infrast_begin_task_ptr->register_plugin<ScreenshotTaskPlugin>();\n"
-        "    m_infrast_begin_task_ptr->register_plugin<clue_reciprocity::PlayerIdCapturePlugin>();",
-        interface,
-    )
-    interface_src = replace_once(
-        interface_src,
         "    m_reception_task_ptr->set_send_clue(reception_send_clue);",
         "    m_reception_task_ptr->set_send_clue(reception_send_clue);\n"
         "    m_reception_task_ptr->set_clue_reciprocity_config(\n"
@@ -268,27 +284,28 @@ def plan_core(root):
         '        params.get("reception_clue_reciprocity_epoch", 0LL));',
         interface,
     )
-    return {
-        reception: source[:start] + native_hook + source[end:],
-        header: replace_once(
-            header.read_text(), "protected:\n",
-            "    void set_clue_reciprocity_config(std::string key, std::string client, long long epoch)\n"
-            "    {\n"
-            "        m_clue_reciprocity_key = std::move(key);\n"
-            "        m_clue_reciprocity_client = std::move(client);\n"
-            "        m_clue_reciprocity_epoch = epoch;\n"
-            "    }\n\n"
-            "protected:\n", header,
-        ).replace(
-            "    bool m_receive_message_board",
-            "    std::string m_clue_reciprocity_key;\n"
-            "    std::string m_clue_reciprocity_client;\n"
-            "    long long m_clue_reciprocity_epoch = 0;\n"
-            "    bool m_receive_message_board",
-            1,
-        ),
-        interface: interface_src,
-    }
+
+
+def patch_core_header(header):
+    """为接待室任务增加账号配置及对应存储字段。"""
+    return replace_once(
+        header.read_text(), "protected:\n",
+        "    void set_clue_reciprocity_config(std::string key, std::string client, long long epoch)\n"
+        "    {\n"
+        "        m_clue_reciprocity_key = std::move(key);\n"
+        "        m_clue_reciprocity_client = std::move(client);\n"
+        "        m_clue_reciprocity_epoch = epoch;\n"
+        "    }\n\n"
+        "protected:\n", header,
+    ).replace(
+        "    bool m_receive_message_board",
+        "    std::string m_clue_reciprocity_key;\n"
+        "    std::string m_clue_reciprocity_client;\n"
+        "    long long m_clue_reciprocity_epoch = 0;\n"
+        "    bool m_receive_message_board",
+        1,
+    )
+
 
 
 def install_core(app, abi, library):

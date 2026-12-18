@@ -11,14 +11,13 @@
 #include "Controller/Controller.h"
 #include "Task/AbstractTaskPlugin.h"
 #include "Utils/Logger.hpp"
-#include "Vision/Matcher.h"
 #include "Vision/OCRer.h"
 
 namespace asst::clue_reciprocity
 {
 /**
- * 规则 7：缓存游戏首页左侧识别到的玩家 ID（如 ID:148937471），
- * 按玩家 ID 隔离不同明日方舟账号的礼尚往来数据库，避免多号混淆。
+ * 从登录页识别脱敏手机号（xxx****xxxx 或 xxxx****xxxx），避免首页背景干扰。
+ * 规范化为 <前缀>_<后四位>（如 181_1258），按账号隔离礼尚往来数据库。
  */
 class ClueReciprocityPlayerStore
 {
@@ -51,32 +50,37 @@ public:
         store().erase(inst);
     }
 
-    // 按严格 ID、容错 ID、纯数字顺序识别；每级均先查单词再查拼接串。
-    // 纯数字至少六位，避开博士等级；调用方仍须限定首页博士信息区。
+    // 统一多字节掩码，避免 std::regex 按 UTF-8 字节计算掩码数量。
+    static std::string normalize_phone_mask(std::string text)
+    {
+        for (const std::string mask : { "＊", "×", "·", "•" }) {
+            std::size_t pos = 0;
+            while ((pos = text.find(mask, pos)) != std::string::npos) {
+                text.replace(pos, mask.size(), "*");
+                ++pos;
+            }
+        }
+        return text;
+    }
+
+    // 仅接受脱敏手机号；先查单个 OCR 文本，再拼接被拆开的号码。
     static std::optional<std::string> parse_player_id(const std::vector<TextRect>& words)
     {
-        static const std::regex patterns[] {
-            std::regex(R"(ID[:!：;\s|lI]*([0-9]{6,12}))", std::regex::icase),
-            std::regex(R"(ID[^0-9]{0,12}([0-9]{6,12}))", std::regex::icase),
-            std::regex(R"(([0-9]{6,12}))"),
-        };
+        static const std::regex pattern(R"(([0-9]{3,4})\s*[*＊×xX·•]{2,6}\s*([0-9]{4}))");
         std::string joined;
+        std::smatch match;
         for (const auto& word : words) {
+            const auto text = normalize_phone_mask(word.text);
+            if (std::regex_search(text, match, pattern)) {
+                return match[1].str() + "_" + match[2].str();
+            }
             if (!joined.empty()) {
                 joined.push_back(' ');
             }
-            joined += word.text;
+            joined += text;
         }
-        for (const auto& pattern : patterns) {
-            std::smatch match;
-            for (const auto& word : words) {
-                if (std::regex_search(word.text, match, pattern)) {
-                    return match[1].str();
-                }
-            }
-            if (std::regex_search(joined, match, pattern)) {
-                return match[1].str();
-            }
+        if (std::regex_search(joined, match, pattern)) {
+            return match[1].str() + "_" + match[2].str();
         }
         return std::nullopt;
     }
@@ -86,17 +90,9 @@ public:
         if (!inst || image.empty() || image.cols < WindowWidthDefault || image.rows < WindowHeightDefault) {
             return std::nullopt;
         }
-        // 仅在游戏首页主界面读取左侧玩家 ID，避免在基建/其他界面误识别数字
-        Matcher home_matcher(image);
-        home_matcher.set_log_tracing(false);
-        home_matcher.set_task_info("Home");
-        if (!home_matcher.analyze()) {
-            return std::nullopt;
-        }
-
-        // 1280x720 首页左侧博士信息区（含昵称下方 ID:xxxxxxxxx）
-        const Rect left_hud { 0, 320, 380, 180 };
-        OCRer reader(image, left_hud, inst);
+        // 1280×720 登录页「开始唤醒」下方、底部深色栏上方的账号区。
+        const Rect login_account_roi { 420, 540, 440, 85 };
+        OCRer reader(image, login_account_roi, inst);
         reader.set_log_tracing(false);
         const auto result = reader.analyze();
         if (!result) {
@@ -105,7 +101,7 @@ public:
         const auto player_id = parse_player_id(*result);
         if (player_id) {
             set(inst, *player_id);
-            Log.info("PylinxClueReciprocity", "captured home player_id", *player_id);
+            Log.info("PylinxClueReciprocity", "captured login player_id", *player_id);
         }
         return player_id;
     }
@@ -136,7 +132,9 @@ public:
             return false;
         }
         const std::string& task = details.get("details", "task", "");
-        return task == "InfrastBegin" || task == "Home" || task == "StartAtHome";
+        const auto at = task.rfind('@');
+        const auto base = (at == std::string::npos) ? task : task.substr(at + 1);
+        return base == "StartToWakeUp" || base == "StartToWakeUpOCR" || base == "StartLoginBServer";
     }
 
 protected:
