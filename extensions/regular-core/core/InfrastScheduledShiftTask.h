@@ -42,6 +42,8 @@ public:
 
     struct FiammettaDormStatus
     {
+        // 汇总各宿舍仍在恢复的干员，供候选队列避让。
+        std::map<std::string, int> resting_operators;
         int fiammetta_rest_seconds = 0;
         int preferred_dorm_index = 4;
         int stationed = 0;

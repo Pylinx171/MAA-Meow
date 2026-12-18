@@ -260,6 +260,7 @@ std::vector<std::string> InfrastScheduledShiftTask::swap_candidates(
     return candidate_swapped;
 }
 
+// 扫描真实宿舍恢复时间，同时保留目标与队友的休息证据。
 InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_dorm_status_for_fiammetta(int dorm_count)
 {
     FiammettaDormStatus status;
@@ -282,6 +283,7 @@ InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_d
             status.preferred_dorm_index = i + 1;
         }
         for (const auto& [name, sec] : dorm_rest) {
+            if (sec > 0) status.resting_operators[name] = std::max(status.resting_operators[name], sec);
             if (name.find("菲亚梅塔") != std::string::npos && sec > status.fiammetta_rest_seconds) {
                 status.fiammetta_rest_seconds = sec;
             }

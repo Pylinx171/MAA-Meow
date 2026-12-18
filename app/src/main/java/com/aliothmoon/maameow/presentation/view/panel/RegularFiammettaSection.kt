@@ -2,6 +2,7 @@ package com.aliothmoon.maameow.presentation.view.panel
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.InfrastConfig
 import com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot
@@ -34,7 +36,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** 定期除草「菲亚换心情」独立卡片（开关、双目标选择、下次目标与倒计时/延后状态）。 */
+/** 定期除草「菲亚换心情」独立卡片（开关、四目标选择、下次目标与倒计时/延后状态）。 */
 @Composable
 internal fun RegularFiammettaSection(
     config: InfrastConfig,
@@ -72,7 +74,8 @@ private fun FiammettaStatusFooter(
     fiammettaItems: List<RegularCountdownItem>,
     nowMs: Long,
 ) {
-    val nextTarget = remember(config.regularFiammettaTarget1, config.regularFiammettaTarget2, teamSnap.fiammettaNextIndex) {
+    val nextTarget = remember(config.regularFiammettaTarget1, config.regularFiammettaTarget2,
+        config.regularFiammettaTarget3, config.regularFiammettaTarget4, teamSnap.fiammettaNextIndex) {
         RegularFiammettaPlanner.pickNextTarget(config, teamSnap.fiammettaNextIndex)?.first
     }
     if (!nextTarget.isNullOrBlank()) {
@@ -108,23 +111,25 @@ private fun FiammettaStatusFooter(
     }
 }
 
-/** 空目标展示选择提示，整行按钮提供可见名称。 */
+/** 紧凑槽位显示空值提示，长干员名以单行省略避免撑破网格。 */
 @Composable
 private fun FiammettaTargetSelectorButton(
     label: String,
     value: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val display = value.ifBlank { stringResource(R.string.regular_infrast_fiammetta_pick_hint) }
+    val display = value.ifBlank { stringResource(R.string.regular_infrast_fiammetta_empty_slot) }
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Text(
             text = "$label：$display",
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -183,36 +188,35 @@ private fun SearchableOperatorPickerDialog(
     )
 }
 
-/** 选择弹窗排除另一槽位目标，避免同一干员占用两个交替位置。 */
+/** 选择弹窗排除其他三个槽位，避免重复配置目标。 */
 @Composable
 private fun FiammettaPicker(
     config: InfrastConfig, baseOperators: List<String>, slotToPick: Int?,
     onConfigChange: (InfrastConfig) -> Unit, onDismiss: () -> Unit,
 ) {
-    slotToPick?.let { slot ->
-        val excluded = if (slot == 1) config.regularFiammettaTarget2 else config.regularFiammettaTarget1
-        val candidates = remember(baseOperators, excluded) {
-            baseOperators.filterNot { it == excluded }
-        }
-        SearchableOperatorPickerDialog(
-            title = stringResource(
-                if (slot == 1) R.string.regular_infrast_fiammetta_target1 else R.string.regular_infrast_fiammetta_target2
-            ),
-            candidates = candidates,
-            onSelect = { chosen ->
-                onConfigChange(
-                    if (slot == 1) config.copy(regularFiammettaTarget1 = chosen)
-                    else config.copy(regularFiammettaTarget2 = chosen)
-                )
-                onDismiss()
-            },
-            onDismiss = onDismiss,
-        )
-    }
-
+    val slot = slotToPick?.takeIf { it in 1..4 } ?: return
+    val targets = listOf(config.regularFiammettaTarget1, config.regularFiammettaTarget2,
+        config.regularFiammettaTarget3, config.regularFiammettaTarget4)
+    val excluded = targets.filterIndexed { index, _ -> index != slot - 1 }.map { it.trim() }
+    val candidates = remember(baseOperators, excluded) { baseOperators.filterNot { it.trim() in excluded } }
+    val titles = listOf(R.string.regular_infrast_fiammetta_target1, R.string.regular_infrast_fiammetta_target2,
+        R.string.regular_infrast_fiammetta_target3, R.string.regular_infrast_fiammetta_target4)
+    SearchableOperatorPickerDialog(
+        title = stringResource(titles[slot - 1]), candidates = candidates,
+        onSelect = { chosen ->
+            onConfigChange(when (slot) {
+                1 -> config.copy(regularFiammettaTarget1 = chosen)
+                2 -> config.copy(regularFiammettaTarget2 = chosen)
+                3 -> config.copy(regularFiammettaTarget3 = chosen)
+                else -> config.copy(regularFiammettaTarget4 = chosen)
+            })
+            onDismiss()
+        },
+        onDismiss = onDismiss,
+    )
 }
 
-/** 双目标与冷却状态分别展示；锁定时可查看但不能重新选择。 */
+/** 四目标与冷却状态分别展示；锁定时可查看但不能重新选择。 */
 @Composable
 private fun FiammettaTargets(
     config: InfrastConfig, teamSnap: InfrastTeamSnapshot, baseOperators: List<String>, locked: Boolean,
@@ -226,18 +230,21 @@ private fun FiammettaTargets(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                FiammettaTargetSelectorButton(
-                    label = stringResource(R.string.regular_infrast_fiammetta_target1),
-                    value = config.regularFiammettaTarget1,
-                    enabled = !locked,
-                    onClick = { onPick(1) },
-                )
-                FiammettaTargetSelectorButton(
-                    label = stringResource(R.string.regular_infrast_fiammetta_target2),
-                    value = config.regularFiammettaTarget2,
-                    enabled = !locked,
-                    onClick = { onPick(2) },
-                )
+                val targets = listOf(config.regularFiammettaTarget1, config.regularFiammettaTarget2,
+                    config.regularFiammettaTarget3, config.regularFiammettaTarget4)
+                val labels = listOf(R.string.regular_infrast_fiammetta_slot1, R.string.regular_infrast_fiammetta_slot2,
+                    R.string.regular_infrast_fiammetta_slot3, R.string.regular_infrast_fiammetta_slot4)
+                repeat(2) { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(2) { col ->
+                            val index = row * 2 + col
+                            FiammettaTargetSelectorButton(
+                                label = stringResource(labels[index]), value = targets[index], enabled = !locked,
+                                onClick = { onPick(index + 1) }, modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
             FiammettaStatusFooter(config, teamSnap, fiammettaItems, nowMs)
         }

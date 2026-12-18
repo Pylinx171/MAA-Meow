@@ -192,20 +192,29 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         val repo = ctx.infrastTeamRepository ?: return emptyList()
         val snap = repo.snapshotOf(ctx.profileId)
         val picked = RegularFiammettaPlanner.pickNextTarget(config, snap.fiammettaNextIndex) ?: return emptyList()
-        val targetRoom = RegularFiammettaPlanner.resolveTargetRoomAndQueue(picked.first, snap)
+        val candidates = RegularFiammettaPlanner.orderedCandidates(config, snap.fiammettaNextIndex).map { op ->
+            buildJsonObject {
+                put("target_operator", op)
+                RegularFiammettaPlanner.resolveTargetRoomAndQueue(op, snap)?.let { room ->
+                    put("target_room", buildJsonObject {
+                        put("room_key", room.roomKey)
+                        put("display_name", room.displayName)
+                        put("primary_queue", room.primaryQueue)
+                        put("secondary_queue", room.secondaryQueue)
+                    })
+                }
+                put("team_ops", buildJsonArray {
+                    RegularFiammettaPlanner.resolveTargetTeamOperators(op, snap).forEach { add(JsonPrimitive(it)) }
+                })
+            }
+        }
         val paramsJson = buildJsonObject {
             put("scheduled_shift_mode", "fiammetta_swap")
             put("dorm_count", snap.dormCount.coerceIn(1, 4))
             put("target_operator", picked.first)
             put("facility", buildJsonArray { })
-            if (targetRoom != null) {
-                put("target_room", buildJsonObject {
-                    put("room_key", targetRoom.roomKey)
-                    put("display_name", targetRoom.displayName)
-                    put("primary_queue", targetRoom.primaryQueue)
-                    put("secondary_queue", targetRoom.secondaryQueue)
-                })
-            }
+            candidates.first()["target_room"]?.let { put("target_room", it) }
+            put("candidates", buildJsonArray { candidates.forEach { add(it) } })
         }
         android.util.Log.i("RegularWeeding", "build Infrast fiammetta_swap target=${picked.first}")
         return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))

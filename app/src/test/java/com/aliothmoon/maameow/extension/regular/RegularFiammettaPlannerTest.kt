@@ -259,4 +259,23 @@ class RegularFiammettaPlannerTest {
     }
 
 
+    /** 四槽清理、负游标轮转与级联成功后的游标均只依赖配置。 */
+    @Test fun fourSlotsRotateAndAdvanceAfterSkippedTarget() {
+        val cfg = InfrastConfig(regularFiammettaTarget1 = " 德克萨斯 ", regularFiammettaTarget2 = "九色鹿",
+            regularFiammettaTarget3 = "海沫", regularFiammettaTarget4 = "但书")
+        for (count in 1..4) {
+            val partial = cfg.copy(regularFiammettaTarget2 = if (count >= 2) "九色鹿" else " ",
+                regularFiammettaTarget3 = if (count >= 3) "海沫" else "", regularFiammettaTarget4 = if (count == 4) "但书" else "德克萨斯")
+            assertEquals(count, RegularFiammettaPlanner.configuredTargets(partial).size)
+        }
+        assertEquals(listOf("但书", "德克萨斯", "九色鹿", "海沫"), RegularFiammettaPlanner.orderedCandidates(cfg, -1))
+        assertEquals(2, RegularFiammettaPlanner.advanceIndexAfterSwap(cfg, "C九色鹿", 0))
+        assertEquals(1, RegularFiammettaPlanner.advanceIndexAfterSwap(cfg, "未知", 0))
+        assertEquals(0, RegularFiammettaPlanner.advanceIndexAfterSwap(cfg, "但书", 1))
+        assertTrue(RegularFiammettaPlanner.orderedCandidates(InfrastConfig(), 3).isEmpty())
+        assertEquals(7, RegularFiammettaPlanner.advanceIndexAfterSwap(InfrastConfig(), "未知", 7))
+        assertEquals(listOf("但书"), RegularFiammettaPlanner.resolveTargetTeamOperators("德克萨斯", teamSnap))
+        assertTrue(RegularFiammettaPlanner.resolveTargetTeamOperators("未知", teamSnap).isEmpty())
+    }
+
 }

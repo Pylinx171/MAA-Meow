@@ -3264,9 +3264,16 @@
     <string name="regular_infrast_fiammetta_next_target">다음 컨디션 교환 대상: %s</string>
     <string name="regular_infrast_fiammetta_deferred">다음 교대 임박으로 1군 복귀 후로 연기됨</string>
     <string name="regular_infrast_fiammetta_recover_eta">숙소 완충 예상: %1$s (%2$s)</string>
-    <string name="regular_infrast_fiammetta_desc">교대 복귀 후 선택한 인프라 오퍼레이터 2명을 번갈아 회복하고 복귀시키며 다음 교대 시간을 피합니다.</string>
+    <string name="regular_infrast_fiammetta_desc">교대 복귀 후 선택한 인프라 오퍼레이터 최대 4명을 번갈아 회복하고 복귀시키며 다음 교대 시간을 피합니다.</string>
     <string name="regular_infrast_fiammetta_target1">대상 오퍼레이터 1</string>
     <string name="regular_infrast_fiammetta_target2">대상 오퍼레이터 2 (선택)</string>
+    <string name="regular_infrast_fiammetta_target3">대상 오퍼레이터 3</string>
+    <string name="regular_infrast_fiammetta_target4">대상 오퍼레이터 4</string>
+    <string name="regular_infrast_fiammetta_slot1">대상 1</string>
+    <string name="regular_infrast_fiammetta_slot2">대상 2</string>
+    <string name="regular_infrast_fiammetta_slot3">대상 3</string>
+    <string name="regular_infrast_fiammetta_slot4">대상 4</string>
+    <string name="regular_infrast_fiammetta_empty_slot">미설정</string>
     <string name="regular_infrast_fiammetta_pick_hint">인프라 오퍼레이터 선택</string>
     <string name="regular_infrast_fiammetta_search_hint">이름 키워드로 검색</string>
     <string name="regular_infrast_fiammetta_clear">비우기</string>

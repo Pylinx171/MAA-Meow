@@ -5,6 +5,7 @@ import com.aliothmoon.maameow.data.model.InfrastConfig
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
 import io.mockk.Called
+import io.mockk.coVerify
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -53,4 +54,21 @@ class RegularInfrastCallbackHandlerTest {
         }
         assertTrue(state.values.all { it.actionType == "SECONDARY_SHIFT" })
     }
+    /** 全部目标休息时预约最早解锁时间，不把目标休息误记为菲亚恢复。 */
+    @Test fun restingTargetsScheduleOrDeferWithoutFiammettaRecovery() = runTest {
+        every { repo.snapshotOf("regular") } returns InfrastTeamSnapshot()
+        for (seconds in listOf(600, 0, 86400)) {
+            val cfg = InfrastConfig(regularFiammettaEnabled = true, regularFiammettaTarget1 = "德克萨斯",
+                regularShiftEnabled = seconds == 86400)
+            val expected = RegularFiammettaPlanner.computeNextFiammettaTriggerMs(now, if (seconds > 0) seconds else 1800, cfg)
+            val details = JSONObject().apply {
+                put("status", "targets_resting"); put("target_operator", "德克萨斯"); put("fiammetta_rest_seconds", seconds)
+            }
+            handler.handle("RegularFiammettaSwapResult", details, RegularCallbackRouter.Session("regular", true, cfg))
+            verify { repo.updateFiammettaStatus(0L, expected == null, "regular") }
+            coVerify { store.replaceModuleActionItems(RegularCountdownModule.INFRAST, "FIAMMETTA_SWAP",
+                match { items -> if (expected == null) items.isEmpty() else items.single().triggerAtMs == expected }, "regular") }
+        }
+    }
+
 }

@@ -10,7 +10,7 @@ import java.time.ZoneId
 /**
  * 定期除草「菲亚换心情」纯确定性排班与调度计算器：
  * 1. 基于干员箱（OperBox）判断玩家是否拥有菲亚梅塔并清洗基建 OCR 干员名；
- * 2. 支持 1~2 名基建干员 A → B 交替轮换并定位其所属设施回岗队列；
+ * 2. 支持 1~4 名基建干员依次轮换并定位其所属设施回岗队列；
  * 3. 动态计算菲亚梅塔恢复后的下次触发时间，并避开次日定时换班前 10 分钟窗口。
  */
 object RegularFiammettaPlanner {
@@ -52,34 +52,64 @@ object RegularFiammettaPlanner {
         return matched ?: cleaned
     }
 
-    /** 按 A → B 交替选取本轮目标干员及下一轮游标。 */
+    /** 清理四个槽位并保持配置顺序去重。 */
+    fun configuredTargets(cfg: InfrastConfig): List<String> =
+        listOf(cfg.regularFiammettaTarget1, cfg.regularFiammettaTarget2,
+            cfg.regularFiammettaTarget3, cfg.regularFiammettaTarget4)
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /** 从当前游标开始循环列出全部候选，供核心逐个尝试。 */
+    fun orderedCandidates(cfg: InfrastConfig, nextIndex: Int): List<String> {
+        val targets = configuredTargets(cfg)
+        if (targets.isEmpty()) return emptyList()
+        val safeIdx = ((nextIndex % targets.size) + targets.size) % targets.size
+        return targets.drop(safeIdx) + targets.take(safeIdx)
+    }
+
+    /** 按配置顺序选取本轮目标及下一轮游标。 */
     fun pickNextTarget(cfg: InfrastConfig, nextIndex: Int): Pair<String, Int>? {
-        val targets = listOf(cfg.regularFiammettaTarget1, cfg.regularFiammettaTarget2)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
+        val targets = configuredTargets(cfg)
         if (targets.isEmpty()) return null
         val safeIdx = ((nextIndex % targets.size) + targets.size) % targets.size
-        val nextIdx = (safeIdx + 1) % targets.size
-        return targets[safeIdx] to nextIdx
+        return targets[safeIdx] to (safeIdx + 1) % targets.size
+    }
+
+    /** 按实际成功干员推进游标，跳过休息候选时也不会重复成功目标。 */
+    fun advanceIndexAfterSwap(cfg: InfrastConfig, swappedOperator: String, fallbackNextIndex: Int): Int {
+        val targets = configuredTargets(cfg)
+        val cleaned = RegularInfrastShiftPlanner.cleanName(swappedOperator)
+        val idx = targets.indexOfFirst { it == cleaned || matchesOperator(cleaned, it) }
+        return if (idx >= 0) (idx + 1) % targets.size
+        else pickNextTarget(cfg, fallbackNextIndex)?.second ?: fallbackNextIndex
     }
 
     /** 根据选中干员定位其所属基建房间与优先回岗队列。 */
     fun resolveTargetRoomAndQueue(operatorName: String, teamSnap: InfrastTeamSnapshot): ShiftTarget? {
+        val (room, team) = findMatchedRoomAndTeam(operatorName, teamSnap) ?: return null
+        val sel = teamSnap.selections[room.roomKey] ?: InfrastRoomSelection(primaryQueueIndex = team.queueIndex)
+        val sec = RegularInfrastShiftPlanner.resolveSecondaryQueue(room, sel)
+        return ShiftTarget(room.roomKey, room.displayName, team.queueIndex, sec)
+    }
+
+    /** 返回同一优先队列的队友，用于宿舍休息阻挡判断，排除目标自身。 */
+    fun resolveTargetTeamOperators(operatorName: String, teamSnap: InfrastTeamSnapshot): List<String> {
+        val team = findMatchedRoomAndTeam(operatorName, teamSnap)?.second ?: return emptyList()
+        val target = RegularInfrastShiftPlanner.cleanName(operatorName)
+        return team.operators.map(RegularInfrastShiftPlanner::cleanName)
+            .filter { it.isNotEmpty() && !matchesOperator(it, target) }.distinct()
+    }
+
+    /** 房间与队友必须使用同一次匹配，优先检查选中的主队。 */
+    private fun findMatchedRoomAndTeam(
+        operatorName: String, teamSnap: InfrastTeamSnapshot,
+    ): Pair<InfrastRoomTeams, InfrastTeamRecord>? {
         val target = RegularInfrastShiftPlanner.cleanName(operatorName)
         if (target.isEmpty()) return null
         for (room in teamSnap.rooms) {
-            val sel = teamSnap.selections[room.roomKey]
-            val preferredTeam = sel?.primaryQueueIndex?.takeIf { it > 0 }
-                ?.let { idx -> room.teams.firstOrNull { it.queueIndex == idx } }
-            val matchedTeam = listOfNotNull(preferredTeam).plus(room.teams).firstOrNull { team ->
-                team.operators.any { op -> matchesOperator(op, target) }
-            } ?: continue
-            val sec = RegularInfrastShiftPlanner.resolveSecondaryQueue(
-                room,
-                sel ?: InfrastRoomSelection(primaryQueueIndex = matchedTeam.queueIndex),
-            )
-            return ShiftTarget(room.roomKey, room.displayName, matchedTeam.queueIndex, sec)
+            val preferred = teamSnap.selections[room.roomKey]?.primaryQueueIndex
+            val team = room.teams.sortedBy { if (it.queueIndex == preferred) 0 else 1 }
+                .firstOrNull { it.operators.any { op -> matchesOperator(op, target) } } ?: continue
+            return room to team
         }
         return null
     }

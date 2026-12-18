@@ -264,6 +264,12 @@ data class InfrastConfig(
     /** 定期除草：菲亚梅塔交替换心情目标干员 2 */
     val regularFiammettaTarget2: String = "",
 
+    /** 菲亚换心情第三目标干员（可选）。 */
+    val regularFiammettaTarget3: String = "",
+
+    /** 菲亚换心情第四目标干员（可选）。 */
+    val regularFiammettaTarget4: String = "",
+
     // ============ 定期除草专用：礼尚往来配置 ============
 
     /** 定期除草：是否开启会客室礼尚往来 */

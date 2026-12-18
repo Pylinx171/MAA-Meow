@@ -282,7 +282,7 @@ class RegularInfrastCallbackHandler(
             append("二队换班完成：已轮换 $swapped 个非主力基建", LogLevel.INFO)
         }
 
-        /** 处理菲亚换心情回调：成功则推进 A↔B 轮换并按恢复时间避开次日换班，未满心情则顺延。 */
+        /** 处理菲亚换心情回调：成功则按实际目标推进轮换并按恢复时间避开次日换班，未满心情则顺延。 */
         private suspend fun handleRegularFiammettaSwapResult(subDetails: JSONObject?) {
             val cfg = session.config ?: return
             if (!cfg.regularFiammettaEnabled) return
@@ -295,14 +295,18 @@ class RegularInfrastCallbackHandler(
             var nextIndex = snap.fiammettaNextIndex
             if (status == "swapped") {
                 nextIndex = RegularFiammettaPlanner
-                    .pickNextTarget(cfg, snap.fiammettaNextIndex)?.second ?: snap.fiammettaNextIndex
+                    .advanceIndexAfterSwap(cfg, targetOp, snap.fiammettaNextIndex)
                 repo.updateFiammettaNextIndex(nextIndex, session.profileId)
             }
             val nextTargetName = RegularFiammettaPlanner
                 .pickNextTarget(cfg, nextIndex)?.first ?: targetOp
-            val nextTrigger = RegularFiammettaPlanner
-                .computeNextFiammettaTriggerMs(now, if (status == "not_found" || status == "dorm_full") 1800 else restSec, cfg)
-            val recoverAtMs = if (restSec > 0) now + restSec * 1000L else 0L
+            val retrySec = when (status) {
+                "not_found", "dorm_full" -> 1800
+                "targets_resting" -> if (restSec > 0) restSec else 1800
+                else -> restSec
+            }
+            val nextTrigger = RegularFiammettaPlanner.computeNextFiammettaTriggerMs(now, retrySec, cfg)
+            val recoverAtMs = if (status != "targets_resting" && restSec > 0) now + restSec * 1000L else 0L
             repo.updateFiammettaStatus(recoverAtMs, deferred = nextTrigger == null, profileId = session.profileId)
             val items = nextTrigger?.let {
                 listOf(RegularFiammettaPlanner.buildCountdownItem(it, now, nextTargetName))
@@ -315,6 +319,8 @@ class RegularInfrastCallbackHandler(
                 status == "swapped" -> "菲亚换心情完成（$targetOp），恢复时间临近次日换班，已延后至换回后"
                 status == "dorm_full" && nextTrigger != null -> "宿舍全员休息中暂无空位，已预约 30 分钟后重试"
                 status == "dorm_full" -> "宿舍全员休息且恢复临近次日换班，已延后至换回后"
+                status == "targets_resting" && nextTrigger != null -> "目标或队友仍在宿舍休息，已预约最早可用候选恢复后重试"
+                status == "targets_resting" -> "目标或队友仍在宿舍休息且临近次日换班，已延后至换回后"
                 status == "resting" && nextTrigger != null -> "菲亚梅塔仍在宿舍休息，已顺延至恢复后继续换心情"
                 status == "resting" -> "菲亚梅塔仍在宿舍休息且恢复临近次日换班，已延后至换回后"
                 else -> "未找到菲亚梅塔或目标干员（$targetOp），已预约稍后重试"

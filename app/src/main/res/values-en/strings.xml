@@ -3208,9 +3208,16 @@
     <string name="regular_infrast_fiammetta_next_target">Next mood swap target: %s</string>
     <string name="regular_infrast_fiammetta_deferred">Deferred until primary team shifts back (near next shift)</string>
     <string name="regular_infrast_fiammetta_recover_eta">Est. dorm full recovery: %1$s (%2$s)</string>
-    <string name="regular_infrast_fiammetta_desc">Alternate Fiammetta with up to 2 base operators after shift-back, return them to work, and refill dorms while avoiding next shift.</string>
+    <string name="regular_infrast_fiammetta_desc">Alternate Fiammetta with up to 4 base operators after shift-back, return them to work, and refill dorms while avoiding next shift.</string>
     <string name="regular_infrast_fiammetta_target1">Target Operator 1</string>
     <string name="regular_infrast_fiammetta_target2">Target Operator 2 (Optional)</string>
+    <string name="regular_infrast_fiammetta_target3">Target Operator 3</string>
+    <string name="regular_infrast_fiammetta_target4">Target Operator 4</string>
+    <string name="regular_infrast_fiammetta_slot1">Target 1</string>
+    <string name="regular_infrast_fiammetta_slot2">Target 2</string>
+    <string name="regular_infrast_fiammetta_slot3">Target 3</string>
+    <string name="regular_infrast_fiammetta_slot4">Target 4</string>
+    <string name="regular_infrast_fiammetta_empty_slot">Unset</string>
     <string name="regular_infrast_fiammetta_pick_hint">Tap to select base operator</string>
     <string name="regular_infrast_fiammetta_search_hint">Search operator by keyword</string>
     <string name="regular_infrast_fiammetta_clear">Clear</string>

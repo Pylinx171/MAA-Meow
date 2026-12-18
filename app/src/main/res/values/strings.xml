@@ -3266,9 +3266,16 @@
     <string name="regular_infrast_fiammetta_next_target">下次换心情目标：%s</string>
     <string name="regular_infrast_fiammetta_deferred">已延后至换班换回后触发（临近次日换班）</string>
     <string name="regular_infrast_fiammetta_recover_eta">预计宿舍回满：%1$s（%2$s）</string>
-    <string name="regular_infrast_fiammetta_desc">在换回一队后或独立循环期间，用菲亚梅塔与所选基建干员交替恢复心情（自动避开换班时间并补满宿舍）。</string>
+    <string name="regular_infrast_fiammetta_desc">在换回一队后或独立循环期间，用菲亚梅塔与最多 4 名所选基建干员轮流恢复心情（自动避开换班时间并补满宿舍）。</string>
     <string name="regular_infrast_fiammetta_target1">目标干员 1</string>
     <string name="regular_infrast_fiammetta_target2">目标干员 2（可选）</string>
+    <string name="regular_infrast_fiammetta_target3">目标干员 3</string>
+    <string name="regular_infrast_fiammetta_target4">目标干员 4</string>
+    <string name="regular_infrast_fiammetta_slot1">目标 1</string>
+    <string name="regular_infrast_fiammetta_slot2">目标 2</string>
+    <string name="regular_infrast_fiammetta_slot3">目标 3</string>
+    <string name="regular_infrast_fiammetta_slot4">目标 4</string>
+    <string name="regular_infrast_fiammetta_empty_slot">未设置</string>
     <string name="regular_infrast_fiammetta_pick_hint">点击选择基建干员</string>
     <string name="regular_infrast_fiammetta_search_hint">输入干员名字关键字搜索</string>
     <string name="regular_infrast_fiammetta_clear">清空</string>
