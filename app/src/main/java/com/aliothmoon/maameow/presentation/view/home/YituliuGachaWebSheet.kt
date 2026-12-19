@@ -50,7 +50,7 @@ fun YituliuGachaInlinePanel(
     val inputFocusManager = rememberUpdatedState(LocalInputFocusManager.current)
     val latestSummary = rememberUpdatedState(onSummary)
     val webView = remember(context) { WebView(context) }
-    val bridge = remember(webView) { MaaGachaBridge(webView) { pool, summary -> latestSummary.value(pool, summary) } }
+    val bridge: MaaGachaBridge = remember(webView) { MaaGachaBridge(webView) { pool, summary -> latestSummary.value(pool, summary) } }
     DisposableEffect(webView) {
         onDispose {
             bridge.active = false
@@ -86,7 +86,7 @@ fun YituliuGachaInlinePanel(
                         }
                         false
                     }
-                    addJavascriptInterface(bridge, "MaaGachaBridge")
+                    bridge.registerTo(this)
                     webViewClient = GachaWebClient(counts, bridge)
                     loadUrl(GACHA_URL)
                 }
@@ -116,6 +116,11 @@ private class MaaGachaBridge(
 ) {
     // 主线程置为失效后，旧网页的已排队回调不再写回资产。
     var active = true
+
+    /** 由具象桥接类型直接注册，避免 Lint 将 Compose remember 泛型误判为缺失 @JavascriptInterface。 */
+    fun registerTo(webView: WebView) {
+        webView.addJavascriptInterface(this, "MaaGachaBridge")
+    }
 
     // Release 混淆保留网页按名称调用的方法。
     @Keep
