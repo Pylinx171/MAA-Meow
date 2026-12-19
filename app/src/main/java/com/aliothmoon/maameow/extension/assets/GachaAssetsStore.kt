@@ -1,5 +1,7 @@
 package com.aliothmoon.maameow.extension.assets
 
+import com.alibaba.fastjson2.JSON
+import com.alibaba.fastjson2.JSONObject
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -52,6 +54,20 @@ fun resolveEffectiveCounts(snap: GachaAssetsSnapshot, depot: DepotSnapshot): Eff
         ticket("7003", snap.manualSingleTicket, snap.ocrSingleTicket),
         ticket("7004", snap.manualTenTicket, snap.ocrTenTicket))
 }
+
+/** 只有内核确认弹框精确读数时才更新货币，拒绝缺项、非整数和溢出值。 */
+fun parseDepotExactCurrency(details: JSONObject?): Pair<Int, Int>? = runCatching {
+    if (details?.getBooleanValue("orundum_exact") != true) return null
+    val obj = JSON.parseObject(details.getString("data")) ?: return null
+    val raw = obj["4003"]
+    if (raw !is Byte && raw !is Short && raw !is Int && raw !is Long &&
+        raw !is java.math.BigInteger) return null
+    if (raw.toString().toIntOrNull() == null) return null
+    val orundum = obj.getIntValue("4003", -1)
+    if (orundum < 0) return null
+    val originium = obj.getIntValue("4002", 0).coerceAtLeast(0)
+    orundum to originium
+}.getOrNull()
 
 /** 本地只估算当前库存，不替代一图流包含未来收入与支出的预算。 */
 fun estimateLocalDraws(counts: EffectiveGachaCounts): Int =

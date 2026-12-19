@@ -20,7 +20,7 @@ import com.aliothmoon.maameow.maa.CallbackLogPolicy
 import com.aliothmoon.maameow.domain.service.FrameSnapshotter
 import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
 import com.aliothmoon.maameow.extension.assets.DepotTicketOcr
-import com.aliothmoon.maameow.extension.assets.MainScreenCurrencyOcr
+import com.aliothmoon.maameow.extension.assets.parseDepotExactCurrency
 import kotlinx.coroutines.*
 import timber.log.Timber
 
@@ -112,24 +112,14 @@ class MaaCallbackDispatcher(
         details?.let { taskChainHandler.onTaskChainStart(it) }
     }
 
+    /** 收尾只保留通知截图，货币由仓库弹框回调更新。 */
     private fun handleAllTasksCompleted() {
         val stopping = stateHolder.currentRunState() == MaaExecutionState.STOPPING
         var screenshot: NotificationImage? = null
         if (!stopping) {
             // 必须赶在 IDLE 之前：IDLE 一到 TaskEndRegistry 就会关游戏、息屏
             screenshot = notificationCenter.captureCompletionScreenshot()
-            val ocrFrameBytes = runCatching { screenshot?.bytes ?: frameSnapshotter?.captureJpeg() }
-                .onFailure { Timber.w(it, "货币识别抓帧失败") }.getOrNull()
-            // 空闲收尾可能清除执行档案，必须在启动异步识别前同步保存归属。
-            val ocrProfileId = TaskChainState.executionState?.profileId?.value
             stateHolder.reportRunState(MaaExecutionState.IDLE)
-            if (ocrFrameBytes != null && gachaAssetsStore != null) ocrScope.launch {
-                try {
-                    val result = MainScreenCurrencyOcr.recognize(ocrFrameBytes) ?: return@launch
-                    gachaAssetsStore.updateCurrencyFromOcr(profileId = ocrProfileId, orundum = result.orundum, originium = result.originium)
-                    Timber.i("静默货币识别：合成玉=%d，源石=%d", result.orundum, result.originium)
-                } catch (e: Exception) { Timber.w(e, "静默货币识别失败") }
-            }
         }
         // 不依赖 details：全部完成的收尾（清运行时登记、写总结、发通知）
         // 不该因为这一条回调的 JSON 解析失败而被整个跳过
@@ -187,6 +177,7 @@ class MaaCallbackDispatcher(
         details?.let { subTaskHandler.onSubTaskCompleted(it) }
     }
 
+    /** 仓库完成时先保存档案并更新精确货币，再分发任务收尾。 */
     private fun handleSubTaskExtraInfo(details: JSONObject?) {
         // 必须在同步分发收尾前抓帧及确定档案，防止任务切页或切档污染识别。
         if (details?.getString("taskchain") == "Depot" &&
@@ -194,6 +185,13 @@ class MaaCallbackDispatcher(
             val frameBytes = runCatching { frameSnapshotter?.captureJpeg() }
                 .onFailure { Timber.w(it, "仓库票券抓帧失败") }.getOrNull()
             val ocrProfileId = TaskChainState.executionState?.profileId?.value
+            // 货币直接采用内核弹框读数，与票券抓帧是否成功无关。
+            val subDetails = details.getJSONObject("details")
+            parseDepotExactCurrency(subDetails)?.let { (orundum, originium) ->
+                gachaAssetsStore?.updateCurrencyFromOcr(
+                    profileId = ocrProfileId, orundum = orundum, originium = originium)
+                Timber.i("仓库精确货币识别：合成玉=%d，源石=%d", orundum, originium)
+            }
             if (frameBytes != null && gachaAssetsStore != null) ocrScope.launch {
                 runCatching {
                     val result = DepotTicketOcr.recognize(frameBytes) ?: return@launch

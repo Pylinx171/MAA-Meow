@@ -1152,3 +1152,133 @@
  
      // Do not report tags from these slot. Already reported, or we can not make sure whether it has been reported.
      // e.g. those that were already empty (*Recruit Now*) when we open the recruit page, because
+--- a/src/MaaCore/Task/Miscellaneous/DepotRecognitionTask.h
++++ b/src/MaaCore/Task/Miscellaneous/DepotRecognitionTask.h
+@@ -1,12 +1,14 @@
+ #pragma once
+ #include "Task/AbstractTask.h"
+
++#include <optional>
+ #include <unordered_map>
+
+ #include "Vision/Miscellaneous/DepotImageAnalyzer.h"
+
+ namespace asst
+ {
++// 仓库识别保留基础库存，并通过物品详情弹框补全精确合成玉。
+ class DepotRecognitionTask : public AbstractTask
+ {
+ public:
+@@ -23,5 +25,10 @@
+     void swipe();
+     std::unordered_map<std::string, ItemInfo> m_all_items;
+     bool m_invalid_templates = false;
++
++private:
++    // 精确标记只对本次运行有效，避免失败时复用旧读数。
++    bool m_orundum_exact = false;
++    std::optional<int> read_exact_orundum_from_popup(const Rect& orundum_rect);
+ };
+ }
+--- a/src/MaaCore/Task/Miscellaneous/DepotRecognitionTask.cpp
++++ b/src/MaaCore/Task/Miscellaneous/DepotRecognitionTask.cpp
+@@ -1,5 +1,6 @@
+ #include "DepotRecognitionTask.h"
+
++#include <algorithm>
+ #include <future>
+
+ #include <meojson/json.hpp>
+@@ -10,12 +11,15 @@
+ #include "Task/ProcessTask.h"
+ #include "Utils/Logger.hpp"
+ #include "Vision/Matcher.h"
++#include "Vision/OCRer.h"
+ #include "Vision/Miscellaneous/DepotImageAnalyzer.h"
+
+ bool asst::DepotRecognitionTask::_run()
+ {
+     LogTraceFunction;
+
++    // 每次运行重新确认弹框读数，失败时保留基础识别结果。
++    m_orundum_exact = false;
+     m_invalid_templates = false;
+     bool ret = swipe_and_analyze();
+
+@@ -62,9 +66,59 @@
+         m_all_items.emplace(item_id, item_info);
+     }
+
++    // 图标来自本次基础识别，只有精确读数成功才覆盖缩略数量。
++    const auto it = result.find("4003");
++    if (it != result.end() && it->second.rect.width > 0 && it->second.rect.height > 0) {
++        if (const auto exact = read_exact_orundum_from_popup(it->second.rect)) {
++            m_all_items["4003"].quantity = *exact;
++            m_orundum_exact = true;
++            Log.info("Depot exact orundum:", *exact);
++        }
++    }
++
+     DepotImageAnalyzer::clear_cached_templates();
+     callback_analyze_result(false);
+     return true;
++}
++
++// 固定区域来自 K60 的 1280x720 实测；无论识别结果如何都关闭详情弹框。
++std::optional<int> asst::DepotRecognitionTask::read_exact_orundum_from_popup(const Rect& orundum_rect)
++{
++    std::optional<int> exact;
++    ctrler()->click(orundum_rect);
++    sleep(500);
++    try {
++        const cv::Mat popup_img = ctrler()->get_image();
++        OCRer reader(popup_img, Rect { 850, 155, 270, 75 }, inst());
++        reader.set_log_tracing(false);
++        if (auto result = reader.analyze()) {
++            // 按横坐标拼接拆分的数字片段，过滤库存文字、分隔符与空格。
++            std::sort(result->begin(), result->end(), [](const auto& lhs, const auto& rhs) {
++                return lhs.rect.x < rhs.rect.x;
++            });
++            std::string digits;
++            for (const auto& text : *result) {
++                for (const char ch : text.text) {
++                    if (ch >= '0' && ch <= '9') {
++                        digits += ch;
++                    }
++                }
++            }
++            // 最多七位，避免转换溢出且限定在 0..9999999。
++            if (!digits.empty() && digits.size() <= 7) {
++                exact = std::stoi(digits);
++            }
++        }
++    }
++    catch (const std::exception& e) {
++        Log.warn("Depot exact orundum OCR failed:", e.what());
++    }
++    catch (...) {
++        Log.warn("Depot exact orundum OCR failed");
++    }
++    ctrler()->click(Rect { 620, 660, 40, 20 });
++    sleep(400);
++    return exact;
+ }
+
+ bool asst::DepotRecognitionTask::swipe_and_analyze()
+@@ -122,7 +176,7 @@
+     json::value info = basic_info_with_what("DepotInfo");
+     auto& details = info["details"];
+
+-    // 简化格式：只保留 done 和 data
++    // 简化格式：完成状态、库存数据与精确货币标记
+     // data 为 {"itemId": count} 格式
+     json::object data_obj;
+     for (const auto& [item_id, item_info] : m_all_items) {
+@@ -130,6 +184,7 @@
+     }
+
+     details["done"] = done;
++    details["orundum_exact"] = m_orundum_exact;
+     details["data"] = data_obj.to_string();
+
+     callback(AsstMsg::SubTaskExtraInfo, info);

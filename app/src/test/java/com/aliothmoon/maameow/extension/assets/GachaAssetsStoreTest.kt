@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import javax.imageio.ImageIO
+import com.alibaba.fastjson2.JSONObject
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,6 +26,24 @@ import org.junit.Test
 
 /** 仅验证确定性合并和计算；网页真实加载与桥接仍需真机验收。 */
 class GachaAssetsStoreTest {
+    /** 精确标记与整数库存必须同时有效，缺省源石按零处理。 */
+    @Test
+    fun depotExactCurrencyRequiresValidExactPayload() {
+        fun details(exact: Boolean, data: String) = JSONObject().apply {
+            put("orundum_exact", exact)
+            put("data", data)
+        }
+        assertEquals(210310 to 1525, parseDepotExactCurrency(details(true, """{"4003":210310,"4002":1525}""")))
+        assertEquals(0 to 0, parseDepotExactCurrency(details(true, """{"4003":0}""")))
+        assertEquals(12 to 0, parseDepotExactCurrency(details(true, """{"4003":12,"4002":-1}""")))
+        assertNull(parseDepotExactCurrency(details(false, """{"4003":210310}""")))
+        assertNull(parseDepotExactCurrency(null))
+        for (data in listOf("invalid", "[]", "{}", """{"4003":-1}""", """{"4003":1.5}""",
+            """{"4003":null}""", """{"4003":2147483648}""", """{"4003":"12"}""")) {
+            assertNull(data, parseDepotExactCurrency(details(true, data)))
+        }
+    }
+
     @Test
     fun estimateFloorsEachCurrencyBeforeCombining() {
         assertEquals(0, estimateLocalDraws(EffectiveGachaCounts(0, 0, 0, 0)))

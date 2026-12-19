@@ -11,7 +11,7 @@ CORE_TASKS = Path("src/MaaCore/Task/Infrast/Pylinx")
 REQUIRED_MARKERS = (
     b"PylinxClueReciprocity", b"scheduled_shift_mode", b"RegularInfrastShiftResult",
     b"drone_assist", b"harvest_only", b"scan_drone_products", b"RegularRecruitCountdowns",
-    b"InfrastTeamScanTask",
+    b"InfrastTeamScanTask", b"orundum_exact",
 )
 
 
