@@ -31,6 +31,8 @@ class RegularCountdownExecutorTest {
         var savedProfiles: List<TaskProfile>? = null
         var rogueProfile: String? = null
         val items = MutableStateFlow<List<RegularCountdownItem>>(emptyList())
+        /** 独立记录已消费条目，验证执行及收尾期间的恢复边界。 */
+        val inFlight = MutableStateFlow<List<RegularCountdownItem>>(emptyList())
         val state = MutableStateFlow(MaaExecutionState.IDLE)
         val policy = MutableStateFlow(RegularSchedulePolicy(silentStartWhenInUse = true))
         val nodes = MutableStateFlow(listOf(
@@ -60,7 +62,7 @@ class RegularCountdownExecutorTest {
 
         init { bindStore(); bindEffects() }
 
-        /** 属性读写使用同一内存状态，避免 relaxed mock 吞掉执行标志而导致假通过。 */
+        /** 共享内存状态并模拟消费快照，避免宽松桩吞掉执行标记或恢复记录。 */
         private fun bindStore() {
             every { store.items } returns items
             every { store.setExecutingItem(any()) } answers { executingItem.value = firstArg() }
@@ -81,6 +83,14 @@ class RegularCountdownExecutorTest {
                 val profileId = secondArg<String?>()
                 items.value = items.value.filterNot { it.id in ids && (profileId == null || it.profileId == profileId) }
             }
+            coEvery { store.consumeToInFlight(any(), any()) } coAnswers {
+                val ids = firstArg<Set<String>>()
+                val profileId = secondArg<String?>()
+                val (consumed, remaining) = items.value.partition { it.id in ids && (profileId == null || it.profileId == profileId) }
+                items.value = remaining
+                inFlight.value = consumed
+            }
+            coEvery { store.clearInFlight() } coAnswers { inFlight.value = emptyList() }
             coEvery { store.upsertItems(any()) } coAnswers {
                 val added = firstArg<List<RegularCountdownItem>>()
                 items.value = items.value.filterNot { old -> added.any { it.profileId == old.profileId && it.id == old.id } } + added
@@ -412,4 +422,39 @@ class RegularCountdownExecutorTest {
         assertEquals(999_999L, f2.items.value.single().triggerAtMs)
     }
 
+    /** 执行中保留收菜快照；正常完成及异常重排后均须清空。 */
+    @Test fun inFlightPersistsDuringExecutionAndClearsAfterCompletion() = runTest {
+        for (failure in listOf(null, IllegalStateException("启动失败"), CancellationException("取消"))) {
+            val f = Fixture()
+            val item = f.item("INFRAST_HARVEST", RegularCountdownModule.INFRAST).copy(profileId = "regular-profile")
+            f.items.value = listOf(item)
+            f.onStart = {
+                assertEquals(listOf(item), f.inFlight.value)
+                assertTrue(f.items.value.isEmpty())
+                if (failure != null) throw failure
+                StartTaskChainUseCase.Result.SuccessWithoutCore(null)
+            }
+            val result = runCatching { f.executor().execute(RegularCountdownModule.INFRAST, 0) }
+            assertSame(failure, result.exceptionOrNull())
+            assertEquals(listOf("infrast"), f.started)
+            assertTrue(f.inFlight.value.isEmpty())
+            if (failure != null) assertEquals(listOf(item.copy(triggerAtMs = 60_000L)), f.items.value)
+            else assertTrue(f.items.value.isEmpty())
+        }
+    }
+
+    /** 未补写收菜延后一分钟恢复，已落盘的同归属新倒计时不被旧快照覆盖。 */
+    @Test fun recoverInFlightItemsRestoresMissingAndSkipsAlreadyUpdated() {
+        val f = Fixture()
+        val missing = f.item("INFRAST_HARVEST", RegularCountdownModule.INFRAST).copy(profileId = "A")
+        val old = missing.copy(profileId = "B")
+        val updated = old.copy(triggerAtMs = 900_000L)
+        val future = missing.copy(id = "future", triggerAtMs = 800_000L)
+        val items = listOf(updated)
+        val recovered = recoverInFlightItems(items, listOf(missing, old, future), 1_000L)
+        assertEquals(listOf(missing.copy(triggerAtMs = 61_000L), future, updated), recovered)
+        assertEquals(items, recoverInFlightItems(items, listOf(old.copy(profileId = "default")), 1_000L))
+        assertEquals(items, recoverInFlightItems(items, listOf(old.copy(profileId = "")), 1_000L))
+        assertEquals(listOf(future, updated), recoverInFlightItems(items + future, emptyList(), 1_000L))
+    }
 }

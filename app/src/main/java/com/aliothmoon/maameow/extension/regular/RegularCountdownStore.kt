@@ -39,6 +39,10 @@ class RegularCountdownStore(
         private val KEY_POLICY = stringPreferencesKey("policy_v1")
         private val KEY_ITEMS = stringPreferencesKey("items_v1")
         private val KEY_PAUSED = booleanPreferencesKey("paused_v1")
+        /** 已消费但尚未完成写回的条目，用于进程重启恢复。 */
+        private val KEY_IN_FLIGHT = stringPreferencesKey("in_flight_v1")
+        /** 恢复任务至少延后一分钟，避免冷启动后立即重复执行。 */
+        internal const val IN_FLIGHT_RECOVERY_DELAY_MS = 60_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -196,6 +200,31 @@ class RegularCountdownStore(
         onItemsChanged?.invoke(snapshot)
     }
 
+    /** 原子迁移本轮消费条目，进程退出后仍可恢复尚未完成的任务。 */
+    suspend fun consumeToInFlight(ids: Set<String>, profileId: String? = null) {
+        awaitLoaded()
+        val remaining = mutex.withLock {
+            val (consumed, remaining) = _items.value.partition {
+                it.id in ids && (profileId == null || it.profileId == profileId)
+            }
+            _items.value = remaining
+            context.regularStore.edit {
+                it[KEY_ITEMS] = json.encodeToString(remaining)
+                it[KEY_IN_FLIGHT] = json.encodeToString(consumed)
+            }
+            remaining
+        }
+        onItemsChanged?.invoke(remaining)
+    }
+
+    /** 回调或重试条目落盘后清除执行中快照，避免重启重复恢复。 */
+    suspend fun clearInFlight() {
+        awaitLoaded()
+        mutex.withLock {
+            context.regularStore.edit { it.remove(KEY_IN_FLIGHT) }
+        }
+    }
+
     /** 按配置档与 id 增量更新，避免不同档案的同名定时互相覆盖。 */
     suspend fun upsertItems(newItems: List<RegularCountdownItem>) {
         if (newItems.isEmpty()) return
@@ -292,7 +321,7 @@ class RegularCountdownStore(
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean = !_paused.value && isAnyRegularCountdownWithin(_items.value, windowMs, nowMs)
 
-    /** 清空全部模块的倒计时任务并释放原「定时」模块锁定，同时复位暂停态。 */
+    /** 清空倒计时、暂停态及执行中快照，防止手动清空后重启复活旧任务。 */
     fun clearAll() {
         isRegularRoguelikeRunning = false
         regularRoguelikeProfileId = null
@@ -302,18 +331,24 @@ class RegularCountdownStore(
             val snapshot: List<RegularCountdownItem> = mutex.withLock {
                 val hadItems = _items.value.isNotEmpty()
                 val wasPaused = _paused.value
-                if (!hadItems && !wasPaused) return@withLock emptyList<RegularCountdownItem>()
-                _items.value = emptyList()
-                _paused.value = false
-                persistItems(emptyList())
-                persistPaused(false)
+                if (hadItems || wasPaused) {
+                    _items.value = emptyList()
+                    _paused.value = false
+                    context.regularStore.edit {
+                        it[KEY_ITEMS] = json.encodeToString(emptyList<RegularCountdownItem>())
+                        it[KEY_PAUSED] = false
+                        it.remove(KEY_IN_FLIGHT)
+                    }
+                } else {
+                    context.regularStore.edit { it.remove(KEY_IN_FLIGHT) }
+                }
                 emptyList()
             }
             onItemsChanged?.invoke(snapshot)
         }
     }
 
-    /** 首次加载完成后才放行写入，避免默认空状态覆盖磁盘倒计时。 */
+    /** 首次加载时先恢复未完成条目并落盘，再放行写入，避免默认状态覆盖磁盘数据。 */
     private suspend fun loadFromDisk() {
         runCatching {
             val prefs = context.regularStore.data.first()
@@ -321,9 +356,22 @@ class RegularCountdownStore(
                 runCatching { json.decodeFromString<RegularSchedulePolicy>(raw) }
                     .onSuccess { _policy.value = it }
             }
-            prefs[KEY_ITEMS]?.let { raw ->
-                runCatching { json.decodeFromString<List<RegularCountdownItem>>(raw) }
-                    .onSuccess { _items.value = it.sortedBy { item -> item.triggerAtMs } }
+            val loadedItems = prefs[KEY_ITEMS]?.let { raw ->
+                runCatching { json.decodeFromString<List<RegularCountdownItem>>(raw) }.getOrNull()
+            } ?: emptyList()
+            val inFlight = prefs[KEY_IN_FLIGHT]?.let { raw ->
+                runCatching { json.decodeFromString<List<RegularCountdownItem>>(raw) }.getOrNull()
+            } ?: emptyList()
+            if (inFlight.isNotEmpty()) {
+                val merged = recoverInFlightItems(loadedItems, inFlight, System.currentTimeMillis())
+                _items.value = merged
+                context.regularStore.edit {
+                    it[KEY_ITEMS] = json.encodeToString(merged)
+                    it.remove(KEY_IN_FLIGHT)
+                }
+                Timber.w("定期除草恢复执行中倒计时 count=%d", merged.size - loadedItems.size)
+            } else {
+                _items.value = loadedItems.sortedBy { item -> item.triggerAtMs }
             }
             _paused.value = prefs[KEY_PAUSED] == true
         }.onFailure { Timber.w(it, "读取定期除草倒计时配置失败") }
@@ -353,3 +401,17 @@ fun isAnyRegularCountdownWithin(
     windowMs: Long = 2 * 60_000L,
     nowMs: Long = System.currentTimeMillis(),
 ): Boolean = items.any { it.triggerAtMs - nowMs <= windowMs }
+
+/** 恢复未补写的执行中条目并延后触发，同归属同编号的回调新数据优先保留。 */
+internal fun recoverInFlightItems(
+    items: List<RegularCountdownItem>,
+    inFlight: List<RegularCountdownItem>,
+    nowMs: Long,
+): List<RegularCountdownItem> {
+    if (inFlight.isEmpty()) return items.sortedBy { it.triggerAtMs }
+    val missing = inFlight.filterNot { f ->
+        items.any { existing -> existing.id == f.id && (existing.profileId == f.profileId ||
+            existing.belongsToProfile(f.profileId) || f.belongsToProfile(existing.profileId)) }
+    }.map { it.copy(triggerAtMs = maxOf(it.triggerAtMs, nowMs + RegularCountdownStore.IN_FLIGHT_RECOVERY_DELAY_MS)) }
+    return (items + missing).sortedBy { it.triggerAtMs }
+}

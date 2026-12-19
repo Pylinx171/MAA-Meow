@@ -163,7 +163,7 @@ class RegularCountdownExecutor(
         }
     }
 
-    /** 基建一次只消费一个动作；公招一次扫描全部栏位，理智双时刻各自滚动。 */
+    /** 基建单动作、公招合批、理智双时刻各自消费，写回完成前保留可恢复快照。 */
     private suspend fun runDueItem(item: RegularCountdownItem): Boolean {
         store.setExecutingItem(item)
         val profile = profileFor(item.profileId) ?: run { store.removeItems(setOf(item.id), item.profileId); return true }
@@ -176,7 +176,7 @@ class RegularCountdownExecutor(
                 .mapTo(HashSet()) { it.id }
         } else setOf(item.id)
         val consumedItems = store.items.value.filter { it.profileId == item.profileId && it.id in consumed }
-        store.removeItems(consumed, item.profileId)
+        store.consumeToInFlight(consumed, item.profileId)
         val ok = try {
             runSingleModuleOnce(item.module, profile, chain)
         } catch (failure: Exception) {
@@ -185,6 +185,7 @@ class RegularCountdownExecutor(
                 val missing = consumed - store.items.value.filter { it.belongsToProfile(profile.id) }.mapTo(HashSet()) { it.id }
                 store.upsertItems(consumedItems.filter { it.id in missing }
                     .map { it.copy(triggerAtMs = nowMillis() + 60_000L, profileId = profile.id) })
+                store.clearInFlight()
             }
             throw failure
         }
@@ -195,6 +196,7 @@ class RegularCountdownExecutor(
         } else if (!ok && store.items.value.none { it.belongsToProfile(profile.id) && it.id == item.id }) {
             store.upsertItems(listOf(item.copy(triggerAtMs = nowMillis() + TASK_ERROR_RETRY_DELAY_MS, profileId = profile.id)))
         }
+        store.clearInFlight()
         store.activeInfrastTrigger = null
         store.activeFightTrigger = null
         return ok
