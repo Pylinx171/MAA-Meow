@@ -38,6 +38,8 @@ public:
         int op_count = 5;
         bool swap_any_active = false;
         std::vector<std::string> primary_ops;
+        // 当目标为二队时需保护的同房间高优先级主力队列索引，0 表示不保护。
+        int protect_queue = 0;
     };
 
     struct FiammettaDormStatus

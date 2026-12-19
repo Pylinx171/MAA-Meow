@@ -278,4 +278,43 @@ class RegularFiammettaPlannerTest {
         assertTrue(RegularFiammettaPlanner.resolveTargetTeamOperators("未知", teamSnap).isEmpty())
     }
 
+    /** 二队保护同房间主力；跨房间复用按一队、候选队、二队择优归属。 */
+    @Test fun queuePriorityProtectsPrimaryAndCandidateTeams() {
+        val rooms = listOf(
+            InfrastRoomTeams("贸易站#1", "贸易站 1", listOf(
+                InfrastTeamRecord(1, listOf("阿米娅", "陈", "星熊", "煌", "推进之王")),
+                InfrastTeamRecord(2, listOf("德克萨斯", "海沫")),
+            )),
+            InfrastRoomTeams("贸易站#2", "贸易站 2", listOf(
+                InfrastTeamRecord(1, listOf("九色鹿")),
+                InfrastTeamRecord(2, listOf("C德克萨斯", "但书")),
+            )),
+            InfrastRoomTeams("制造站#1", "制造站 1", listOf(InfrastTeamRecord(1, listOf("清流")))),
+        )
+        val snap = InfrastTeamSnapshot(dormCapacity = 5, rooms = rooms,
+            selections = mapOf("贸易站#1" to InfrastRoomSelection(1, 2), "贸易站#2" to InfrastRoomSelection(2, 1)),
+            selectionOrder = listOf("贸易站#1", "贸易站#2"))
+        val partition = RegularInfrastShiftPlanner.partitionPrimaryAndCandidateRooms(
+            snap.rooms, snap.selections, snap.selectionOrder, snap.dormCapacity)
+        assertEquals(listOf("贸易站#2"), partition.candidateRoomKeys)
+        assertEquals(1, RegularFiammettaPlanner.resolveProtectQueue("海沫", snap))
+        assertEquals(2, RegularFiammettaPlanner.resolveProtectQueue("九色鹿", snap))
+        for (name in listOf("阿米娅", "但书", "清流", "未命中", "")) {
+            assertEquals(0, RegularFiammettaPlanner.resolveProtectQueue(name, snap))
+        }
+        for (capacity in listOf(5, 20)) {
+            val expanded = snap.copy(dormCapacity = capacity)
+            assertEquals("贸易站#2", RegularFiammettaPlanner.resolveTargetRoomAndQueue("德克萨斯", expanded)?.roomKey)
+            assertEquals(0, RegularFiammettaPlanner.resolveProtectQueue("德克萨斯", expanded))
+            assertEquals(listOf("但书"), RegularFiammettaPlanner.resolveTargetTeamOperators("德克萨斯", expanded))
+        }
+        val primaryRoom = rooms[0].copy(teams = listOf(
+            rooms[0].teams[0].copy(operators = rooms[0].teams[0].operators + "德克萨斯"), rooms[0].teams[1]))
+        val primarySnap = snap.copy(rooms = listOf(rooms[1], primaryRoom, rooms[2]))
+        assertEquals("贸易站#1", RegularFiammettaPlanner.resolveTargetRoomAndQueue("德克萨斯", primarySnap)?.roomKey)
+        assertEquals(0, RegularFiammettaPlanner.resolveProtectQueue("德克萨斯", primarySnap))
+        assertEquals("贸易站#2", RegularFiammettaPlanner.resolveTargetRoomAndQueue(
+            "德克萨斯", primarySnap.copy(dormCapacity = 20))?.roomKey)
+    }
+
 }

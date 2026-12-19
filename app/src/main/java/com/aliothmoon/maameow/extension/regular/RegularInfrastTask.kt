@@ -201,6 +201,8 @@ class RegularInfrastTask(private val config: InfrastConfig) {
                         put("display_name", room.displayName)
                         put("primary_queue", room.primaryQueue)
                         put("secondary_queue", room.secondaryQueue)
+                        val protectQueue = RegularFiammettaPlanner.resolveProtectQueue(op, snap)
+                        if (protectQueue > 0) put("protect_queue", protectQueue)
                     })
                 }
                 put("team_ops", buildJsonArray {

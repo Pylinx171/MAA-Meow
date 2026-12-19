@@ -51,6 +51,7 @@ bool InfrastScheduledShiftTask::rotate_current_queue(const TargetRoom& target, b
 
 }
 
+/** 回岗前先检查高优先级队列，滚屏状态随检查与目标位置恢复。 */
 bool InfrastScheduledShiftTask::swap_current_room_if_matched(
     const std::string& mode,
     const TargetRoom& target,
@@ -61,7 +62,6 @@ bool InfrastScheduledShiftTask::swap_current_room_if_matched(
     const int desired_q = (mode == "shift_out") ? target.secondary_queue : target.primary_queue;
     const int active_check_q = (mode == "shift_out") ? target.primary_queue : 0;
     if (desired_q <= 0 || desired_q > 3) return false;
-
     bool scrolled = false;
     if (active_check_q > 0) {
         if (active_check_q >= 3) {
@@ -76,13 +76,26 @@ bool InfrastScheduledShiftTask::swap_current_room_if_matched(
             return true;
         }
     }
-
+    // 菲亚二队回岗不能撤下同房间正在岗的一队或候选队。
+    if (mode == "reapply" && target.protect_queue > 0 && target.protect_queue <= 3 &&
+        target.protect_queue != desired_q) {
+        if (target.protect_queue >= 3) {
+            swipe_and_wait(640, 590, 640, 360, 600);
+            scrolled = true;
+        }
+        const Rect& protect_roi = (target.protect_queue == 1) ? Queue1BtnRoi : Queue2BtnRoi;
+        if (!is_button_blue(ctrler()->get_image(), protect_roi)) {
+            LogInfo << "InfrastScheduledShiftTask| " << target.room_key << " 高优先级队列 Q"
+                    << target.protect_queue << " 正在岗，跳过二队 Q" << desired_q << " 回岗";
+            return true;
+        }
+    }
     if (desired_q >= 3 && !scrolled) {
         swipe_and_wait(640, 590, 640, 360, 600);
-    } else if (desired_q == 1 && scrolled) {
+    } else if (desired_q <= 2 && scrolled) {
         swipe_and_wait(640, 360, 640, 590, 600);
+        scrolled = false;
     }
-
     const auto img_after = ctrler()->get_image();
     const Rect& tap_roi = (desired_q == 1) ? Queue1BtnRoi : Queue2BtnRoi;
     const int tap_y = (desired_q == 1) ? Queue1BtnY : Queue2BtnY;

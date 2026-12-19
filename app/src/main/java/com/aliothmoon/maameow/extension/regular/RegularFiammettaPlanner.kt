@@ -14,6 +14,10 @@ import java.time.ZoneId
  * 3. 动态计算菲亚梅塔恢复后的下次触发时间，并避开次日定时换班前 10 分钟窗口。
  */
 object RegularFiammettaPlanner {
+    // 数值越大归属优先级越高，统一用于房间与队友匹配。
+    private const val PRIORITY_PRIMARY = 3
+    private const val PRIORITY_CANDIDATE = 2
+    private const val PRIORITY_SECONDARY = 1
     private const val FIAMMETTA_NAME = "菲亚梅塔"
     private const val FIAMMETTA_ID = "char_300_phenxi"
     private const val SHIFT_AVOID_BUFFER_MS = 10 * 60_000L
@@ -99,19 +103,51 @@ object RegularFiammettaPlanner {
             .filter { it.isNotEmpty() && !matchesOperator(it, target) }.distinct()
     }
 
-    /** 房间与队友必须使用同一次匹配，优先检查选中的主队。 */
+    /** 二队回岗前保护同房间已勾选的一队或候选队；目标自身为主力时不拦截。 */
+    fun resolveProtectQueue(operatorName: String, teamSnap: InfrastTeamSnapshot): Int {
+        val (room, team) = findMatchedRoomAndTeam(operatorName, teamSnap) ?: return 0
+        val roomPrimary = teamSnap.selections[room.roomKey]?.primaryQueueIndex ?: 0
+        return if (roomPrimary > 0 && team.queueIndex != roomPrimary) roomPrimary else 0
+    }
+
+    /** 全局按一队、候选队、二队归属；同级保持房间顺序并优先检查选中主队。 */
     private fun findMatchedRoomAndTeam(
         operatorName: String, teamSnap: InfrastTeamSnapshot,
     ): Pair<InfrastRoomTeams, InfrastTeamRecord>? {
         val target = RegularInfrastShiftPlanner.cleanName(operatorName)
         if (target.isEmpty()) return null
+        val partition = RegularInfrastShiftPlanner.partitionPrimaryAndCandidateRooms(
+            teamSnap.rooms, teamSnap.selections, teamSnap.selectionOrder, teamSnap.dormCapacity,
+        )
+        var best: Pair<InfrastRoomTeams, InfrastTeamRecord>? = null
+        var bestPriority = 0
         for (room in teamSnap.rooms) {
             val preferred = teamSnap.selections[room.roomKey]?.primaryQueueIndex
-            val team = room.teams.sortedBy { if (it.queueIndex == preferred) 0 else 1 }
-                .firstOrNull { it.operators.any { op -> matchesOperator(op, target) } } ?: continue
-            return room to team
+            for (team in room.teams.sortedBy { if (it.queueIndex == preferred) 0 else 1 }) {
+                if (team.operators.none { op -> matchesOperator(op, target) }) continue
+                val priority = queuePriority(room.roomKey, team.queueIndex, teamSnap, partition)
+                if (priority > bestPriority) {
+                    best = room to team
+                    bestPriority = priority
+                }
+            }
         }
-        return null
+        return best
+    }
+
+    /** 复用换班分区定义优先级，缺失分区时仍保护已勾选的主队。 */
+    private fun queuePriority(
+        roomKey: String, queueIndex: Int, teamSnap: InfrastTeamSnapshot, partition: PrimaryCandidatePartition,
+    ): Int {
+        val primaryIdx = teamSnap.selections[roomKey]?.primaryQueueIndex ?: 0
+        if (primaryIdx > 0 && queueIndex == primaryIdx) {
+            return when (roomKey) {
+                in partition.primaryRoomKeys -> PRIORITY_PRIMARY
+                in partition.candidateRoomKeys -> PRIORITY_CANDIDATE
+                else -> PRIORITY_PRIMARY
+            }
+        }
+        return PRIORITY_SECONDARY
     }
 
     /** 去除识别前缀和空白后比对干员名称，避免格式差异漏配。 */
