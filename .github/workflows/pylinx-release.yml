@@ -11,7 +11,7 @@ on:
       publish:
         description: Publish the tested build
         type: boolean
-        default: false
+        default: true
       test_email:
         description: Send a test alert only
         type: boolean
