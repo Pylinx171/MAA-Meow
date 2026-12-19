@@ -46,6 +46,7 @@ import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
 import com.aliothmoon.maameow.extension.assets.estimateLocalDraws
 import com.aliothmoon.maameow.extension.assets.resolveEffectiveCounts
 import com.aliothmoon.maameow.presentation.components.ItemIcon
+import com.aliothmoon.maameow.presentation.components.textFieldHeightCap
 
 /** 资产页以纵向列表承载卡片；折叠时不创建 WebView，后续资产卡可继续追加。 */
 @Composable
@@ -153,6 +154,7 @@ private fun GachaInventoryDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 fields.forEachIndexed { index, value ->
                     OutlinedTextField(
+                        modifier = Modifier.fillMaxWidth().textFieldHeightCap(),
                         value = value,
                         onValueChange = { input ->
                             if (input.all { it in '0'..'9' }) fields[index] = input

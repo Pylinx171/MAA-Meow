@@ -228,6 +228,8 @@ extension/regular/RegularInfrastCallbackHandler.kt	宿舍全员休息中暂无�
 extension/regular/RegularInfrastCallbackHandler.kt	换回一队
 extension/regular/RegularInfrastCallbackHandler.kt	换回候选主队
 extension/regular/RegularInfrastCallbackHandler.kt	未找到菲亚梅塔或目标干员（$targetOp），已预约稍后重试
+extension/regular/RegularInfrastCallbackHandler.kt	目标或队友仍在宿舍休息且临近次日换班，已延后至换回后
+extension/regular/RegularInfrastCallbackHandler.kt	目标或队友仍在宿舍休息，已预约最早可用候选恢复后重试
 extension/regular/RegularInfrastCallbackHandler.kt	礼尚往来
 extension/regular/RegularInfrastCallbackHandler.kt	菲亚换心情完成（$targetOp），已预约下一轮：$nextTargetName
 extension/regular/RegularInfrastCallbackHandler.kt	菲亚换心情完成（$targetOp），恢复时间临近次日换班，已延后至换回后
