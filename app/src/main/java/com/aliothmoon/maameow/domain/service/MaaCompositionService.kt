@@ -110,8 +110,8 @@ class MaaCompositionService(
     private val _state = MutableStateFlow(MaaExecutionState.IDLE)
     val state: StateFlow<MaaExecutionState> = _state.asStateFlow()
 
-    /** 停止发起方：用户操作 / 回调侧（掉线等）中止 / 到达运行时长上限 */
-    enum class StopOrigin { USER, CALLBACK, RUN_DURATION_LIMIT }
+    /** 停止发起方：用户操作 / 回调侧（掉线等）中止 / 到达运行时长上限 / 触发启动接管在跑的任务 */
+    enum class StopOrigin { USER, CALLBACK, RUN_DURATION_LIMIT, PREEMPTED }
 
     private val runDeadlineGuard = RunDeadlineGuard()
     private val runWakeLock = RunWakeLock(context)
@@ -219,7 +219,41 @@ class MaaCompositionService(
             game?.takeIf { it.binder === binder }?.packageName
         }.stateIn(scope, SharingStarted.Eagerly, null)
 
-    private val connectDeferred = AtomicReference<CompletableDeferred<Boolean>?>()
+    /** AsyncConnect 回调可能先于返回值到达，先按 callId 暂存 */
+    private class ConnectWaiter {
+        private val lock = Any()
+        private var expectedCallId: Int? = null
+        private val earlyResults = HashMap<Int, Boolean>()
+        val deferred = CompletableDeferred<Boolean>()
+
+        fun expect(callId: Int) {
+            val matched = synchronized(lock) {
+                expectedCallId = callId
+                earlyResults[callId]
+            }
+            if (matched != null) deferred.complete(matched)
+        }
+
+        fun onResult(callId: Int, ret: Boolean) {
+            val shouldComplete = synchronized(lock) {
+                val expected = expectedCallId
+                if (expected != null) {
+                    callId == expected
+                } else {
+                    earlyResults[callId] = ret
+                    false
+                }
+            }
+            if (shouldComplete) deferred.complete(ret)
+        }
+    }
+
+    private val connectWaiter = AtomicReference<ConnectWaiter?>()
+
+    /** 启动期回调闸门：上一轮迟到的终态回调不能在 AppendTask 前把新会话置 IDLE */
+    private enum class CallbackGate { NORMAL, DRAINING, CONNECTING }
+
+    private val callbackGate = AtomicReference(CallbackGate.NORMAL)
 
     /** 回调侧停止请求的去重闸门 */
     private val callbackStopRequested = AtomicBoolean(false)
@@ -306,6 +340,11 @@ class MaaCompositionService(
                 telemetry.onServiceDied(_state.value, death)
                 stopBackgroundMonitors()
                 setRunState(MaaExecutionState.ERROR)
+                // adb 模式的 Shizuku 一掉，经它起的提权进程跟着没了
+                val shizukuGone = (death.cause == ServiceDeathInfo.Cause.REMOTE_DIED ||
+                    death.cause == ServiceDeathInfo.Cause.REMOTE_ERROR) &&
+                    RemoteAccessCoordinator.configuredBackend() == RemoteBackend.SHIZUKU &&
+                    RemoteAccessCoordinator.awaitShizukuGone()
                 when (death.cause) {
                     ServiceDeathInfo.Cause.CORE_DIED -> {
                         sessionLogger.appendAndWait(
@@ -326,7 +365,10 @@ class MaaCompositionService(
                     ServiceDeathInfo.Cause.REMOTE_ERROR -> {
                         sessionLogger.completeSessionAndWait(
                             "SERVICE_DIED",
-                            context.getString(R.string.runlog_remote_service_disconnected),
+                            context.getString(
+                                if (shizukuGone) R.string.service_died_shizuku_stopped
+                                else R.string.runlog_remote_service_disconnected
+                            ),
                             LogLevel.ERROR,
                         )
                     }
@@ -339,7 +381,7 @@ class MaaCompositionService(
                         )
                     }
                 }
-                notificationCenter.notifyServiceDied()
+                notificationCenter.notifyServiceDied(shizukuGone)
             }
         }
 
@@ -389,20 +431,25 @@ class MaaCompositionService(
 
     fun handleCallback(msg: Int, json: String?) {
         if (onAsyncConnectCallback(msg, json)) return
-        callbackDispatcher.onEvent(msg, json)
+        val gate = callbackGate.get()
+        if (gate == CallbackGate.NORMAL || gate == CallbackGate.CONNECTING && msg == AsstMsg.ConnectionInfo.value) {
+            callbackDispatcher.onEvent(msg, json)
+        } else {
+            Timber.d("Ignoring stale callback during %s: msg=%d", gate, msg)
+        }
     }
 
     val callback = CoreSession.Callback { msg, json -> handleCallback(msg, json) }
 
     private fun onAsyncConnectCallback(msg: Int, json: String?): Boolean {
         if (msg != AsstMsg.AsyncCallInfo.value) return false
-        val deferred = connectDeferred.get() ?: return true
-        val obj = JSON.parseObject(json)
-        val details = obj.getJSONObject("details")
-        if (details != null) {
-            val ret = details.getBooleanValue("ret", false)
-            deferred.complete(ret)
-        }
+        val waiter = connectWaiter.get() ?: return true
+        val obj = runCatching { JSON.parseObject(json) }.getOrNull() ?: return true
+        if (obj.getString("what") != "Connect") return true
+        val callId = obj.getIntValue("async_call_id", -1)
+        if (callId <= 0) return true
+        val details = obj.getJSONObject("details") ?: return true
+        waiter.onResult(callId, details.getBooleanValue("ret", false))
         return true
     }
 
@@ -612,9 +659,9 @@ class MaaCompositionService(
         return null
     }
 
-    private suspend fun ensureMaaInstance(maa: MaaCoreService): StartResult? {
-        if (maa.hasInstance()) return null
+    internal suspend fun ensureMaaInstance(maa: MaaCoreService): StartResult? {
         coreSession.setCallback(callback)
+        if (maa.hasInstance()) return null
         if (!maa.CreateInstance()) {
             return failStart(
                 context.getString(R.string.runlog_create_instance_failed), "CREATE_INSTANCE_ERROR",
@@ -630,19 +677,69 @@ class MaaCompositionService(
         return null
     }
 
-    private suspend fun asyncConnect(maa: MaaCoreService, config: String): StartResult? {
-        val deferred = CompletableDeferred<Boolean>()
-        connectDeferred.set(deferred)
-        maa.AsyncConnect("", "Android", config, false)
-        val ret = withTimeoutOrNull(2000) { deferred.await() }
-        connectDeferred.set(null)
-        if (ret != true) {
+    internal suspend fun asyncConnect(maa: MaaCoreService, config: String): StartResult? {
+        val prevGate = callbackGate.getAndSet(CallbackGate.DRAINING)
+        val ok = try {
+            awaitCoreIdle(maa) && connectAndAwait(maa, config)
+        } finally {
+            callbackGate.set(prevGate)
+        }
+        if (!ok) {
             return failStart(
                 context.getString(R.string.runlog_maa_connect_failed), "MAA_CONNECT_ERROR",
                 StartResult.ConnectionError(StartResult.ConnectionError.ConnectPhase.MAA_CONNECT)
             )
         }
         return null
+    }
+
+    private suspend fun connectAndAwait(maa: MaaCoreService, config: String): Boolean {
+        // 排空上一轮滞留与 awaitCoreIdle 里 Stop 产生的回调
+        coreSession.syncEvents()
+        val waiter = ConnectWaiter()
+        connectWaiter.set(waiter)
+        callbackGate.set(CallbackGate.CONNECTING)
+        try {
+            val callId = maa.AsyncConnect("", "Android", config, false)
+            if (callId <= 0) {
+                Timber.w("AsyncConnect returned invalid callId=%d", callId)
+                return false
+            }
+            waiter.expect(callId)
+            val ret = withTimeoutOrNull(CONNECT_PUSH_TIMEOUT_MS) { waiter.deferred.await() } ?: run {
+                coreSession.syncEvents()
+                withTimeoutOrNull(CONNECT_CATCHUP_TIMEOUT_MS) { waiter.deferred.await() }
+            }
+            return ret == true
+        } finally {
+            connectWaiter.compareAndSet(waiter, null)
+        }
+    }
+
+    /** AllTasksCompleted 后 MaaCore 还要等 task_delay 才回到空闲，期间 AsyncConnect 会被直接拒掉 */
+    private suspend fun awaitCoreIdle(maa: MaaCoreService): Boolean {
+        if (pollUntilIdle(maa)) return true
+        Timber.w("MaaCore still running after %dms, stopping before connect", CORE_IDLE_WAIT_MS)
+        if (!maa.Stop()) {
+            if (!maa.Running()) return true
+            Timber.w("MaaCore Stop() returned false while still running")
+            return false
+        }
+        if (pollUntilIdle(maa)) return true
+        Timber.w("MaaCore still running after Stop() + %dms", CORE_IDLE_WAIT_MS)
+        return false
+    }
+
+    private suspend fun pollUntilIdle(maa: MaaCoreService): Boolean {
+        if (!maa.Running()) return true
+        Timber.i("MaaCore still running before connect, waiting for idle")
+        val settled = withTimeoutOrNull(CORE_IDLE_WAIT_MS) {
+            while (maa.Running()) {
+                delay(CORE_IDLE_POLL_MS)
+            }
+            true
+        } == true
+        return settled || !maa.Running()
     }
 
     private suspend fun setupDisplayAndConnect(
@@ -950,6 +1047,13 @@ class MaaCompositionService(
         if (mode == RunMode.FOREGROUND) {
             screenGate.awaitClear()
         }
+        // 启动途中被停止或进程死了，已由对应流程收尾；清掉已追加的任务，免得混进下一轮
+        val now = _state.value
+        if (now != MaaExecutionState.STARTING) {
+            Timber.w("Run left STARTING before Start: %s", now)
+            runCatching { maa.Stop() }.onFailure { Timber.w(it, "clear appended tasks failed") }
+            return if (now == MaaExecutionState.ERROR) StartResult.StartError else StartResult.Success(maa.GetVersion())
+        }
         if (!maa.Start()) {
             return failStart(
                 context.getString(R.string.runlog_maa_start_failed),
@@ -980,6 +1084,7 @@ class MaaCompositionService(
         // 检查与切 STOPPING 须原子，被抢先则交给原流程
         if (!_state.compareAndSet(MaaExecutionState.RUNNING, MaaExecutionState.STOPPING)) return
         lastStopOrigin = StopOrigin.RUN_DURATION_LIMIT
+        telemetry.onStopRequested(StopOrigin.RUN_DURATION_LIMIT)
         try {
             Timber.i("Run duration limit reached: %d min, stopping", limitMinutes)
             sessionLogger.appendAndWait(
@@ -1018,10 +1123,26 @@ class MaaCompositionService(
         coldWake: Boolean? = null,
         trigger: RunTrigger? = null,
     ): StartResult = startMutex.withLock {
-        executeStartLocked(
-            kind, tasks, clientType, startMessage, successMessage, preflightLogs, fallbacks, onSessionStarted,
-            runDurationLimitMinutes, profileId, launchSource, coldWake, trigger,
-        )
+        // 会话与日志先开；STARTING/FGS 必须在前置检查通过后再进入
+        // 否则竖屏等快速失败会 stop 尚未 startForeground 的 FGS，触发
+        // ForegroundServiceDidNotStartInTimeException
+        when (_state.value) {
+            MaaExecutionState.STARTING,
+            MaaExecutionState.RUNNING,
+            MaaExecutionState.STOPPING -> return@withLock StartResult.AlreadyRunning
+
+            MaaExecutionState.IDLE,
+            MaaExecutionState.ERROR -> Unit
+        }
+        callbackGate.set(CallbackGate.DRAINING)
+        try {
+            executeStartLocked(
+                kind, tasks, clientType, startMessage, successMessage, preflightLogs, fallbacks, onSessionStarted,
+                runDurationLimitMinutes, profileId, launchSource, coldWake, trigger,
+            )
+        } finally {
+            callbackGate.set(CallbackGate.NORMAL)
+        }
     }
 
     private suspend fun executeStartLocked(
@@ -1039,17 +1160,6 @@ class MaaCompositionService(
         coldWake: Boolean?,
         trigger: RunTrigger?,
     ): StartResult {
-        // 会话与日志先开；STARTING/FGS 必须在前置检查通过后再进入。
-        // 否则竖屏等快速失败会 stop 尚未 startForeground 的 FGS，触发
-        // ForegroundServiceDidNotStartInTimeException。
-        when (_state.value) {
-            MaaExecutionState.STARTING,
-            MaaExecutionState.RUNNING,
-            MaaExecutionState.STOPPING -> return StartResult.AlreadyRunning
-
-            MaaExecutionState.IDLE,
-            MaaExecutionState.ERROR -> Unit
-        }
         // 辅助任务不继承启动失败或服务死亡留下的库存登记
         if (kind == RunKind.AUX) dropsRefresher.clear()
         val mode = appSettings.runMode.value
@@ -1143,6 +1253,7 @@ class MaaCompositionService(
                             context.getString(R.string.runlog_reuse_running_game), LogLevel.INFO,
                         )
                     }
+                    callbackGate.set(CallbackGate.NORMAL)
                     val result = appendTasksAndStart(
                         maa, tasksToStart, fallbacks, successMessage, mode, runDurationLimitMinutes,
                     )
@@ -1257,6 +1368,7 @@ class MaaCompositionService(
     suspend fun stop(origin: StopOrigin = StopOrigin.USER): StopResult {
         // 先记来源再切状态，TaskEndRegistry 在 STOPPING→IDLE 边沿读取
         lastStopOrigin = origin
+        telemetry.onStopRequested(origin)
         setRunState(MaaExecutionState.STOPPING)
         return performStop()
     }
@@ -1382,6 +1494,12 @@ private val OVERSEAS_CLIENTS = setOf("YoStarEN", "YoStarJP", "YoStarKR", "txwy")
 internal fun backendForClient(backend: VirtualDisplayBackend, clientType: String): VirtualDisplayBackend =
     if (backend == VirtualDisplayBackend.AUTO && clientType in OVERSEAS_CLIENTS) VirtualDisplayBackend.LEGACY
     else backend
+
+// AsyncConnect 回调总共等 2s：推送等 1.5s，没到补拉一次再等 0.5s
+private const val CONNECT_PUSH_TIMEOUT_MS = 1_500L
+private const val CONNECT_CATCHUP_TIMEOUT_MS = 500L
+private const val CORE_IDLE_WAIT_MS = 2_000L
+private const val CORE_IDLE_POLL_MS = 25L
 
 // 常规调用毫秒级，授权含 shell 命令；15s 没回视为卡死
 private const val DISPLAY_CALL_TIMEOUT_MS = 15_000L

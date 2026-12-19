@@ -214,7 +214,7 @@ class LaunchPipeline(
             if (busy) {
                 log.append(uiTextOf(R.string.schedule_log_force_stop_running))
                 takeOverFromPreviousRun()
-                compositionService.stop()
+                compositionService.stop(MaaCompositionService.StopOrigin.PREEMPTED)
                 compositionService.stopVirtualDisplay()
             }
 
@@ -255,9 +255,11 @@ class LaunchPipeline(
                 log.append(uiTextOf(R.string.schedule_log_silent_start))
             }
 
+            var runUnlock: UnlockAttempt? = null
             if (request.source == LaunchSource.Schedule) {
                 val wake = waker.wake(request, launchUi = needsActivityLaunch, before = beforeWake, log = log)
                 outcome.unlock = wake.failed
+                runUnlock = wake.failed ?: (wake as? WakeStep.Ready)?.unlocked
                 when (wake) {
                     is WakeStep.Ready -> Unit
                     is WakeStep.Locked -> {
@@ -365,7 +367,7 @@ class LaunchPipeline(
                         profileId = request.profileId,
                         launchSource = launchSource,
                         coldWake = coldWake,
-                        trigger = request.trigger,
+                        trigger = request.trigger?.copy(unlock = runUnlock),
                     ),
                     scheduleLabel = request.displayName,
                 )
@@ -485,7 +487,7 @@ class LaunchPipeline(
             )
         }
         takeOverFromPreviousRun()
-        compositionService.stop()
+        compositionService.stop(MaaCompositionService.StopOrigin.PREEMPTED)
         compositionService.stopVirtualDisplay()
         mutex.releaseAny()
         Timber.i("LaunchPipeline: force preempt for %s", incoming.requestId)

@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -26,25 +27,76 @@ class CopilotRepository(
         private const val CONFIG_FILE = "config.json"
     }
 
-    private val copilotDir: File
-        get() = File(pathConfig.rootDir, COPILOT_DIR).also { it.mkdirs() }
+    private val externalCopilotDir: File
+        get() = File(pathConfig.rootDir, COPILOT_DIR)
 
-    private val taskListFile: File
-        get() = File(copilotDir, TASK_LIST_FILE)
+    private val internalCopilotDir: File
+        get() = File(pathConfig.internalMaaDir, COPILOT_DIR)
 
-    private val configFile: File
-        get() = File(copilotDir, CONFIG_FILE)
-
-    // 输入框逐字保存会并发写同一文件，串成按调用顺序、整文件替换
+    // 同名文件共用 .tmp，写入全部串行；输入框逐字保存也靠它保序
     private val writeLock = Mutex()
 
-    private suspend fun writeReplacing(file: File, text: String) = writeLock.withLock {
-        withContext(Dispatchers.IO) {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
+    private fun writeReplacing(dir: File, fileName: String, text: String): File {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+            throw IOException("Failed to create copilot directory: ${dir.absolutePath}")
+        }
+        val file = File(dir, fileName)
+        val tmp = File(dir, "$fileName.tmp")
+        try {
             tmp.writeText(text, Charsets.UTF_8)
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            tmp.delete()
+            throw e
         }
+        return file
+    }
+
+    /** 外置优先，不可写时回退内部；[dropInternal] 时外置写成功即删内部旧副本 */
+    private suspend fun writeWithFallback(fileName: String, text: String, dropInternal: Boolean = false): File =
+        writeLock.withLock {
+            withContext(Dispatchers.IO) {
+                val primaryError = try {
+                    val file = writeReplacing(externalCopilotDir, fileName, text)
+                    if (dropInternal) File(internalCopilotDir, fileName).delete()
+                    return@withContext file
+                } catch (e: IOException) {
+                    e
+                } catch (e: SecurityException) {
+                    e
+                }
+                Timber.w("$TAG: 外置不可写，回退内部目录: %s (%s)", fileName, primaryError)
+                try {
+                    writeReplacing(internalCopilotDir, fileName, text)
+                } catch (e: IOException) {
+                    throw e.apply { addSuppressed(primaryError) }
+                } catch (e: SecurityException) {
+                    throw IOException("Failed to write copilot file: $fileName", e).apply { addSuppressed(primaryError) }
+                }
+            }
+        }
+
+    private fun readStateFile(fileName: String): String? {
+        val ext = File(externalCopilotDir, fileName)
+        val internal = File(internalCopilotDir, fileName)
+        val candidates = if (internal.isFile && (!ext.isFile || internal.lastModified() >= ext.lastModified())) {
+            listOf(internal, ext)
+        } else {
+            listOf(ext, internal)
+        }
+        var lastError: Throwable? = null
+        for (file in candidates) {
+            if (!file.isFile) continue
+            try {
+                return file.readText(Charsets.UTF_8)
+            } catch (e: IOException) {
+                lastError = e
+            } catch (e: SecurityException) {
+                lastError = e
+            }
+        }
+        if (lastError != null) throw lastError
+        return null
     }
 
     /**
@@ -53,11 +105,10 @@ class CopilotRepository(
      * @param json 作业 JSON 内容
      * @return 保存的文件绝对路径
      */
-    suspend fun saveCopilotJson(id: Int, json: String): String = withContext(Dispatchers.IO) {
-        val file = File(copilotDir, "${id}.json")
-        file.writeText(json, Charsets.UTF_8)
-        Timber.d("$TAG: 作业已保存: ${file.absolutePath}")
-        file.absolutePath
+    suspend fun saveCopilotJson(id: Int, json: String): String {
+        val savedPath = writeWithFallback("${id}.json", json).absolutePath
+        Timber.d("$TAG: 作业已保存: $savedPath")
+        return savedPath
     }
 
     /**
@@ -66,17 +117,15 @@ class CopilotRepository(
      * @param json 作业 JSON 内容
      * @return 保存的文件绝对路径
      */
-    suspend fun saveCopilotJsonByName(fileName: String, json: String): String =
-        withContext(Dispatchers.IO) {
-            val nameWithoutExt = fileName.substringBeforeLast(".")
-            val ext = fileName.substringAfterLast(".", "json")
-            val hash = Integer.toHexString(nameWithoutExt.hashCode()).takeLast(6)
-            val safeName = "${nameWithoutExt}_${hash}.${ext}".replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val file = File(copilotDir, safeName)
-            file.writeText(json, Charsets.UTF_8)
-            Timber.d("$TAG: 作业已保存: ${file.absolutePath} (原始: $fileName)")
-            file.absolutePath
-        }
+    suspend fun saveCopilotJsonByName(fileName: String, json: String): String {
+        val nameWithoutExt = fileName.substringBeforeLast(".")
+        val ext = fileName.substringAfterLast(".", "json")
+        val hash = Integer.toHexString(nameWithoutExt.hashCode()).takeLast(6)
+        val safeName = "${nameWithoutExt}_${hash}.${ext}".replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val savedPath = writeWithFallback(safeName, json).absolutePath
+        Timber.d("$TAG: 作业已保存: $savedPath (原始: $fileName)")
+        return savedPath
+    }
 
     /**
      * 从文件路径读取 copilot JSON
@@ -103,29 +152,10 @@ class CopilotRepository(
         }
     }
 
-    /**
-     * 清空 copilot 目录
-     */
-    suspend fun clearCopilotDir() = withContext(Dispatchers.IO) {
-        try {
-            copilotDir.listFiles()?.forEach { it.delete() }
-            Timber.d("$TAG: copilot 目录已清空")
-        } catch (e: Exception) {
-            Timber.e(e, "$TAG: 清空 copilot 目录失败")
-        }
-    }
-
-    /**
-     * 获取 copilot 目录路径
-     */
-    fun getCopilotDir(): String = copilotDir.absolutePath
-
     suspend fun loadTaskList(): List<CopilotListItem> = withContext(Dispatchers.IO) {
         runCatching {
-            if (!taskListFile.exists()) {
-                return@runCatching emptyList()
-            }
-            val items = JsonUtils.common.decodeFromString<List<CopilotListItem>>(taskListFile.readText(Charsets.UTF_8))
+            val content = readStateFile(TASK_LIST_FILE) ?: return@runCatching emptyList()
+            val items = JsonUtils.common.decodeFromString<List<CopilotListItem>>(content)
             // 旧版存的外置 Maa/resource/ 作业路径一次性改写为 VFS 路径
             val rewritten = items.map { it.copy(filePath = LegacyResourcePath.rewrite(it.filePath)) }
             if (rewritten != items) saveTaskList(rewritten)
@@ -137,7 +167,7 @@ class CopilotRepository(
 
     suspend fun saveTaskList(items: List<CopilotListItem>) {
         runCatching {
-            writeReplacing(taskListFile, JsonUtils.common.encodeToString(items))
+            writeWithFallback(TASK_LIST_FILE, JsonUtils.common.encodeToString(items), dropInternal = true)
         }.onFailure {
             Timber.e(it, "$TAG: 保存战斗列表失败")
         }
@@ -145,10 +175,8 @@ class CopilotRepository(
 
     suspend fun loadConfig(): CopilotConfig? = withContext(Dispatchers.IO) {
         runCatching {
-            if (!configFile.exists()) {
-                return@runCatching null
-            }
-            JsonUtils.common.decodeFromString<CopilotConfig>(configFile.readText(Charsets.UTF_8))
+            val content = readStateFile(CONFIG_FILE) ?: return@runCatching null
+            JsonUtils.common.decodeFromString<CopilotConfig>(content)
         }.onFailure {
             Timber.e(it, "$TAG: 加载自动战斗配置失败")
         }.getOrNull()
@@ -156,7 +184,7 @@ class CopilotRepository(
 
     suspend fun saveConfig(config: CopilotConfig) {
         runCatching {
-            writeReplacing(configFile, JsonUtils.common.encodeToString(config))
+            writeWithFallback(CONFIG_FILE, JsonUtils.common.encodeToString(config), dropInternal = true)
         }.onFailure {
             Timber.e(it, "$TAG: 保存自动战斗配置失败")
         }

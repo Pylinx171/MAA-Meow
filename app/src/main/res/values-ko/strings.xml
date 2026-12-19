@@ -684,6 +684,7 @@
     <string name="copilot_status_selected_list_item">목록 작업 선택됨: %1$s</string>
     <string name="copilot_file_read_error">파일을 읽지 못했습니다!</string>
     <string name="copilot_file_read_error_with_detail">파일을 읽지 못했습니다: %1$s</string>
+    <string name="copilot_file_write_error">파일을 저장하지 못했습니다!</string>
     <string name="copilot_status_started">자동지휘를 시작했습니다</string>
     <string name="copilot_start_failed">자동지휘를 시작하지 못했습니다</string>
     <string name="copilot_operbox_assist_write_failed">오퍼레이터 육성 데이터를 기록하지 못해 편성을 지원할 수 없습니다</string>
@@ -1087,7 +1088,7 @@
     <string name="panel_fight_dr_grandet">그랑데 영감 모드</string>
     <string name="panel_fight_dr_grandet_tip">이성이 회복될 때까지 기다렸다가 이성이 넘치기 직전에 작전을 시작합니다 (무제한 이성 회복제 사용 시 적용되지 않음)</string>
     <string name="panel_fight_custom_stage_code">스테이지 코드 수동 입력</string>
-    <string name="panel_fight_custom_stage_code_tip">활성화하면 스테이지 코드를 직접 입력할 수 있으며, 약칭도 지원합니다 (예: 「용문폐」→「CE-6」)</string>
+    <string name="panel_fight_custom_stage_code_tip">활성화하면 스테이지 코드를 직접 입력할 수 있으며, 약칭도 지원합니다 (예: 「용문폐」→「CE-6」)\n「SSReopen-XX」를 입력하면 재개방된 SS 이벤트의 모든 일반 스테이지를 한 번에 완료합니다</string>
     <string name="panel_fight_use_alternate_stage">대체 스테이지 사용</string>
     <string name="panel_fight_use_alternate_stage_tip">기본 스테이지를 사용할 수 없으면 자동으로 대체 스테이지를 사용합니다</string>
     <string name="panel_fight_use_expiring_medicine">N 일 미만 이성 회복제 사용</string>
@@ -1098,6 +1099,7 @@
     <string name="panel_fight_use_expire_medicine_for_activity_tip">이벤트가 2일 이내에 종료되면 이번 주에 만료되는 이성 회복제를 자동으로 사용합니다. 「N 일 미만 이성 회복제 사용」과 별개로 적용되며, 함께 활성화하면 두 범위의 회복제를 모두 사용합니다</string>
     <string name="panel_fight_activity_days_left_open">남은 오픈일 수: </string>
     <string name="panel_fight_stage_tip_affiliated_mini_game">툴박스→편의 기능→%1$s</string>
+    <string name="panel_fight_stage_tip_low_version">낮은 버전, 최소 요구사항: %1$s</string>
     <string name="panel_fight_stage_tip_inventory">재고</string>
     <string name="panel_fight_activity_less_than_one_day">1일 미만</string>
     <string name="panel_fight_no_activity">활동 없음</string>
@@ -1943,6 +1945,7 @@
     <string name="notification_event_channel_popup_name">작업 이벤트 (팝업)</string>
     <string name="notification_event_channel_popup_desc">작업 완료, 오류, 공개모집 고등급 태그 등의 이벤트 알림 (배너 팝업)</string>
     <string name="notification_event_all_tasks_completed">모든 작업 완료</string>
+    <string name="notification_event_all_tasks_completed_with_errors">작업 완료, 일부 작업 오류</string>
     <string name="notification_event_task_error">작업 오류</string>
     <string name="notification_external_task_error_text">작업 체인 %1$s 실행 실패</string>
     <string name="notification_event_task_stopped">작업 중지됨</string>
@@ -1951,6 +1954,7 @@
     <string name="notification_event_task_time_limit_text">1회 실행 시간 제한에 도달하여 작업을 중지했습니다</string>
     <string name="notification_event_service_died">서비스 오류</string>
     <string name="notification_event_service_died_text">MAA 서비스가 예기치 않게 종료되었습니다</string>
+    <string name="service_died_shizuku_stopped">Shizuku가 중지되었습니다(무선 디버깅 연결 해제 시 흔히 발생). Shizuku를 다시 시작하세요</string>
     <string name="notification_event_recruit_tip">공개모집 알림</string>
     <string name="notification_event_recruit_special_tag">희귀 태그 발견: %1$s</string>
     <string name="notification_event_recruit_robot_tag">로봇 태그 발견: %1$s</string>
@@ -1992,6 +1996,16 @@
     <string name="notification_err_smtp_from_empty">SMTP 보내는 사람 주소가 입력되지 않았습니다</string>
     <string name="notification_err_smtp_to_empty">SMTP 받는 사람 주소가 입력되지 않았습니다</string>
     <string name="notification_err_smtp_auth_empty">SMTP 인증이 켜져 있지만 계정 또는 비밀번호가 입력되지 않았습니다</string>
+    <string name="notification_email_page_title">MAA 알림</string>
+    <string name="notification_email_hello">박사님, 새로운 발표가 있습니다!</string>
+    <string name="notification_email_chip_notification">알림</string>
+    <string name="notification_email_chip_task_complete">작업 완료</string>
+    <string name="notification_email_chip_task_error">작업 오류</string>
+    <string name="notification_email_footer_line_one">MAA에서 SMTP 서버를 설정하고 메일 알림 서비스가 켜져 있기 때문에 이 메시지가 표시됩니다.</string>
+    <string name="notification_email_footer_line_two">이 이메일은 자동으로 전송되므로 회신하지 마세요.</string>
+    <string name="notification_email_link_official_site">공식 홈페이지</string>
+    <string name="notification_email_link_copilot_site">Copilot 홈페이지</string>
+    <string name="notification_email_external_notification">외부 알림</string>
     <string name="notification_err_telegram_token_empty">Telegram 봇 토큰이 입력되지 않았습니다</string>
     <string name="notification_err_telegram_chat_empty">Telegram 채팅 ID가 입력되지 않았습니다</string>
     <string name="notification_err_http_status">서버 응답 상태 코드 %1$d</string>
@@ -2865,6 +2879,7 @@
     <string name="wake_result_credential_rejected">잠금 해제에 실패하여 기기가 잠기는 것을 막기 위해 재시도를 중단했습니다. PIN이 맞는지 확인하세요. 지문 잠금 해제가 켜져 있으면 시스템이 PIN 입력을 가로채 자동 잠금 해제가 안 될 수 있습니다</string>
     <string name="wake_result_proximity_blocked">시스템 오작동 방지 화면에 의해 잠금 해제가 차단되었습니다. 근접 센서가 가려지지 않았는지 확인하거나 주머니 모드를 꺼 주세요</string>
     <string name="wake_result_screen_slept">잠금 해제 도중 화면이 다시 꺼졌습니다. 잠금 화면 유지 시간을 늘리거나 더 짧은 해제 제스처를 녹화해 주세요</string>
+    <string name="wake_result_occluded">알람, 전화 등의 화면이 잠금 화면을 가리고 있어 잠금 해제가 적용되지 않았습니다. 예약 시간을 알람과 겹치지 않게 조정해 주세요</string>
     <string name="wake_result_gesture_rejected">녹화된 제스처로 잠금을 해제하지 못해 재시도를 중단했습니다. 경로가 달라졌거나 잠금 화면에 차단되었을 수 있으니 다시 녹화하거나 PIN으로 변경해 주세요</string>
     <string name="wake_result_no_keyguard">잠금 화면이 설정되지 않아 잠금 해제가 필요 없습니다</string>
     <string name="wake_result_unsupported">현재 시스템에서 지원하지 않는 작업입니다</string>

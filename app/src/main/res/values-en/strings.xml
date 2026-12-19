@@ -430,6 +430,7 @@
     <string name="copilot_status_selected_list_item">Selected task from the job list: %1$s</string>
     <string name="copilot_file_read_error">Failed to read file!</string>
     <string name="copilot_file_read_error_with_detail">Failed to read file: %1$s</string>
+    <string name="copilot_file_write_error">Failed to save file!</string>
     <string name="copilot_status_started">Copilot started</string>
     <string name="copilot_start_failed">Copilot failed to start</string>
     <string name="copilot_operbox_assist_write_failed">Failed to write operator data; formation assist unavailable</string>
@@ -1048,7 +1049,7 @@
     <string name="panel_fight_dr_grandet">Dr. Grandet Mode</string>
     <string name="panel_fight_dr_grandet_tip">Wait for sanity recovery before acting, then start when sanity is close to overflowing. Ineffective if sanity potion use is unlimited.</string>
     <string name="panel_fight_custom_stage_code">Manual entry of stage names</string>
-    <string name="panel_fight_custom_stage_code_tip">Support manual stage code entry and common aliases (for example, Lungmen Dollars → CE-6).</string>
+    <string name="panel_fight_custom_stage_code_tip">Support manual stage code entry and common aliases (for example, Lungmen Dollars → CE-6).\nEnter ｢SSReopen-XX｣ once to clear all normal stages with Auto-Deploy in SS rerun events</string>
     <string name="panel_fight_use_alternate_stage">Use alternative stage</string>
     <string name="panel_fight_use_alternate_stage_tip">Automatically use an alternative stage when the primary stage is unavailable.</string>
     <string name="panel_fight_use_expiring_medicine">Unlimited use of expiring (&lt;N days) sanity potion</string>
@@ -1060,6 +1061,7 @@
     <string name="panel_fight_activity_days_left_open">Days left open: </string>
     <string name="panel_fight_activity_less_than_one_day">Less than 1 day</string>
     <string name="panel_fight_stage_tip_affiliated_mini_game">Tools→Useful Tasks→%1$s</string>
+    <string name="panel_fight_stage_tip_low_version">Old Version, Update required. Minimum Requirements: %1$s</string>
     <string name="panel_fight_stage_tip_inventory">Inv:</string>
     <string name="panel_fight_no_activity">No activity</string>
     <string name="panel_fight_hide_unavailable_stage">Hide today not-open stages</string>
@@ -1906,6 +1908,7 @@
     <string name="notification_event_channel_popup_name">Task Events (Popup)</string>
     <string name="notification_event_channel_popup_desc">Popup notifications for task completion, errors, and high-rarity recruitment events</string>
     <string name="notification_event_all_tasks_completed">All Tasks Completed</string>
+    <string name="notification_event_all_tasks_completed_with_errors">Tasks Completed with Errors</string>
     <string name="notification_event_task_error">Task Error</string>
     <string name="notification_external_task_error_text">Task chain %1$s failed</string>
     <string name="notification_event_task_stopped">Task stopped</string>
@@ -1914,6 +1917,7 @@
     <string name="notification_event_task_time_limit_text">Reached the per-run time limit; tasks were stopped</string>
     <string name="notification_event_service_died">Service error</string>
     <string name="notification_event_service_died_text">The MAA service terminated unexpectedly</string>
+    <string name="service_died_shizuku_stopped">Shizuku has stopped (often because wireless debugging was turned off). Start Shizuku again</string>
     <string name="notification_event_recruit_tip">Recruitment Tip</string>
     <string name="notification_event_recruit_special_tag">Rare tag found: %1$s</string>
     <string name="notification_event_recruit_robot_tag">Robot tag found: %1$s</string>
@@ -1955,6 +1959,16 @@
     <string name="notification_err_smtp_from_empty">SMTP sender address is not set</string>
     <string name="notification_err_smtp_to_empty">SMTP recipient address is not set</string>
     <string name="notification_err_smtp_auth_empty">SMTP authentication enabled but account or password is not set</string>
+    <string name="notification_email_page_title">MAA Notification</string>
+    <string name="notification_email_hello">Doctor, there\'s a new notification!</string>
+    <string name="notification_email_chip_notification">NOTIFICATION</string>
+    <string name="notification_email_chip_task_complete">COMPLETED</string>
+    <string name="notification_email_chip_task_error">ERROR</string>
+    <string name="notification_email_footer_line_one">You receive this message because you have set up an SMTP server in MAA and have the email notification service turned on.</string>
+    <string name="notification_email_footer_line_two">This email is sent automatically, please do not reply.</string>
+    <string name="notification_email_link_official_site">Official website</string>
+    <string name="notification_email_link_copilot_site">MAA Copilot (Chinese)</string>
+    <string name="notification_email_external_notification">EXTERNAL NOTIFICATION</string>
     <string name="notification_err_telegram_token_empty">Telegram Bot Token is not set</string>
     <string name="notification_err_telegram_chat_empty">Telegram Chat ID is not set</string>
     <string name="notification_err_http_status">Server responded with HTTP %1$d</string>
@@ -2827,6 +2841,7 @@
     <string name="wake_result_credential_rejected">Unlock failed; stopped retrying to avoid a lockout. Check that the PIN is correct; when fingerprint unlock is enabled the system may intercept PIN entry and prevent automatic unlocking</string>
     <string name="wake_result_proximity_blocked">Unlock was blocked by the system anti-mistouch overlay. Make sure the proximity sensor is unobstructed or disable pocket mode</string>
     <string name="wake_result_screen_slept">The screen turned back off during unlock. Increase the lock screen timeout or record a shorter unlock gesture</string>
+    <string name="wake_result_occluded">An alarm, call or similar screen was covering the lock screen, so unlocking had no effect. Schedule the task away from your alarms</string>
     <string name="wake_result_gesture_rejected">Recorded gesture did not unlock the device; stopped retrying to avoid a lockout. The trajectory may be stale or blocked by the lock screen; record again or switch to a PIN</string>
     <string name="wake_result_no_keyguard">No lock screen set; unlocking is not needed</string>
     <string name="wake_result_unsupported">Not supported on this system</string>

@@ -699,6 +699,7 @@
     <string name="copilot_status_selected_list_item">已选中列表作业: %1$s</string>
     <string name="copilot_file_read_error">读取文件失败！</string>
     <string name="copilot_file_read_error_with_detail">读取文件失败：%1$s</string>
+    <string name="copilot_file_write_error">保存文件失败！</string>
     <string name="copilot_status_started">自动战斗已启动</string>
     <string name="copilot_start_failed">自动战斗启动失败</string>
     <string name="copilot_operbox_assist_write_failed">干员练度数据写入失败，无法辅助编队</string>
@@ -1103,7 +1104,7 @@
     <string name="panel_fight_dr_grandet">博朗台模式</string>
     <string name="panel_fight_dr_grandet_tip">等待理智恢复后再开始行动，在理智即将溢出时开始作战（无限吃药时不生效）</string>
     <string name="panel_fight_custom_stage_code">自定义关卡代码</string>
-    <string name="panel_fight_custom_stage_code_tip">启用后可手动输入关卡代码，支持简写（如「龙门币」→「CE-6」）</string>
+    <string name="panel_fight_custom_stage_code_tip">启用后可手动输入关卡代码，支持简写（如「龙门币」→「CE-6」）\n可输入「SSReopen-XX」一次性代理 SS 复刻活动的全部普通关</string>
     <string name="panel_fight_use_alternate_stage">使用备选关卡</string>
     <string name="panel_fight_use_alternate_stage_tip">首选关卡不可用时自动使用备选关卡</string>
     <string name="panel_fight_use_expiring_medicine">无限吃 N 天内过期的理智药</string>
@@ -1114,6 +1115,7 @@
     <string name="panel_fight_use_expire_medicine_for_activity_tip">当活动即将在 2 天内结束时，自动使用本周内到期的理智药；与「无限吃 N 天内过期的理智药」独立生效，同时开启时两者范围内的都会吃</string>
     <string name="panel_fight_activity_days_left_open">剩余天数: </string>
     <string name="panel_fight_stage_tip_affiliated_mini_game">小工具→牛杂→%1$s</string>
+    <string name="panel_fight_stage_tip_low_version">版本过低，最低需求: %1$s</string>
     <string name="panel_fight_stage_tip_inventory">库存</string>
     <string name="panel_fight_activity_less_than_one_day">不到 1 天</string>
     <string name="panel_fight_no_activity">暂无活动</string>
@@ -1963,6 +1965,7 @@
     <string name="notification_event_channel_popup_name">任务事件（弹出）</string>
     <string name="notification_event_channel_popup_desc">任务完成、出错、公招高星等事件通知（弹出横幅）</string>
     <string name="notification_event_all_tasks_completed">全部任务完成</string>
+    <string name="notification_event_all_tasks_completed_with_errors">任务完成，部分任务出错</string>
     <string name="notification_event_task_error">任务出错</string>
     <string name="notification_external_task_error_text">任务链 %1$s 执行失败</string>
     <string name="notification_event_task_stopped">任务已停止</string>
@@ -1971,6 +1974,7 @@
     <string name="notification_event_task_time_limit_text">已达到单次运行时长上限，任务已停止</string>
     <string name="notification_event_service_died">服务异常</string>
     <string name="notification_event_service_died_text">MAA 服务意外终止</string>
+    <string name="service_died_shizuku_stopped">Shizuku 已停止（常见于无线调试断开），请重新启动 Shizuku</string>
     <string name="notification_event_recruit_tip">招募提示</string>
     <string name="notification_event_recruit_special_tag">发现稀有 Tag: %1$s</string>
     <string name="notification_event_recruit_robot_tag">发现小车 Tag: %1$s</string>
@@ -2012,6 +2016,16 @@
     <string name="notification_err_smtp_from_empty">SMTP 发件人地址未填写</string>
     <string name="notification_err_smtp_to_empty">SMTP 收件人地址未填写</string>
     <string name="notification_err_smtp_auth_empty">已开启 SMTP 认证但未填写账号或密码</string>
+    <string name="notification_email_page_title">MAA 通知</string>
+    <string name="notification_email_hello">博士，有新的通知哦！</string>
+    <string name="notification_email_chip_notification">通知</string>
+    <string name="notification_email_chip_task_complete">任务完成</string>
+    <string name="notification_email_chip_task_error">任务出错</string>
+    <string name="notification_email_footer_line_one">您会收到此邮件，是因为您在 MAA 中设置了 SMTP 服务器并开启了邮件通知服务。</string>
+    <string name="notification_email_footer_line_two">此邮件为系统自动发送，请勿回复。</string>
+    <string name="notification_email_link_official_site">官网</string>
+    <string name="notification_email_link_copilot_site">作业站</string>
+    <string name="notification_email_external_notification">外部通知</string>
     <string name="notification_err_telegram_token_empty">Telegram Bot Token 未填写</string>
     <string name="notification_err_telegram_chat_empty">Telegram Chat ID 未填写</string>
     <string name="notification_err_http_status">服务端返回状态码 %1$d</string>
@@ -2885,6 +2899,7 @@
     <string name="wake_result_credential_rejected">解锁失败，已停止重试以免锁定。检查 PIN 是否正确；启用指纹解锁时 PIN 输入可能被系统拦截，无法完成自动解锁</string>
     <string name="wake_result_proximity_blocked">解锁被系统防误触遮罩拦截，请确认手机未被遮挡或关闭防误触模式</string>
     <string name="wake_result_screen_slept">解锁过程中屏幕重新息屏，请适当延长系统锁屏亮屏时间或缩短录制手势耗时</string>
+    <string name="wake_result_occluded">锁屏被闹钟、来电等界面盖住，解锁没有生效，请把定时时间与闹钟错开</string>
     <string name="wake_result_gesture_rejected">录制手势未能解锁，已停止重试以免锁定。轨迹可能已失效或被锁屏拦截，请重新录制或改用 PIN</string>
     <string name="wake_result_no_keyguard">未设置锁屏，无需解锁</string>
     <string name="wake_result_unsupported">当前系统不支持该操作</string>

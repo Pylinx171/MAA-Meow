@@ -22,6 +22,7 @@ import java.io.FileNotFoundException
 import java.io.RandomAccessFile
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * RemoteService 托管 MaaCore worker：起停、事件编号与补齐、bridge 输入注入、残影守卫
@@ -35,14 +36,11 @@ internal class CoreHostImpl(
     private val log = CoreEventLog()
     private val core = WorkerCoreService(this)
     private val startLock = Any()
-    private val dropped = AtomicInteger()
+    private val dispatcher = CoreEventDispatcher()
     private val debugRoot = File(RemoteRuntimePaths.WORKER_USER_DIR, "debug")
     // 读端卡住时写线程跟着卡，调试产物与输出各用一条，互不堵
     private val pullExecutor = Executors.newSingleThreadExecutor { Thread(it, "debug-pull").apply { isDaemon = true } }
     private val outputExecutor = Executors.newSingleThreadExecutor { Thread(it, "output-pull").apply { isDaemon = true } }
-
-    @Volatile
-    private var callback: ICoreEventCallback? = null
 
     init {
         WorkerHostLib.setListener(this)
@@ -71,7 +69,7 @@ internal class CoreHostImpl(
     override fun core(): MaaCoreService = core
 
     override fun setEventCallback(callback: ICoreEventCallback?) {
-        this.callback = callback
+        dispatcher.setCallback(callback)
     }
 
     override fun lastEventSeq(): Long = log.lastSeq()
@@ -226,10 +224,7 @@ internal class CoreHostImpl(
     }
 
     override fun onDebugChanged() {
-        val cb = callback ?: return
-        runCatching { cb.onDebugChanged() }.onFailure {
-            if (it is DeadObjectException && callback === cb) callback = null
-        }
+        dispatcher.notifyDebugChanged()
     }
 
     fun setStaleGuard(active: Boolean) = staleGuard(active)
@@ -251,7 +246,7 @@ internal class CoreHostImpl(
     override fun onEvent(msg: Int, jsonUtf8: ByteArray) {
         // 终态先关残影守卫，避免与下一轮 Start 竞态
         if (CoreEventLog.isTerminal(msg)) staleGuard(false)
-        deliver(log.append(msg, String(jsonUtf8, Charsets.UTF_8)))
+        dispatcher.deliver(log.append(msg, String(jsonUtf8, Charsets.UTF_8)))
     }
 
     override fun onTouch(action: Int, x: Int, y: Int, contact: Int, displayId: Int): Boolean = when (action) {
@@ -285,16 +280,7 @@ internal class CoreHostImpl(
             .apply { if (stderrUtf8 != null && stderrUtf8.isNotEmpty()) put("stderr", stderrUtf8.toString(Charsets.UTF_8)) }
             .toString()
         Ln.w("$TAG: worker exited $json")
-        deliver(log.append(CoreEvent.WORKER_EXITED, json))
-    }
-
-    private fun deliver(event: CoreEvent) {
-        val cb = callback ?: return
-        runCatching { cb.onEvent(event) }.onFailure {
-            // 丢了也不回压：App 按 seq 跳号或定期查 lastEventSeq 补齐
-            if (it is DeadObjectException && callback === cb) callback = null
-            Ln.w("$TAG: deliver seq=${event.seq} failed (${dropped.incrementAndGet()}): ${it.message}")
-        }
+        dispatcher.deliver(log.append(CoreEvent.WORKER_EXITED, json))
     }
 
     private companion object {
@@ -309,5 +295,44 @@ internal class CoreHostImpl(
         const val PIPE_CHUNK = 64 * 1024
         const val CLUE_LEDGER_DIR = "clue-reciprocity"
         const val MAX_CLUE_LEDGER_BYTES = 256 * 1024
+    }
+}
+
+/** 冻结中的 App 拒收 oneway 也抛 DeadObjectException，binder 真死才清回调，否则解冻后再也收不到推送 */
+internal class CoreEventDispatcher {
+    private val dropped = AtomicInteger()
+
+    // 清空须 CAS：判断与写 null 之间新进程可能已注册新回调
+    private val callback = AtomicReference<ICoreEventCallback?>()
+
+    fun setCallback(callback: ICoreEventCallback?) {
+        this.callback.set(callback)
+        if (callback != null) dropped.set(0)
+    }
+
+    fun deliver(event: CoreEvent) {
+        val cb = callback.get() ?: return
+        runCatching { cb.onEvent(event) }.onFailure {
+            handleFailure(cb, "deliver seq=${event.seq}", it)
+        }
+    }
+
+    fun notifyDebugChanged() {
+        val cb = callback.get() ?: return
+        runCatching { cb.onDebugChanged() }.onFailure {
+            handleFailure(cb, "onDebugChanged", it)
+        }
+    }
+
+    private fun handleFailure(cb: ICoreEventCallback, op: String, error: Throwable) {
+        val alive = cb.asBinder()?.isBinderAlive == true
+        if (error is DeadObjectException && !alive && callback.compareAndSet(cb, null)) {
+            Ln.w("CoreHost: $op failed, callback binder dead, cleared: ${error.message}")
+            return
+        }
+        val n = dropped.incrementAndGet()
+        if (n == 1 || n % 50 == 0) {
+            Ln.w("CoreHost: $op failed ($n, alive=$alive): ${error.message}")
+        }
     }
 }
