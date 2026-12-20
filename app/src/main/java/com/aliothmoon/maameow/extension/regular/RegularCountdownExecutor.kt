@@ -193,8 +193,14 @@ class RegularCountdownExecutor(
             val cfg = chain.firstNotNullOfOrNull { it.config as? FightConfig }
             if (cfg != null) store.upsertItems(RegularFightSchedule.buildItems(cfg,
                 nowMillis(), nowMillis() + 60_000L, profile.id).filter { it.id == item.id })
-        } else if (!ok && store.items.value.none { it.belongsToProfile(profile.id) && it.id == item.id }) {
-            store.upsertItems(listOf(item.copy(triggerAtMs = nowMillis() + TASK_ERROR_RETRY_DELAY_MS, profileId = profile.id)))
+        } else if (!ok) {
+            val existingIds = store.items.value.filter { it.belongsToProfile(profile.id) }.mapTo(HashSet()) { it.id }
+            val retryItems = consumedItems.filterNot { it.id in existingIds }.ifEmpty {
+                if (item.id !in existingIds) listOf(item) else emptyList()
+            }
+            if (retryItems.isNotEmpty()) {
+                store.upsertItems(retryItems.map { it.copy(triggerAtMs = nowMillis() + TASK_ERROR_RETRY_DELAY_MS, profileId = profile.id) })
+            }
         }
         store.clearInFlight()
         store.activeInfrastTrigger = null
@@ -342,7 +348,8 @@ class RegularCountdownExecutor(
             it == MaaExecutionState.IDLE || it == MaaExecutionState.ERROR
         }
         waitMillis(400L)
-        return endState == MaaExecutionState.IDLE && !store.currentRunHadTaskError
+        val stoppedByCallback = compositionService.lastStopOrigin == MaaCompositionService.StopOrigin.CALLBACK
+        return endState == MaaExecutionState.IDLE && !store.currentRunHadTaskError && !stoppedByCallback
     }
 
     /** 空值/default 是旧数据占位；显式档案不存在时拒绝串用当前档案。 */

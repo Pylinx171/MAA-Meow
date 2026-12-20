@@ -22,6 +22,7 @@ class RegularCountdownExecutorTest {
         var paused = false
         var executing = false
         var taskError = false
+        var stopOrigin = MaaCompositionService.StopOrigin.USER
         val executingItem = MutableStateFlow<RegularCountdownItem?>(null)
         var rogueRunning = false
         var resumeRogue = false
@@ -108,6 +109,7 @@ class RegularCountdownExecutorTest {
             every { settings.runMode } returns MutableStateFlow(RunMode.BACKGROUND)
             every { settings.closeAppOnTaskEnd } returns MutableStateFlow(false)
             every { composition.state } returns state
+            every { composition.lastStopOrigin } answers { stopOrigin }
             every { saver.isShowing() } answers { showing }
             coEvery { saver.show() } coAnswers { showing = true; true }
             coEvery { saver.hide() } coAnswers { showing = false }
@@ -456,5 +458,31 @@ class RegularCountdownExecutorTest {
         assertEquals(items, recoverInFlightItems(items, listOf(old.copy(profileId = "default")), 1_000L))
         assertEquals(items, recoverInFlightItems(items, listOf(old.copy(profileId = "")), 1_000L))
         assertEquals(listOf(future, updated), recoverInFlightItems(items + future, emptyList(), 1_000L))
+    }
+
+    /** 游戏异常退出触发 CALLBACK 停止时，合批消费的到期公招槽位全部延迟 5 分钟重试；手动 USER 停止不自动重试。 */
+    @Test fun callbackStopReschedulesAllConsumedRecruitItemsAndUserStopDoesNot() = runTest {
+        val f = Fixture()
+        val r0 = f.item("RECRUIT_0", RegularCountdownModule.RECRUIT).copy(profileId = "regular-profile")
+        val r1 = f.item("RECRUIT_1", RegularCountdownModule.RECRUIT).copy(slotIndex = 1, profileId = "regular-profile")
+        f.items.value = listOf(r0, r1)
+        f.onStart = {
+            f.stopOrigin = MaaCompositionService.StopOrigin.CALLBACK
+            f.state.value = MaaExecutionState.IDLE
+            StartTaskChainUseCase.Result.Success
+        }
+        f.executor().execute(RegularCountdownModule.RECRUIT, 0)
+        assertEquals(setOf("RECRUIT_0", "RECRUIT_1"), f.items.value.mapTo(HashSet()) { it.id })
+        assertTrue(f.items.value.all { it.triggerAtMs == f.now + 5 * 60_000L })
+
+        val f2 = Fixture()
+        f2.items.value = listOf(r0, r1)
+        f2.onStart = {
+            f2.stopOrigin = MaaCompositionService.StopOrigin.USER
+            f2.state.value = MaaExecutionState.IDLE
+            StartTaskChainUseCase.Result.Success
+        }
+        f2.executor().execute(RegularCountdownModule.RECRUIT, 0)
+        assertTrue(f2.items.value.isEmpty())
     }
 }

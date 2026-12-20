@@ -904,22 +904,32 @@
  #include <boost/regex.hpp>
  #include <ranges>
  
-@@ -234,28 +235,34 @@
+@@ -222,6 +223,8 @@ bool asst::AutoRecruitTask::_run()
+     }
+ 
+     {
++        // 短等底部网络提示横幅退场，避免遮挡 4 号槽位「聘用候选人」按钮
++        sleep(500);
+         // 领取一下已完成的招募
+         const auto image = ctrler()->get_image();
+         // initialize_dirty_slot_info(image);
+@@ -234,29 +237,36 @@ bool asst::AutoRecruitTask::_run()
      static constexpr int slot_retry_limit = 3;
  
      bool try_use_expedited = m_use_expedited;
 +    int batch_recruited = 0;
++    bool final_hire_checked = false;
  
      while (m_cur_times < m_max_times) {
          auto start_rect = try_get_start_button(ctrler()->get_image());
          if (start_rect) {
 -            if (need_exit()) {
+-                return false;
+-            }
+-            if (m_slot_fail >= slot_retry_limit) {
 +            if (need_exit() || m_slot_fail >= slot_retry_limit) {
                  return false;
              }
--            if (m_slot_fail >= slot_retry_limit) {
--                return false;
--            }
              auto result = recruit_one(start_rect.value());
 -            // confirmed: real recruitment done, advance m_cur_times
 -            // skipped:   slot marked in m_force_skipped, try next slot without changing counters
@@ -939,29 +949,49 @@
 +                }
 +                report_recruit_countdowns();
                  return true;
-+            }
+             }
 +            // 招募次数 > 1 且开启加急时，先填满空栏位或达到目标次数再统一加急
 +            if (m_max_times > 1 && try_use_expedited && m_cur_times < m_max_times) {
 +                continue;
-             }
++            }
          }
          else {
-@@ -264,6 +271,7 @@
+             if (!check_recruit_home_page()) {
+@@ -264,6 +274,18 @@ bool asst::AutoRecruitTask::_run()
              }
              Log.info("There is no available start button.");
              if (!try_use_expedited) {
++                if (!final_hire_checked) {
++                    final_hire_checked = true;
++                    // 离开前补检一次，兜底进页瞬间被横幅遮挡而漏掉的已完成槽位
++                    sleep(400);
++                    if (!hire_all()) {
++                        return false;
++                    }
++                    if (try_get_start_button(ctrler()->get_image()).has_value()) {
++                        continue;
++                    }
++                }
 +                report_recruit_countdowns();
                  return true;
              }
          }
-@@ -272,28 +280,91 @@
+@@ -272,28 +294,99 @@ bool asst::AutoRecruitTask::_run()
              if (need_exit()) {
                  return false;
              }
 -            Log.info("ready to use expedited plan");
 -            if (recruit_now()) {
 -                hire_all();
--            }
++            const int limit = (m_max_times > 1)
++                                  ? ((m_cur_times >= m_max_times && batch_recruited > 0)
++                                         ? (std::min)(batch_recruited, 4)
++                                         : 4)
++                                  : 1;
++            Log.info("ready to use expedited plan batch limit =", limit);
++            if (!expedite_and_hire_batch(limit, try_use_expedited)) {
++                return false;
+             }
 -            else {
 -                Log.info("Failed to use expedited plan");
 -                // There is a small chance that confirm button were clicked twice and got stuck into
@@ -975,24 +1005,11 @@
 -                else {
 -                    Log.info("Not in home page after failing to use expedited plan.");
 -                    return false;
--                }
--            }
--        }
--    }
-+            const int limit = (m_max_times > 1)
-+                                  ? ((m_cur_times >= m_max_times && batch_recruited > 0)
-+                                         ? (std::min)(batch_recruited, 4)
-+                                         : 4)
-+                                  : 1;
-+            Log.info("ready to use expedited plan batch limit =", limit);
-+            if (!expedite_and_hire_batch(limit, try_use_expedited)) {
-+                return false;
-+            }
 +            batch_recruited = 0;
 +        }
 +    }
 +    report_recruit_countdowns();
-     return true;
++    return true;
 +}
 +
 +void asst::AutoRecruitTask::report_recruit_countdowns()
@@ -1020,6 +1037,14 @@
 +        }
 +        std::smatch m;
 +        if (!std::regex_search(normalized, m, kTimerRegex)) {
++            if (normalized.find("聘用候选") != std::string::npos ||
++                normalized.find("已找到符合") != std::string::npos) {
++                slot_index slot = slot_index_from_rect(item.rect);
++                if (slot < 4 && !slot_seconds.contains(slot)) {
++                    // 已完成但未聘用的槽位写 1 秒，交由 App 加缓冲后重检，防止队列被抹除
++                    slot_seconds[slot] = 1;
+                 }
+             }
 +            continue;
 +        }
 +        int h = std::stoi(m[1].str());
@@ -1035,8 +1060,9 @@
 +        slot_index slot = slot_index_from_rect(item.rect);
 +        if (slot < 4 && !slot_seconds.contains(slot)) {
 +            slot_seconds[slot] = total_sec;
-+        }
-+    }
+         }
+     }
+-    return true;
 +    emit_recruit_countdowns(slot_seconds);
 +}
 +
@@ -1067,7 +1093,7 @@
  }
  
  void asst::AutoRecruitTask::click_return_button()
-@@ -576,6 +647,7 @@
+@@ -576,6 +669,7 @@ asst::AutoRecruitTask::calc_task_result_type asst::AutoRecruitTask::recruit_calc
          }
  
          const auto& final_combination = result_vec.front();
@@ -1075,7 +1101,7 @@
  
          {
              json::object results_json;
-@@ -855,6 +927,31 @@
+@@ -855,6 +949,31 @@ bool asst::AutoRecruitTask::recruit_now()
      return task.run();
  }
  
