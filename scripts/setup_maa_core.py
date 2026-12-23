@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tarfile
 import urllib.request
@@ -68,6 +69,10 @@ MAAFW_CONTROL_UNIT_SO = "libMaaAndroidNativeControlUnit.so"
 MAAFW_ASSET_ARCH = {"arm64-v8a": "aarch64", "x86_64": "x86_64"}
 # v5.16+ 控制单元的 ControlUnitAPI RTTI 改由 MaaFramework 自带的 libMaaUtils 提供，MAA 包里的没有，dlopen 失败
 DEFAULT_MAAFW_TAG = "v5.15.0"
+
+# 经 libharfbuzz_ng 拉进 libicu.so，部分 ROM 不给 /data 下的可执行文件链 i18n APEX，worker dlopen 失败
+# 导入的符号由 worker/asset_stubs.c 补上；与 check_core_symbols.py 一致
+DROPPED_NEEDED = {"libandroid.so", "libjnigraphics.so"}
 
 # Target paths (relative to project root)
 RESOURCE_INPUT_DIR = "app/maa-resources"
@@ -294,6 +299,72 @@ def override_maafw_control_unit(tag: str, target_abis: list, cache_dir: Path, pr
         print(f"  [OVERRIDE] {abi}/{MAAFW_CONTROL_UNIT_SO} <- {name} ({len(data) / (1024 * 1024):.1f} MB)")
 
 
+def drop_needed(so: Path) -> list:
+    """删掉 ELF64 LE 动态段里指向 DROPPED_NEEDED 的 DT_NEEDED，后面的条目前移、末尾补 DT_NULL；返回删掉的库名"""
+    PT_LOAD, PT_DYNAMIC = 1, 2
+    DT_NULL, DT_NEEDED, DT_STRTAB = 0, 1, 5
+    DYN_ENTRY_SIZE = 16
+
+    data = bytearray(so.read_bytes())
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return []
+    phoff, = struct.unpack_from("<Q", data, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    loads, dynamic = [], None
+    for i in range(phnum):
+        p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize)
+        if p_type == PT_LOAD:
+            loads.append((p_vaddr, p_offset, p_filesz))
+        elif p_type == PT_DYNAMIC:
+            dynamic = (p_offset, p_filesz // DYN_ENTRY_SIZE)
+    if dynamic is None:
+        return []
+
+    dyn_off, slots = dynamic
+    entries = []
+    for i in range(slots):
+        tag, val = struct.unpack_from("<qQ", data, dyn_off + i * DYN_ENTRY_SIZE)
+        if tag == DT_NULL:
+            break
+        entries.append((tag, val))
+    strtab_va = next((val for tag, val in entries if tag == DT_STRTAB), None)
+    if strtab_va is None:
+        return []
+    strtab = next((off + strtab_va - va for va, off, size in loads if va <= strtab_va < va + size), None)
+    if strtab is None:
+        return []
+
+    def name(offset):
+        start = strtab + offset
+        return data[start:data.index(0, start)].decode()
+
+    dropped, kept = [], []
+    for tag, val in entries:
+        lib = name(val) if tag == DT_NEEDED else None
+        if lib in DROPPED_NEEDED:
+            dropped.append(lib)
+        else:
+            kept.append((tag, val))
+    if not dropped:
+        return []
+    for i in range(slots):
+        tag, val = kept[i] if i < len(kept) else (DT_NULL, 0)
+        struct.pack_into("<qQ", data, dyn_off + i * DYN_ENTRY_SIZE, tag, val)
+    so.write_bytes(data)
+    return dropped
+
+
+def drop_worker_needed(target_abis: list, project_root: Path):
+    for abi in target_abis:
+        jnilib_dir = project_root / JNILIBS_DIR / abi
+        if not jnilib_dir.exists():
+            continue
+        for so in sorted(jnilib_dir.glob("*.so")):
+            dropped = drop_needed(so)
+            if dropped:
+                print(f"  [PATCH] {abi}/{so.name}: drop DT_NEEDED {', '.join(dropped)}")
+
+
 def _version_sort_key(version: str):
     """Order tags like v6.17.0-beta.9 < v6.17.0-beta.10 < v6.17.0."""
     m = re.match(r"v(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", version)
@@ -443,6 +514,8 @@ def main():
     if args.maafw_tag:
         override_maafw_control_unit(args.maafw_tag, target_abis, cache_dir, project_root,
                                     args.skip_download)
+
+    drop_worker_needed(target_abis, project_root)
 
     # Record deployed MAA Core version for the Gradle build (BuildConfig.MAA_CORE_VERSION)
     if deployed_version:

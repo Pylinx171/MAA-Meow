@@ -35,7 +35,9 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -744,6 +746,77 @@ class MaaCompositionServiceTest {
     }
 
     @Test
+    fun asyncConnect_coreStuckAfterStop_invalidatesLoaderAndSkipsConnect() = runTest {
+        val resourceLoader = mockk<MaaResourceLoader>(relaxed = true)
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns true
+            every { Stop() } returns true
+        }
+        val service = createService(resourceLoader = resourceLoader)
+
+        val err = service.asyncConnect(maa, "{}")
+
+        assertTrue(err is MaaCompositionService.StartResult.ConnectionError)
+        verify(exactly = 1) { resourceLoader.invalidate() }
+        verify(exactly = 0) { maa.AsyncConnect(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun asyncConnect_idleCore_keepsLoadedWorker() = runTest {
+        val resourceLoader = mockk<MaaResourceLoader>(relaxed = true)
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns false
+            every { AsyncConnect(any(), any(), any(), any()) } returns 0
+        }
+        val service = createService(resourceLoader = resourceLoader)
+
+        service.asyncConnect(maa, "{}")
+
+        verify(exactly = 0) { resourceLoader.invalidate() }
+    }
+
+    @Test
+    fun stop_stopRejectedWhileRunning_invalidatesLoader() = runBlocking {
+        val resourceLoader = mockk<MaaResourceLoader>(relaxed = true)
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns true
+            every { Stop() } returns false
+        }
+        val coreSession = mockk<CoreSession>(relaxed = true) {
+            every { getOrNull() } returns maa
+        }
+        val service = createService(resourceLoader = resourceLoader, coreSession = coreSession)
+        every { RemoteServiceManager.getInstanceOrNull() } returns mockk(relaxed = true)
+
+        val result = service.stop()
+
+        assertEquals(MaaCompositionService.StopResult.Failed, result)
+        verify(exactly = 1) { resourceLoader.invalidate() }
+        assertEquals(MaaExecutionState.IDLE, service.state.value)
+        coVerify(timeout = 2_000) { resourceLoader.ensureLoaded(any()) }
+    }
+
+    @Test
+    fun stop_stuckCoreWithServiceDisconnected_doesNotReconnect() = runBlocking {
+        val resourceLoader = mockk<MaaResourceLoader>(relaxed = true)
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns true
+            every { Stop() } returns false
+        }
+        val coreSession = mockk<CoreSession>(relaxed = true) {
+            every { getOrNull() } returns maa
+        }
+        val service = createService(resourceLoader = resourceLoader, coreSession = coreSession)
+        every { RemoteServiceManager.getInstanceOrNull() } returns null
+
+        service.stop()
+        delay(300)
+
+        verify(exactly = 1) { resourceLoader.invalidate() }
+        coVerify(exactly = 0) { resourceLoader.ensureLoaded(any()) }
+    }
+
+    @Test
     fun asyncConnect_recoversLostPushCallbackViaSyncEvents() = runTest {
         var syncCalls = 0
         val coreSession = mockk<CoreSession>(relaxed = true)
@@ -773,6 +846,63 @@ class MaaCompositionServiceTest {
 
         assertEquals(null, err)
         assertEquals(2, syncCalls)
+    }
+
+    @Test
+    fun asyncConnect_slowConnectStillSucceeds() = runTest {
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns false
+            every { AsyncConnect(any(), any(), any(), any()) } returns 5
+        }
+        val service = createService()
+        launch {
+            delay(4_000)
+            service.callback.onCallback(
+                AsstMsg.AsyncCallInfo.value,
+                """{"async_call_id":5,"what":"Connect","details":{"ret":true}}""",
+            )
+        }
+
+        assertEquals(null, service.asyncConnect(maa, "{}"))
+        assertEquals(4_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun asyncConnect_noResult_failsWithinTenSeconds() = runTest {
+        val telemetry = mockk<RunTelemetry>(relaxed = true)
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns false
+            every { AsyncConnect(any(), any(), any(), any()) } returns 5
+        }
+        val service = createService(telemetry = telemetry)
+
+        val err = service.asyncConnect(maa, "{}")
+
+        assertTrue(err is MaaCompositionService.StartResult.ConnectionError)
+        assertTrue(testScheduler.currentTime in 9_000L..10_000L)
+        coVerify(exactly = 1) { telemetry.onStartFailed("MAA_CONNECT_ERROR", any()) }
+    }
+
+    @Test
+    fun asyncConnect_stoppedWhileConnecting_endsEarlyWithoutReportingFailure() = runTest {
+        val telemetry = mockk<RunTelemetry>(relaxed = true)
+        val maa = mockk<MaaCoreService>(relaxed = true) {
+            every { Running() } returns false
+            every { AsyncConnect(any(), any(), any(), any()) } returns 5
+        }
+        val service = createService(telemetry = telemetry)
+        setState(service, MaaExecutionState.STARTING)
+        launch {
+            delay(1_000)
+            setState(service, MaaExecutionState.IDLE)
+        }
+
+        val result = service.asyncConnect(maa, "{}")
+
+        assertTrue(result is MaaCompositionService.StartResult.Success)
+        assertEquals(MaaExecutionState.IDLE, service.state.value)
+        assertTrue(testScheduler.currentTime < 2_000L)
+        coVerify(exactly = 0) { telemetry.onStartFailed(any(), any()) }
     }
 
     @Test
