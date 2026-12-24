@@ -413,39 +413,18 @@ bool ClueReciprocityTask::save_ledger(const std::filesystem::path& path, const L
     return !error;
 }
 
-// 登记收到的好友线索；若对方此前欠过兜底账则先消账两清，否则记入待回赠欠账队列。
+// 按实际收到的每一张好友线索逐条结算：对方在 sent_pending 中有欠账则先销账 1 条，
+// 剩余多出的每一条都记入待回赠队列 gifts（同好友同日送多条按实际条数分别记账）。
 size_t ClueReciprocityTask::register_gifts(Ledger& ledger, const std::vector<Card>& cards, bool consume_pending_on_new)
 {
     size_t added = 0;
-    std::vector<Gift> seen_batch;
     for (const auto& card : cards) {
-        // 先在本次扫描批次内去重，避免滚动重叠把同一张卡片重复记账。
-        const bool dup_in_batch = std::ranges::any_of(seen_batch, [&](const auto& seen) {
-            return ClueReciprocityPolicy::same_player(seen.sender, card.gift.sender) &&
-                   std::chrono::floor<std::chrono::days>(seen.expires) ==
-                       std::chrono::floor<std::chrono::days>(card.gift.expires);
-        });
-        if (dup_in_batch) {
-            continue;
-        }
-        seen_batch.push_back(card.gift);
-
-        auto existing = std::ranges::find_if(ledger.gifts, [&](const auto& gift) {
-            return ClueReciprocityPolicy::same_player(gift.sender, card.gift.sender) &&
-                   std::chrono::floor<std::chrono::days>(gift.expires) ==
-                       std::chrono::floor<std::chrono::days>(card.gift.expires);
-        });
-        if (existing != ledger.gifts.end()) {
-            existing->expires = std::max(existing->expires, card.gift.expires);
-            continue;
-        }
-        if (consume_pending_on_new &&
-            ClueReciprocityPolicy::consume_one_sent_record(ledger.sent_pending, card.gift.sender)) {
+        if (ClueReciprocityPolicy::settle_one_received_gift(
+                ledger.gifts, ledger.sent_pending, card.gift, consume_pending_on_new)) {
             Log.info(LogTag, "reciprocation detected; consumed 1 sent_pending record for", card.gift.sender,
                      "remaining", ClueReciprocityPolicy::unreciprocated_count(card.gift.sender, ledger.sent_pending));
             continue;
         }
-        ledger.gifts.push_back(card.gift);
         ++added;
     }
     return added;
@@ -848,6 +827,7 @@ std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::read_
 std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::scan_cards(bool pending)
 {
     std::vector<Card> all;
+    std::vector<std::pair<Gift, int>> prev_page;
     cv::Mat previous;
     const cv::Rect stable_region { 863, 100, 399, 509 };
     for (int page = 0; page < PageLimit && !need_exit(); ++page) {
@@ -863,7 +843,15 @@ std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::scan_
         if (!cards) {
             return std::nullopt;
         }
-        all.insert(all.end(), cards->begin(), cards->end());
+        std::vector<std::pair<Gift, int>> curr_page;
+        curr_page.reserve(cards->size());
+        for (const auto& card : *cards) {
+            curr_page.emplace_back(card.gift, card.rect.y);
+        }
+        // 仅剔除翻页滚动重叠拍到的同一张物理卡片，同页或跨页的同好友同日多张线索全部保留。
+        const size_t overlap = ClueReciprocityPolicy::scrolled_page_overlap(prev_page, curr_page);
+        all.insert(all.end(), cards->begin() + static_cast<std::ptrdiff_t>(overlap), cards->end());
+        prev_page = std::move(curr_page);
         if (cards->empty() && page == 0) {
             return all;
         }

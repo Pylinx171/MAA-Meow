@@ -70,4 +70,41 @@ int main()
         { { "Doctor#1234", true, false } }, owed, {}, 5, true, { "Doctor#1234" });
     assert(repeat_ok.has_value());
     assert(repeat_ok->index == 0);
+
+    // 同一好友同一天连送多条线索：先逐条销账 sent_pending，多余部分逐条记入 gifts
+    const auto same_day = std::chrono::sys_seconds(std::chrono::days(20800));
+    {
+        std::vector<Gift> recv_gifts;
+        std::vector<SentRecord> sent_one { { "FriendA#1001", "2026-12-24" } };
+        assert(ClueReciprocityPolicy::settle_one_received_gift(recv_gifts, sent_one, { "FriendA#1001", same_day }, true));
+        assert(!ClueReciprocityPolicy::settle_one_received_gift(recv_gifts, sent_one, { "FriendA#1001", same_day }, true));
+        assert(ClueReciprocityPolicy::unreciprocated_count("FriendA#1001", sent_one) == 0);
+        assert(ClueReciprocityPolicy::unreturned_gift_count("FriendA#1001", recv_gifts) == 1);
+    }
+    {
+        std::vector<Gift> recv_gifts;
+        std::vector<SentRecord> sent_one { { "FriendA#1001", "2026-12-24" } };
+        assert(ClueReciprocityPolicy::settle_one_received_gift(recv_gifts, sent_one, { "FriendA#1001", same_day }, true));
+        assert(!ClueReciprocityPolicy::settle_one_received_gift(recv_gifts, sent_one, { "FriendA#1001", same_day }, true));
+        assert(!ClueReciprocityPolicy::settle_one_received_gift(recv_gifts, sent_one, { "FriendA#1001", same_day }, true));
+        assert(ClueReciprocityPolicy::unreciprocated_count("FriendA#1001", sent_one) == 0);
+        assert(ClueReciprocityPolicy::unreturned_gift_count("FriendA#1001", recv_gifts) == 2);
+    }
+    {
+        // 翻页滚动重叠去重：上一页末尾与下一页开头同好友同日且 y 上移则去重，同页多张保留
+        const std::vector<std::pair<Gift, int>> prev_page {
+            { { "FriendA#1001", same_day }, 150 },
+            { { "FriendA#1001", same_day }, 310 },
+            { { "FriendB#1002", same_day }, 470 },
+        };
+        const std::vector<std::pair<Gift, int>> curr_page {
+            { { "FriendB#1002", same_day }, 120 },
+            { { "FriendA#1001", same_day }, 280 },
+        };
+        assert(ClueReciprocityPolicy::scrolled_page_overlap(prev_page, curr_page) == 1);
+        const std::vector<std::pair<Gift, int>> no_shift {
+            { { "FriendB#1002", same_day }, 470 },
+        };
+        assert(ClueReciprocityPolicy::scrolled_page_overlap(prev_page, no_shift) == 0);
+    }
 }

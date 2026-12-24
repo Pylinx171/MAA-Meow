@@ -126,6 +126,14 @@ public:
         return count;
     }
 
+    /** 判断两条线索记录是否来自同一好友且到期日（按天）相同。 */
+    static bool same_gift_day(const Gift& a, const Gift& b)
+    {
+        return same_player(a.sender, b.sender) &&
+               std::chrono::floor<std::chrono::days>(a.expires) ==
+                   std::chrono::floor<std::chrono::days>(b.expires);
+    }
+
     /**
      * 规则 6：收到某好友赠送的线索时，删除已赠送未回赠记录表中该好友最早的 1 条记录。
      * 例：原本有 2 条未回赠记录，收到 1 条回赠后剩 1 条。
@@ -142,6 +150,52 @@ public:
         }
         sent_pending.erase(it);
         return true;
+    }
+
+    /**
+     * 按实际收到的单条线索结算双向欠账：
+     * - 若允许销账且对方在 sent_pending 中有欠账，优先销掉最早的 1 条（返回 true）；
+     * - 否则将该条线索记入待回赠队列 gifts（返回 false），不按同好友同到期日合并吞掉。
+     */
+    static bool settle_one_received_gift(
+        std::vector<Gift>& gifts,
+        std::vector<SentRecord>& sent_pending,
+        const Gift& gift,
+        bool consume_pending_on_new)
+    {
+        if (consume_pending_on_new && consume_one_sent_record(sent_pending, gift.sender)) {
+            return true;
+        }
+        gifts.push_back(gift);
+        return false;
+    }
+
+    /**
+     * 计算滚动扫描相邻两页的重叠卡片数（仅用于剔除翻页重叠拍到的同一张物理卡片）。
+     * 重叠部分必须同时满足：上一页后缀与下一页前缀按好友与到期日逐一匹配，且每张卡片在屏幕上明显上移。
+     */
+    static size_t scrolled_page_overlap(
+        const std::vector<std::pair<Gift, int>>& prev_page,
+        const std::vector<std::pair<Gift, int>>& curr_page,
+        int min_shift_px = 50)
+    {
+        const size_t max_overlap = std::min(prev_page.size(), curr_page.size());
+        for (size_t overlap = max_overlap; overlap > 0; --overlap) {
+            bool matched = true;
+            const size_t prev_offset = prev_page.size() - overlap;
+            for (size_t i = 0; i < overlap; ++i) {
+                const auto& [prev_gift, prev_y] = prev_page[prev_offset + i];
+                const auto& [curr_gift, curr_y] = curr_page[i];
+                if (!same_gift_day(prev_gift, curr_gift) || prev_y < curr_y + min_shift_px) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                return overlap;
+            }
+        }
+        return 0;
     }
 
     /**
