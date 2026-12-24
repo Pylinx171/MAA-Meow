@@ -73,6 +73,7 @@ private:
         std::string& resolved_player_id);
     std::optional<Ledger> load_ledger(const std::filesystem::path& path);
     bool save_ledger(const std::filesystem::path& path, const Ledger& ledger);
+    bool prune_expired_if_needed(const std::filesystem::path& path, Ledger& ledger);
     static size_t register_gifts(Ledger& ledger, const std::vector<Card>& cards, bool consume_pending_on_new);
 
     std::vector<TextRect> read(const cv::Mat& image, const Rect& roi, bool without_det = false);

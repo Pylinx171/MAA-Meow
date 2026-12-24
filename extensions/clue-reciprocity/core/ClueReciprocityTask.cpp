@@ -49,14 +49,15 @@ std::string compact(std::string value)
     return ClueReciprocityPolicy::normalize_player_name(value);
 }
 
-std::string today_iso_date()
+std::string local_iso_date(
+    std::chrono::sys_seconds ts = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()))
 {
-    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    const auto raw_time = std::chrono::system_clock::to_time_t(ts);
     std::tm tm_buf {};
 #ifdef _WIN32
-    localtime_s(&tm_buf, &now);
+    localtime_s(&tm_buf, &raw_time);
 #else
-    localtime_r(&now, &tm_buf);
+    localtime_r(&raw_time, &tm_buf);
 #endif
     std::ostringstream oss;
     oss << std::put_time(&tm_buf, "%Y-%m-%d");
@@ -276,6 +277,9 @@ bool ClueReciprocityTask::run(
     if (!player_id.empty()) {
         ledger->player_id = player_id;
     }
+    if (!prune_expired_if_needed(path, *ledger)) {
+        return false;
+    }
 
     // 规则 1 & 2：首次启用 → 清空线索墙 → 打开线索抽屉扫描接收库并入库登记
     if (!ledger->initialized) {
@@ -353,9 +357,16 @@ std::optional<ClueReciprocityTask::Ledger> ClueReciprocityTask::load_ledger(cons
         ledger.wall_cleared = document->get("wall_cleared", ledger.initialized);
         ledger.initial_own_stock = document->get("initial_own_stock", 0);
         for (const auto& entry : document->at("gifts").as_array()) {
+            const auto expires = std::chrono::sys_seconds(std::chrono::seconds(entry.at("expires").as_long_long()));
+            std::string received_date = entry.get("received_date", std::string {});
+            if (received_date.empty() && expires.time_since_epoch().count() > 0) {
+                // 兼容历史账本：缺失 received_date 时用线索到期日作为保守起始日，避免提前误删。
+                received_date = local_iso_date(expires);
+            }
             ledger.gifts.push_back({
                 entry.at("sender").as_string(),
-                std::chrono::sys_seconds(std::chrono::seconds(entry.at("expires").as_long_long())),
+                expires,
+                std::move(received_date),
             });
         }
         if (document->contains("sent_pending") && document->at("sent_pending").is_array()) {
@@ -380,6 +391,7 @@ bool ClueReciprocityTask::save_ledger(const std::filesystem::path& path, const L
         gifts.emplace_back(json::object {
             { "sender", gift.sender },
             { "expires", static_cast<long long>(gift.expires.time_since_epoch().count()) },
+            { "received_date", gift.received_date },
         });
     }
     auto sent_pending = json::array();
@@ -411,6 +423,22 @@ bool ClueReciprocityTask::save_ledger(const std::filesystem::path& path, const L
     }
     std::filesystem::rename(temporary, path, error);
     return !error;
+}
+
+bool ClueReciprocityTask::prune_expired_if_needed(const std::filesystem::path& path, Ledger& ledger)
+{
+    const auto pruned = ClueReciprocityPolicy::prune_expired_records(
+        ledger.gifts, ledger.sent_pending, local_iso_date());
+    if (pruned.removed_gifts == 0 && pruned.removed_sent == 0) {
+        return true;
+    }
+    Log.info(LogTag, "pruned expired clue records (>=180d)",
+             "removed_gifts", pruned.removed_gifts, "removed_sent", pruned.removed_sent);
+    if (!save_ledger(path, ledger)) {
+        Log.warn(LogTag, "failed to save ledger after pruning expired records");
+        return false;
+    }
+    return true;
 }
 
 // 按实际收到的每一张好友线索逐条结算：对方在 sent_pending 中有欠账则先销账 1 条，
@@ -789,6 +817,7 @@ std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::read_
         return std::vector<Card> {};
     }
     const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    const auto received_today = local_iso_date();
     std::vector<Card> cards;
     for (const auto& expiry : words) {
         const auto remaining = time_left(expiry.text);
@@ -819,7 +848,7 @@ std::optional<std::vector<ClueReciprocityTask::Card>> ClueReciprocityTask::read_
                     word.text.find("取下该线索") != std::string::npos);
         });
         const Rect card { expiry.rect.x, std::max(top + 12, expiry.rect.y - 79), std::max(expiry.rect.width, 60), 28 };
-        cards.push_back({ Gift { *sender_id, now + *remaining }, card, pinned });
+        cards.push_back({ Gift { *sender_id, now + *remaining, received_today }, card, pinned });
     }
     return cards;
 }
@@ -1302,7 +1331,7 @@ std::optional<bool> ClueReciprocityTask::confirm_gift(
                          "remaining", ClueReciprocityPolicy::unreturned_gift_count(recipient.name, ledger.gifts));
             }
             else if (kind == SendDecisionKind::FallbackOnlineToday) {
-                const auto date = today_iso_date();
+                const auto date = local_iso_date();
                 ledger.sent_pending.push_back({ recipient.name, date });
                 save_ledger(path, ledger);
                 Log.info(LogTag, "recorded unreciprocated sent clue", recipient.name, "date", date,

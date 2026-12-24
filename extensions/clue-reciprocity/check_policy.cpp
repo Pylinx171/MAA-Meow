@@ -107,4 +107,28 @@ int main()
         };
         assert(ClueReciprocityPolicy::scrolled_page_overlap(prev_page, no_shift) == 0);
     }
+    {
+        // 180 天有效期自动清理：179 天保留、满 180 天删除、非法/空日期不误删
+        assert(!ClueReciprocityPolicy::is_record_expired("2026-01-01", "2026-06-29"));
+        assert(ClueReciprocityPolicy::is_record_expired("2026-01-01", "2026-06-30"));
+        assert(!ClueReciprocityPolicy::is_record_expired("", "2026-06-30"));
+        assert(!ClueReciprocityPolicy::is_record_expired("invalid", "2026-06-30"));
+
+        std::vector<Gift> aging_gifts {
+            { "FriendA#1001", same_day, "2026-01-01" }, // 满 180 天 -> 删
+            { "FriendA#1001", same_day, "2026-01-02" }, // 179 天 -> 留
+            { "FriendB#1002", same_day, "" },           // 缺失日期 -> 留
+        };
+        std::vector<SentRecord> aging_sent {
+            { "FriendC#1003", "2025-12-31" }, // 181 天 -> 删
+            { "FriendC#1003", "2026-01-01" }, // 180 天 -> 删
+            { "FriendC#1003", "2026-01-02" }, // 179 天 -> 留
+        };
+        const auto pruned = ClueReciprocityPolicy::prune_expired_records(aging_gifts, aging_sent, "2026-06-30");
+        assert(pruned.removed_gifts == 1);
+        assert(pruned.removed_sent == 2);
+        assert(ClueReciprocityPolicy::unreturned_gift_count("FriendA#1001", aging_gifts) == 1);
+        assert(ClueReciprocityPolicy::unreturned_gift_count("FriendB#1002", aging_gifts) == 1);
+        assert(ClueReciprocityPolicy::unreciprocated_count("FriendC#1003", aging_sent) == 1);
+    }
 }

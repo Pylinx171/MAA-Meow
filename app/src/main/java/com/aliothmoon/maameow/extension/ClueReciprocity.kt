@@ -33,6 +33,7 @@ import org.koin.core.context.GlobalContext
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.time.*
 
 /**
  * 礼尚往来协议、开关与账本摘要入口；仅为受支持客户端和带标记的 Core 启用。
@@ -45,6 +46,7 @@ object ClueReciprocity {
     private const val KEY_HIDE_FRIEND_NAMES = "__hide_friend_names__"
     private const val CORE_MARKER = "pylinx/clue-reciprocity"
     private const val LEDGER_DIR_NAME = "clue-reciprocity"
+    internal const val RECORD_EXPIRY_DAYS = 180L
 
     internal val stateRevision = MutableStateFlow(0L)
 
@@ -151,13 +153,13 @@ object ClueReciprocity {
         val receivedUnreciprocated: List<ClueFriendCount> = emptyList(),
     )
 
-    /** 解析礼尚往来账本 JSON 中的「我已赠送(对方未回赠)」与「我未回赠(对方已赠送)」名单。 */
-    fun parseLedgerSummaryJson(rawJson: String): ClueLedgerSummary {
+    /** 解析礼尚往来账本 JSON 中的「我已赠送(对方未回赠)」与「我未回赠(对方已赠送)」名单，自动过滤满 180 天到期记录。 */
+    fun parseLedgerSummaryJson(rawJson: String, today: LocalDate = LocalDate.now()): ClueLedgerSummary {
         val root = runCatching { Json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
             ?: return ClueLedgerSummary()
         return ClueLedgerSummary(
-            sentPending = aggregateFriendCounts(root["sent_pending"] as? JsonArray, "recipient", "name"),
-            receivedUnreciprocated = aggregateFriendCounts(root["gifts"] as? JsonArray, "sender", "name"),
+            sentPending = aggregateFriendCounts(root["sent_pending"] as? JsonArray, "recipient", "sent_date", today),
+            receivedUnreciprocated = aggregateFriendCounts(root["gifts"] as? JsonArray, "sender", "received_date", today),
         )
     }
 
@@ -183,17 +185,19 @@ object ClueReciprocity {
         return runCatching { parseLedgerSummaryJson(ledgerFile.readText()) }.getOrDefault(ClueLedgerSummary())
     }
 
-    /** 按方向指定的姓名字段分别聚合，次数降序、同次数按姓名排序。 */
+    /** 按方向指定的姓名字段分别聚合，跳过已满 180 天未销账记录；次数降序、同次数按姓名排序。 */
     private fun aggregateFriendCounts(
         arr: JsonArray?,
         primaryKey: String,
-        fallbackKey: String,
+        dateKey: String,
+        today: LocalDate,
     ): List<ClueFriendCount> {
         if (arr == null || arr.isEmpty()) return emptyList()
         val counts = linkedMapOf<String, Int>()
         for (elem in arr) {
             val obj = elem as? JsonObject ?: continue
-            val name = (obj[primaryKey] ?: obj[fallbackKey])?.jsonPrimitive?.content?.trim().orEmpty()
+            if (isEntryExpired(obj, dateKey, today)) continue
+            val name = (obj[primaryKey] ?: obj["name"])?.jsonPrimitive?.content?.trim().orEmpty()
             if (name.isNotEmpty()) {
                 counts[name] = (counts[name] ?: 0) + 1
             }
@@ -201,6 +205,16 @@ object ClueReciprocity {
         return counts.entries
             .map { ClueFriendCount(it.key, it.value) }
             .sortedWith(compareByDescending<ClueFriendCount> { it.count }.thenBy { it.name })
+    }
+
+    /** 判断单条账本记录是否自起始日起满 180 天到期；日期缺失或无法解析时不误删。 */
+    private fun isEntryExpired(obj: JsonObject, dateKey: String, today: LocalDate): Boolean {
+        val startDate = obj[dateKey]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            ?: obj["expires"]?.jsonPrimitive?.content?.toLongOrNull()?.takeIf { it > 0L }
+                ?.let { Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+            ?: return false
+        return !startDate.plusDays(RECORD_EXPIRY_DAYS).isAfter(today)
     }
 
     /** 仅改写已启用的基建运行参数；关闭原赠送与交流路径，交给独立 Core 协议处理。 */

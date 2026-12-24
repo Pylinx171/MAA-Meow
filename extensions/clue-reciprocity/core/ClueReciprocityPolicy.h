@@ -15,6 +15,7 @@ struct Gift
 {
     std::string sender;
     std::chrono::sys_seconds expires;
+    std::string received_date {};
 };
 
 struct SentRecord
@@ -43,10 +44,61 @@ struct SendDecision
     size_t index = 0;
 };
 
+struct PruneResult
+{
+    size_t removed_gifts = 0;
+    size_t removed_sent = 0;
+};
+
 class ClueReciprocityPolicy
 {
 public:
     static constexpr int MinimumOwnStockForFallback = 9;
+    static constexpr int RecordExpiryDays = 180;
+
+    /** 解析 YYYY-MM-DD 格式日期为天级时间戳，非法或空字符串返回空。 */
+    static std::optional<std::chrono::sys_days> parse_iso_date_days(std::string_view iso_date)
+    {
+        if (iso_date.size() != 10 || iso_date[4] != '-' || iso_date[7] != '-') {
+            return std::nullopt;
+        }
+        int parts[3] { 0, 0, 0 };
+        constexpr size_t offsets[3] { 0, 5, 8 };
+        constexpr size_t lengths[3] { 4, 2, 2 };
+        for (int p = 0; p < 3; ++p) {
+            for (size_t i = 0; i < lengths[p]; ++i) {
+                const char ch = iso_date[offsets[p] + i];
+                if (ch < '0' || ch > '9') return std::nullopt;
+                parts[p] = parts[p] * 10 + (ch - '0');
+            }
+        }
+        const std::chrono::year_month_day ymd {
+            std::chrono::year(parts[0]),
+            std::chrono::month(static_cast<unsigned>(parts[1])),
+            std::chrono::day(static_cast<unsigned>(parts[2])),
+        };
+        return ymd.ok() ? std::optional<std::chrono::sys_days>(ymd) : std::nullopt;
+    }
+
+    /** 判断某条欠账是否已满有效期（起始日当天算起，满 180 天未销账即视为到期）。 */
+    static bool is_record_expired(
+        std::string_view start_date, std::string_view today_date, int max_days = RecordExpiryDays)
+    {
+        const auto start = parse_iso_date_days(start_date);
+        const auto today = parse_iso_date_days(today_date);
+        return start && today && (*today - *start) >= std::chrono::days(max_days);
+    }
+
+    /** 自动清理「我未回赠(gifts)」与「我已赠送(sent_pending)」中已满 180 天未销账的过期记录。 */
+    static PruneResult prune_expired_records(
+        std::vector<Gift>& gifts, std::vector<SentRecord>& sent_pending,
+        std::string_view today_date, int max_days = RecordExpiryDays)
+    {
+        return PruneResult {
+            std::erase_if(gifts, [&](const Gift& g) { return is_record_expired(g.received_date, today_date, max_days); }),
+            std::erase_if(sent_pending, [&](const SentRecord& r) { return is_record_expired(r.sent_date, today_date, max_days); }),
+        };
+    }
 
     static std::string normalize_player_name(std::string_view raw)
     {
