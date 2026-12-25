@@ -124,7 +124,9 @@ internal fun RegularHourMinuteSection(
     onChange: (Int, Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        if (title.isNotEmpty()) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        }
         Row(
             modifier = Modifier.alpha(if (enabled) 1f else 0.5f),
             verticalAlignment = Alignment.CenterVertically,

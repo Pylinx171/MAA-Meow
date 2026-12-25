@@ -90,7 +90,7 @@ private fun RegularDailyScheduleEditor(
             onFieldsChange(fields.copy(slot2Enabled = checked))
         })
         RegularHourMinuteSection(
-            title = stringResource(slotRes, 2), hour = fields.hour2, minute = fields.minute2,
+            title = "", hour = fields.hour2, minute = fields.minute2,
             minuteStep = 1, minuteMax = 59, enabled = fields.enabled && fields.slot2Enabled, locked = false,
             onChange = { h, m -> onFieldsChange(fields.copy(hour2 = h, minute2 = m)) },
         )
