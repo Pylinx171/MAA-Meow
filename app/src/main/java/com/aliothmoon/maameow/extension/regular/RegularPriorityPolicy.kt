@@ -20,11 +20,13 @@ object RegularPriorityPolicy {
     fun sortRegularChainByPriority(nodes: List<TaskChainNode>): List<TaskChainNode> =
         nodes.sortedBy(::nodePriority).mapIndexed { index, node -> node.copy(order = index) }
 
-    /** 倒计时模块沿用相同业务权重，公招优先于基建和作战。 */
+    /** 倒计时模块沿用相同业务权重，公招优先于基建、作战、信用与领奖。 */
     fun modulePriority(module: RegularCountdownModule): Int = when (module) {
         RegularCountdownModule.RECRUIT -> 20
         RegularCountdownModule.INFRAST -> 30
         RegularCountdownModule.FIGHT -> 40
+        RegularCountdownModule.MALL -> 50
+        RegularCountdownModule.AWARD -> 60
     }
 
     /** 肉鸽总是让出已支持的高优定时模块，不依赖用户的强制启动开关。 */
@@ -42,6 +44,8 @@ object RegularPriorityPolicy {
                 is RecruitConfig -> RegularCountdownModule.RECRUIT !in modules
                 is InfrastConfig -> RegularCountdownModule.INFRAST !in modules
                 is FightConfig -> RegularCountdownModule.FIGHT !in modules
+                is MallConfig -> RegularCountdownModule.MALL !in modules
+                is AwardConfig -> RegularCountdownModule.AWARD !in modules
                 else -> true
             }
         }

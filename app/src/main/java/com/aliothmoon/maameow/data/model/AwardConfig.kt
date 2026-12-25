@@ -17,7 +17,17 @@ data class AwardConfig(
     val orundum: Boolean = false,  // 领取幸运墙合成玉
     val mining: Boolean = false,  // 领取挖矿合成玉
     val specialAccess: Boolean = false,  // 领取周年特殊月卡
-    val signInEvent: Boolean = false  // 领取限时签到活动奖励
+    val signInEvent: Boolean = false,  // 领取限时签到活动奖励
+    /** 定期除草每日定时开关，默认勾选；取消勾选时不触发定时 */
+    val regularScheduleEnabled: Boolean = true,
+    /** 每日定时时间 1（默认 10:00） */
+    val regularScheduleHour1: Int = 10,
+    val regularScheduleMinute1: Int = 0,
+    /** 每日定时时间 2 开关（默认勾选） */
+    val regularSchedule2Enabled: Boolean = true,
+    /** 每日定时时间 2（默认 20:00） */
+    val regularScheduleHour2: Int = 20,
+    val regularScheduleMinute2: Int = 0
 ) : TaskParamProvider {
     override fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
         val paramsJson = buildJsonObject {

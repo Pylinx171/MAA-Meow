@@ -124,7 +124,20 @@ data class MallConfig(
      *
      * 启用后，信用点低于300时停止购买
      */
-    val reserveMaxCredit: Boolean = false
+    val reserveMaxCredit: Boolean = false,
+
+    // ============ 定期除草每日定时 ============
+
+    /** 定期除草每日定时开关，默认勾选；取消勾选时不触发定时 */
+    val regularScheduleEnabled: Boolean = true,
+    /** 每日定时时间 1（默认 10:00） */
+    val regularScheduleHour1: Int = 10,
+    val regularScheduleMinute1: Int = 0,
+    /** 每日定时时间 2 开关（默认勾选） */
+    val regularSchedule2Enabled: Boolean = true,
+    /** 每日定时时间 2（默认 20:00） */
+    val regularScheduleHour2: Int = 20,
+    val regularScheduleMinute2: Int = 0
 ) : TaskParamProvider {
     companion object {
         /**

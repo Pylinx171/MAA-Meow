@@ -3335,6 +3335,10 @@
     <string name="regular_dialog_restart_flow">작업 흐름 다시 시작</string>
     <string name="regular_fight_schedule_enable">매일 정해진 시간에 이성 작전 실행</string>
     <string name="regular_fight_schedule_time_slot">이성 작전 시간 %1$d</string>
+    <string name="regular_mall_schedule_enable">매일 정해진 시간에 크레딧 상점 실행</string>
+    <string name="regular_mall_schedule_time_slot">크레딧 상점 시간 %1$d</string>
+    <string name="regular_award_schedule_enable">매일 정해진 시간에 보상 수령 실행</string>
+    <string name="regular_award_schedule_time_slot">보상 수령 시간 %1$d</string>
     <string name="regular_restart_no_immediate_tasks">지금 바로 실행할 작업이 없습니다.</string>
 
     <string name="home_regular_upcoming_title">곧 실행 예정 (30분 이내)</string>

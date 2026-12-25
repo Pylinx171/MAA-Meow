@@ -96,6 +96,9 @@ class RegularCountdownStore(
 
     @Volatile var activeFightTrigger: RegularCountdownItem? = null
 
+    /** 当前正由 [RegularCountdownExecutor] 触发执行的每日定时（信用收支/领取奖励）条目。 */
+    @Volatile var activeDailyTrigger: RegularCountdownItem? = null
+
     /** 肉鸽仅在本进程实际执行时置位；抢占标记跨停止回调保留。 */
     @Volatile var isRegularRoguelikeRunning: Boolean = false
     @Volatile var resumeRoguelikeAfterPreempt: Boolean = false

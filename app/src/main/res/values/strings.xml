@@ -3337,6 +3337,10 @@
     <string name="regular_dialog_restart_flow">重启流程</string>
     <string name="regular_fight_schedule_enable">每日定时理智作战</string>
     <string name="regular_fight_schedule_time_slot">理智作战时间 %1$d</string>
+    <string name="regular_mall_schedule_enable">每日定时信用收支</string>
+    <string name="regular_mall_schedule_time_slot">信用收支时间 %1$d</string>
+    <string name="regular_award_schedule_enable">每日定时领取奖励</string>
+    <string name="regular_award_schedule_time_slot">领取奖励时间 %1$d</string>
     <string name="regular_restart_no_immediate_tasks">当前没有需要立即执行的任务</string>
 
     <string name="home_regular_upcoming_title">即将执行（30 分钟内）</string>

@@ -64,6 +64,8 @@ import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
 import com.aliothmoon.maameow.presentation.components.rememberStagedBeyondViewportCount
 import com.aliothmoon.maameow.presentation.components.tip.ExpandableTipContent
 import com.aliothmoon.maameow.presentation.components.tip.ExpandableTipIcon
+import com.aliothmoon.maameow.presentation.view.panel.LocalTaskChainState
+import com.aliothmoon.maameow.presentation.view.panel.RegularMallScheduleSection
 import com.aliothmoon.maameow.theme.MaaAnimatedVisibility
 import com.aliothmoon.maameow.utils.i18n.asString
 import kotlinx.coroutines.launch
@@ -368,12 +370,18 @@ private fun MallGeneralTab(
         priorityItems = list
     }
 
+    val isRegularSchedulePage = LocalTaskChainState.current?.isRegularWeeding == true
     LazyColumn(
         state = listState,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(end = 12.dp, bottom = 8.dp)
     ) {
+        if (isRegularSchedulePage) {
+            item(key = "regular_mall_schedule") {
+                RegularMallScheduleSection(config, onConfigChange)
+            }
+        }
         item(key = "mall_basic") {
             BasicMallSettings(config, onConfigChange)
         }

@@ -175,6 +175,18 @@ class AnalyzeTaskChainUseCase(
                 com.aliothmoon.maameow.extension.regular.RegularFightTask(config).toTaskParams(ctx)
             is com.aliothmoon.maameow.data.model.InfrastConfig ->
                 com.aliothmoon.maameow.extension.regular.RegularInfrastTask(config).toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.MallConfig ->
+                if (com.aliothmoon.maameow.extension.regular.RegularDailySchedule.shouldDeferToSchedule(
+                        com.aliothmoon.maameow.extension.regular.RegularCountdownModule.MALL,
+                        config.regularScheduleEnabled,
+                    )
+                ) emptyList() else config.toTaskParams(ctx)
+            is com.aliothmoon.maameow.data.model.AwardConfig ->
+                if (com.aliothmoon.maameow.extension.regular.RegularDailySchedule.shouldDeferToSchedule(
+                        com.aliothmoon.maameow.extension.regular.RegularCountdownModule.AWARD,
+                        config.regularScheduleEnabled,
+                    )
+                ) emptyList() else config.toTaskParams(ctx)
             else -> config.toTaskParams(ctx)
         }
     }

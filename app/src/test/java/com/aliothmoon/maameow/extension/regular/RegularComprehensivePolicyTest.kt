@@ -147,4 +147,37 @@ class RegularComprehensivePolicyTest {
         assertTrue(daytime.closeGameBoundaries(at(12), zone).last { it.first <= at(12) }.second)
     }
 
+    /** 信用收支与领取奖励默认 10:00/20:00 双勾选，取消勾选不触发且次日独立滚动。 */
+    @Test fun `mall and award default to 10 and 20 and skip when unchecked`() {
+        val zone = java.time.ZoneId.systemDefault()
+        val morning = java.time.LocalDate.of(2026, 12, 25).atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val mallCfg = MallConfig()
+        val awardCfg = AwardConfig()
+        assertTrue(mallCfg.regularScheduleEnabled && mallCfg.regularSchedule2Enabled)
+        assertTrue(awardCfg.regularScheduleEnabled && awardCfg.regularSchedule2Enabled)
+        assertEquals(10 to 20, mallCfg.regularScheduleHour1 to mallCfg.regularScheduleHour2)
+        assertEquals(10 to 20, awardCfg.regularScheduleHour1 to awardCfg.regularScheduleHour2)
+
+        val mallItems = RegularDailySchedule.buildMallItems(mallCfg, morning)
+        val awardItems = RegularDailySchedule.buildAwardItems(awardCfg, morning)
+        assertEquals(listOf("MALL_SCHEDULE_1", "MALL_SCHEDULE_2"), mallItems.map { it.id })
+        assertEquals(listOf("AWARD_SCHEDULE_1", "AWARD_SCHEDULE_2"), awardItems.map { it.id })
+
+        val nextMall = RegularDailySchedule.buildMallItems(mallCfg, mallItems[0].triggerAtMs, mallItems[0].triggerAtMs + 60_000L)
+        assertTrue(nextMall[0].triggerAtMs > mallItems[0].triggerAtMs)
+        assertEquals(mallItems[1].triggerAtMs, nextMall[1].triggerAtMs)
+
+        assertTrue(RegularDailySchedule.buildMallItems(mallCfg.copy(regularScheduleEnabled = false), morning).isEmpty())
+        assertTrue(RegularDailySchedule.buildAwardItems(awardCfg.copy(regularScheduleEnabled = false), morning).isEmpty())
+        assertEquals(1, RegularDailySchedule.buildMallItems(mallCfg.copy(regularSchedule2Enabled = false), morning).size)
+        assertEquals(1, RegularDailySchedule.buildAwardItems(awardCfg.copy(regularSchedule2Enabled = false), morning).size)
+
+        val nodes = listOf(TaskChainNode(name = "信用", config = mallCfg), TaskChainNode(name = "领奖", config = awardCfg))
+        val active = listOf(mallItems.first(), awardItems.first())
+        assertTrue(RegularPriorityPolicy.filterNodesForRestartFlow(nodes, active).isEmpty())
+        assertEquals(RegularCountdownModule.MALL, RegularPriorityPolicy.nextDue(listOf(awardItems[0], mallItems[0]), mallItems[0].triggerAtMs)?.module)
+        assertTrue(RegularDailySchedule.shouldDeferToSchedule(RegularCountdownModule.MALL, true, null))
+        assertFalse(RegularDailySchedule.shouldDeferToSchedule(RegularCountdownModule.MALL, false, null))
+    }
+
 }

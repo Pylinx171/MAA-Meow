@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.aliothmoon.maameow.R
+import com.aliothmoon.maameow.data.model.AwardConfig
 import com.aliothmoon.maameow.data.model.FightConfig
+import com.aliothmoon.maameow.data.model.MallConfig
 import com.aliothmoon.maameow.data.model.RoguelikeConfig
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -155,6 +157,7 @@ class RegularCountdownExecutor(
             // 取消同样必须释放执行态与屏保；隐藏失败也不能阻断重排闹钟。
             store.activeInfrastTrigger = null
             store.activeFightTrigger = null
+            store.activeDailyTrigger = null
             store.isCountdownExecuting = false
             store.setExecutingItem(null)
             withContext(NonCancellable) {
@@ -171,6 +174,9 @@ class RegularCountdownExecutor(
         if (chain.isEmpty()) { store.removeItems(setOf(item.id), item.profileId); return true }
         store.activeFightTrigger = item.takeIf { it.module == RegularCountdownModule.FIGHT }
         store.activeInfrastTrigger = item.takeIf { it.module == RegularCountdownModule.INFRAST }
+        store.activeDailyTrigger = item.takeIf {
+            it.module == RegularCountdownModule.MALL || it.module == RegularCountdownModule.AWARD
+        }
         val consumed = if (item.module == RegularCountdownModule.RECRUIT) {
             store.items.value.filter { it.module == item.module && it.profileId == item.profileId && it.triggerAtMs <= nowMillis() + 5_000L }
                 .mapTo(HashSet()) { it.id }
@@ -193,6 +199,8 @@ class RegularCountdownExecutor(
             val cfg = chain.firstNotNullOfOrNull { it.config as? FightConfig }
             if (cfg != null) store.upsertItems(RegularFightSchedule.buildItems(cfg,
                 nowMillis(), nowMillis() + 60_000L, profile.id).filter { it.id == item.id })
+        } else if (ok && (item.module == RegularCountdownModule.MALL || item.module == RegularCountdownModule.AWARD)) {
+            rearmDailyItemAfterSuccess(item, chain, profile.id)
         } else if (!ok) {
             val existingIds = store.items.value.filter { it.belongsToProfile(profile.id) }.mapTo(HashSet()) { it.id }
             val retryItems = consumedItems.filterNot { it.id in existingIds }.ifEmpty {
@@ -205,7 +213,27 @@ class RegularCountdownExecutor(
         store.clearInFlight()
         store.activeInfrastTrigger = null
         store.activeFightTrigger = null
+        store.activeDailyTrigger = null
         return ok
+    }
+
+    /** 信用收支或领取奖励执行成功后，将本次触发槽位自动滚动到次日同一时刻。 */
+    private suspend fun rearmDailyItemAfterSuccess(
+        item: RegularCountdownItem,
+        chain: List<TaskChainNode>,
+        profileId: String,
+    ) {
+        val now = nowMillis()
+        val nextItems = when (item.module) {
+            RegularCountdownModule.MALL -> chain.firstNotNullOfOrNull { it.config as? MallConfig }
+                ?.let { RegularDailySchedule.buildMallItems(it, now, now + 60_000L, profileId) }
+                .orEmpty()
+            RegularCountdownModule.AWARD -> chain.firstNotNullOfOrNull { it.config as? AwardConfig }
+                ?.let { RegularDailySchedule.buildAwardItems(it, now, now + 60_000L, profileId) }
+                .orEmpty()
+            else -> emptyList()
+        }
+        store.upsertItems(nextItems.filter { it.id == item.id })
     }
 
     /** 高优任务排空后重新进入肉鸽；只读取当前仍勾选的配置，不复活用户已取消的任务。 */
@@ -365,6 +393,8 @@ class RegularCountdownExecutor(
             RegularCountdownModule.RECRUIT -> chain.firstOrNull { it.enabled && it.config is RecruitConfig }
             RegularCountdownModule.INFRAST -> chain.firstOrNull { it.enabled && it.config is InfrastConfig }
             RegularCountdownModule.FIGHT -> chain.firstOrNull { it.enabled && it.config is FightConfig }
+            RegularCountdownModule.MALL -> chain.firstOrNull { it.enabled && it.config is MallConfig }
+            RegularCountdownModule.AWARD -> chain.firstOrNull { it.enabled && it.config is AwardConfig }
         } ?: return emptyList()
         return listOfNotNull(wakeUp, target).mapIndexed { idx, node -> node.copy(order = idx) }
     }
@@ -405,5 +435,7 @@ class RegularCountdownExecutor(
         RegularCountdownModule.RECRUIT -> R.string.maa_recruit
         RegularCountdownModule.INFRAST -> R.string.maa_infrast
         RegularCountdownModule.FIGHT -> R.string.maa_fight
+        RegularCountdownModule.MALL -> R.string.maa_mall
+        RegularCountdownModule.AWARD -> R.string.maa_award
     })
 }

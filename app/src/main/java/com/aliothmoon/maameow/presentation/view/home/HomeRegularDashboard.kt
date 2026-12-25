@@ -71,6 +71,14 @@ internal fun HomeRegularDashboard(
             if (fight.isEmpty()) Text(stringResource(R.string.home_regular_recruit_idle), style = MaterialTheme.typography.bodySmall)
             fight.forEach { HomeInfrastCountdownRow(it, isPaused, nowMs) }
         }
+        val dailyItems = items.filter {
+            it.module == RegularCountdownModule.MALL || it.module == RegularCountdownModule.AWARD
+        }
+        if (dailyItems.isNotEmpty()) {
+            HomeDashboardCard(title = "${stringResource(R.string.maa_mall)} / ${stringResource(R.string.maa_award)}") {
+                dailyItems.forEach { HomeInfrastCountdownRow(it, isPaused, nowMs) }
+            }
+        }
         HomeInfrastCountdownsCard(
             groups = infrastGroups,
             isPaused = isPaused,
@@ -173,6 +181,8 @@ private fun HomeUpcomingRow(item: RegularCountdownItem, isPaused: Boolean, nowMs
     val title = when (item.module) {
         RegularCountdownModule.RECRUIT -> stringResource(R.string.home_regular_recruit_slot_star, item.slotIndex + 1, item.starLevel)
         RegularCountdownModule.FIGHT -> item.label.ifBlank { stringResource(R.string.maa_fight) }
+        RegularCountdownModule.MALL -> item.label.ifBlank { stringResource(R.string.maa_mall) }
+        RegularCountdownModule.AWARD -> item.label.ifBlank { stringResource(R.string.maa_award) }
         RegularCountdownModule.INFRAST -> item.label.ifBlank { stringResource(R.string.regular_infrast_harvest) }
     }
     val remainText = if (isPaused && item.triggerAtMs <= nowMs) {

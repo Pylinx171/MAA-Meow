@@ -3279,6 +3279,10 @@
     <string name="regular_dialog_restart_flow">Restart flow</string>
     <string name="regular_fight_schedule_enable">Daily scheduled combat</string>
     <string name="regular_fight_schedule_time_slot">Combat time %1$d</string>
+    <string name="regular_mall_schedule_enable">Daily scheduled credit store</string>
+    <string name="regular_mall_schedule_time_slot">Credit store time %1$d</string>
+    <string name="regular_award_schedule_enable">Daily scheduled reward claim</string>
+    <string name="regular_award_schedule_time_slot">Reward claim time %1$d</string>
     <string name="regular_restart_no_immediate_tasks">No tasks need to run immediately.</string>
 
     <string name="home_regular_upcoming_title">Upcoming (Next 30 Min)</string>

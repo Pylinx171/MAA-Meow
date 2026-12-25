@@ -89,16 +89,27 @@ class RegularWeedingViewModel(
         viewModelScope.launch {
             runCatching {
                 chainState.setNodeEnabled(nodeId, enabled)
-                if (!enabled && chainState.chain.value.any { it.id == nodeId && it.config is RoguelikeConfig }) {
-                    val store = countdownStore
-                    store?.resumeRoguelikeAfterPreempt = false
-                    // 仅停止当前档案的定期肉鸽，避免编辑其他档案时误停运行任务。
-                    if (store?.isRegularRoguelikeRunning == true &&
-                        (store.regularRoguelikeProfileId == null ||
-                            store.regularRoguelikeProfileId == chainState.profileId.value)) {
-                        store.isRegularRoguelikeRunning = false
-                        store.regularRoguelikeProfileId = null
-                        compositionService.stop()
+                if (!enabled) {
+                    val target = chainState.chain.value.firstOrNull { it.id == nodeId }?.config
+                    val profileId = chainState.profileId.value
+                    when (target) {
+                        is com.aliothmoon.maameow.data.model.MallConfig ->
+                            countdownStore?.clearModule(RegularCountdownModule.MALL, profileId)
+                        is com.aliothmoon.maameow.data.model.AwardConfig ->
+                            countdownStore?.clearModule(RegularCountdownModule.AWARD, profileId)
+                        is RoguelikeConfig -> {
+                            val store = countdownStore
+                            store?.resumeRoguelikeAfterPreempt = false
+                            // 仅停止当前档案的定期肉鸽，避免编辑其他档案时误停运行任务。
+                            if (store?.isRegularRoguelikeRunning == true &&
+                                (store.regularRoguelikeProfileId == null ||
+                                    store.regularRoguelikeProfileId == profileId)) {
+                                store.isRegularRoguelikeRunning = false
+                                store.regularRoguelikeProfileId = null
+                                compositionService.stop()
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             }
@@ -328,7 +339,8 @@ class RegularWeedingViewModel(
                 // 先验证主力队，配置不完整时保持原定期任务暂停，避免误恢复其他档案。
                 if (restart) countdownStore?.setPaused(false)
                 val fightArmed = countdownStore?.let { RegularFightSchedule.armMissing(scheduledNodes, it, runContext.profileId.orEmpty()) } == true
-                val plan = preparePlan(runContext, allowEmpty = shiftArmed || fightArmed || restartingFlow) ?: return@launch
+                val dailyArmed = countdownStore?.let { RegularDailySchedule.armMissing(scheduledNodes, it, runContext.profileId.orEmpty()) } == true
+                val plan = preparePlan(runContext, allowEmpty = shiftArmed || fightArmed || dailyArmed || restartingFlow) ?: return@launch
                 Timber.i("定期除草启动 profile=%s tasks=%d", plan.profileId, plan.params.size)
                 if (plan.params.isEmpty() && plan.sideTasks.isEmpty()) {
                     _effects.send(UiEffect.toast(R.string.regular_infrast_shift_scheduled_toast))

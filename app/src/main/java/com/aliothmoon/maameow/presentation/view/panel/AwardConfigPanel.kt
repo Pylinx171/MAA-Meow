@@ -34,6 +34,7 @@ fun AwardConfigPanel(
     onConfigChange: (AwardConfig) -> Unit
 ) {
     var freeGachaTipExpanded by remember { mutableStateOf(false) }
+    val isRegularSchedulePage = LocalTaskChainState.current?.isRegularWeeding == true
 
     Column(
         modifier = Modifier
@@ -42,6 +43,9 @@ fun AwardConfigPanel(
             .padding(start = 12.dp, top = 2.dp, bottom = 4.dp, end = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (isRegularSchedulePage) {
+            RegularAwardScheduleSection(config = config, onConfigChange = onConfigChange)
+        }
         CheckBoxWithLabel(
             checked = config.award,
             onCheckedChange = { onConfigChange(config.copy(award = it)) },

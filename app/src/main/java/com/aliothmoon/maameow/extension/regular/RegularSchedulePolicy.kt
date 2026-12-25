@@ -62,6 +62,12 @@ enum class RegularCountdownModule {
 
     /** 理智作战每日独立启动器 */
     FIGHT,
+
+    /** 信用收支每日独立启动器 */
+    MALL,
+
+    /** 领取奖励每日独立启动器 */
+    AWARD,
 }
 
 /**
