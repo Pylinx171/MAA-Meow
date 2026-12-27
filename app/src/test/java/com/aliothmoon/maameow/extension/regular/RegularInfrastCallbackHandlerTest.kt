@@ -71,4 +71,79 @@ class RegularInfrastCallbackHandlerTest {
         }
     }
 
+    private val meeting = InfrastRoomTeams("会客室#1", "会客室", listOf(InfrastTeamRecord(1, listOf("伊内丝", "伺夜"))))
+    private val trade = InfrastRoomTeams("贸易站#3", "贸易站3", listOf(InfrastTeamRecord(1, listOf("古米"))))
+    private var shiftSnapshot = InfrastTeamSnapshot()
+    private val shiftItems = mutableMapOf<String, List<RegularCountdownItem>>()
+    private val shiftSession = RegularCallbackRouter.Session("regular", true,
+        InfrastConfig(regularShiftEnabled = true, regularFiammettaEnabled = false))
+
+    /** 仅记录内存待办与排程变化，不模拟界面、识别器或设备。 */
+    private fun arrangeShiftState() {
+        shiftSnapshot = InfrastTeamSnapshot(rooms = listOf(meeting, trade),
+            selections = mapOf(meeting.roomKey to InfrastRoomSelection(1), trade.roomKey to InfrastRoomSelection(1)),
+            pendingShiftOutRooms = listOf(meeting.roomKey, trade.roomKey))
+        every { repo.snapshotOf("regular") } answers { shiftSnapshot }
+        every { repo.updatePendingShiftOutRooms(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(pendingShiftOutRooms = firstArg())
+        }
+        every { repo.updatePendingShiftBackRooms(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(pendingShiftBackRooms = firstArg())
+        }
+        coEvery { store.replaceModuleActionItems(any(), any(), any(), "regular") } coAnswers {
+            shiftItems[secondArg()] = thirdArg()
+        }
+        coEvery { store.upsertItems(any()) } coAnswers {
+            firstArg<List<RegularCountdownItem>>().groupBy { it.actionType }.forEach { (action, items) -> shiftItems[action] = items }
+        }
+    }
+
+    /** 部分成功与候选成功都只迁移已确认房间，重复回报也不能丢待办或生成零秒回岗。 */
+    @Test fun confirmedOutgoingAndDeferredRoomsRemainRecoverable() = runTest {
+        for (mode in listOf("shift_out", "shift_back")) {
+            arrangeShiftState()
+            val details = com.alibaba.fastjson2.JSON.parseObject("""{"mode":"$mode","shift_evidence_version":1,
+                "dorm_scan_ok":true,"dorm_rest_times":{},"deferred_rooms":{"贸易站#3":"capacity_insufficient"},
+                "swapped_rooms":[],"candidate_swapped_rooms":[]}""")
+            details[if (mode == "shift_out") "swapped_rooms" else "candidate_swapped_rooms"] = listOf(meeting.roomKey)
+            repeat(2) { handler.handle("RegularInfrastShiftResult", details, shiftSession) }
+            assertEquals(listOf(trade.roomKey), shiftSnapshot.pendingShiftOutRooms)
+            assertEquals(listOf(meeting.roomKey), shiftSnapshot.pendingShiftBackRooms)
+            assertTrue(shiftItems.getValue("SHIFT_BACK").isEmpty())
+            assertEquals(now + 30 * 60_000L, shiftItems.getValue("SHIFT_BACK_RESCAN").single().triggerAtMs)
+            assertEquals(listOf(trade.roomKey), shiftItems.getValue("SHIFT_OUT").single().roomKeys)
+            assertTrue(shiftItems.values.flatten().all { it.profileId == "regular" })
+        }
+    }
+
+    /** 明确满心情允许零秒，切队失败仍重扫；仅确认回岗后才移除待换回房间。 */
+    @Test fun fullMoodAndUnverifiedReturnHaveDifferentTransitions() = runTest {
+        arrangeShiftState()
+        val details = com.alibaba.fastjson2.JSON.parseObject("""{"mode":"shift_out","shift_evidence_version":1,
+            "dorm_scan_ok":true,"dorm_rest_times":{},"dorm_full_operators":["伊内丝","伺夜"],
+            "swapped_rooms":["会客室#1"]}""")
+        handler.handle("RegularInfrastShiftResult", details, shiftSession)
+        assertEquals(now + RegularWaitPolicy.BUFFER_MS, shiftItems.getValue("SHIFT_BACK").single().triggerAtMs)
+        details["mode"] = "shift_back"
+        details["swapped_rooms"] = emptyList<String>()
+        details["deferred_rooms"] = JSONObject.of(meeting.roomKey, "queue_unverified")
+        handler.handle("RegularInfrastShiftResult", details, shiftSession)
+        assertTrue(shiftItems.getValue("SHIFT_BACK").isEmpty())
+        assertEquals(listOf(meeting.roomKey), shiftSnapshot.pendingShiftBackRooms)
+        details["swapped_rooms"] = listOf(meeting.roomKey)
+        handler.handle("RegularInfrastShiftResult", details, shiftSession)
+        assertTrue(shiftSnapshot.pendingShiftBackRooms.isEmpty())
+        assertEquals(listOf(trade.roomKey), shiftSnapshot.pendingShiftOutRooms)
+    }
+
+    /** 旧核心没有证据契约时保留双向待办，清除自动操作而不是向旧重扫旁路继续发命令。 */
+    @Test fun legacyCoreHoldsPendingWithoutAutomaticReturn() = runTest {
+        arrangeShiftState()
+        handler.handle("RegularInfrastShiftResult", JSONObject.of("mode", "shift_out",
+            "swapped_rooms", listOf(meeting.roomKey)), shiftSession)
+        assertEquals(listOf(meeting.roomKey, trade.roomKey), shiftSnapshot.pendingShiftOutRooms)
+        assertEquals(listOf(meeting.roomKey), shiftSnapshot.pendingShiftBackRooms)
+        assertTrue(shiftItems.values.all { it.isEmpty() })
+    }
+
 }

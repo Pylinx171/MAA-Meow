@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <regex>
+#include <iterator>
 
 namespace asst::pylinx
 {
@@ -80,42 +81,23 @@ void fill_shift_details(
     out_details["dorm_capacity"] = capacity;
 }
 
-bool is_op_resting(const std::string& op, const std::map<std::string, int>& rest_seconds)
-{
-    if (op.empty()) return false;
-    if (const auto it = rest_seconds.find(op); it != rest_seconds.end() && it->second > 0) return true;
-    for (const auto& [name, sec] : rest_seconds) {
-        if (sec > 0 && (name.find(op) != std::string::npos || op.find(name) != std::string::npos)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// 恢复定时后重扫筛选：若控制中枢仍在休息则全体延后，否则返回已恢复完成的房间
+// 全队均明确满心情才就绪；中枢缺证据或仍恢复时，其他房间一并等待。
 std::vector<InfrastScheduledShiftTask::TargetRoom> filter_ready_rescan_targets(
     const std::vector<InfrastScheduledShiftTask::TargetRoom>& targets,
-    const std::map<std::string, int>& rest_seconds)
+    const std::map<std::string, int>& rest_seconds,
+    const std::set<std::string>& full_operators, bool scanned)
 {
-    for (const auto& t : targets) {
-        if (t.room_key.rfind("控制中枢", 0) == 0) {
-            for (const auto& op : t.primary_ops) {
-                if (is_op_resting(op, rest_seconds)) return {};
-            }
-        }
+    if (!scanned) return {};
+    const auto ready = [&](const auto& target) {
+        return !target.primary_ops.empty() && std::all_of(target.primary_ops.begin(), target.primary_ops.end(),
+            [&](const auto& op) { return full_operators.contains(op) && !rest_seconds.contains(op); });
+    };
+    for (const auto& target : targets) {
+        if (target.room_key.rfind("控制中枢", 0) == 0 && !ready(target)) return {};
     }
-    std::vector<InfrastScheduledShiftTask::TargetRoom> ready;
-    for (const auto& t : targets) {
-        bool any_resting = false;
-        for (const auto& op : t.primary_ops) {
-            if (is_op_resting(op, rest_seconds)) {
-                any_resting = true;
-                break;
-            }
-        }
-        if (!any_resting) ready.push_back(t);
-    }
-    return ready;
+    std::vector<InfrastScheduledShiftTask::TargetRoom> result;
+    std::copy_if(targets.begin(), targets.end(), std::back_inserter(result), ready);
+    return result;
 }
 }
 
@@ -124,49 +106,52 @@ InfrastScheduledShiftTask::InfrastScheduledShiftTask(AbstractTask& task)
 {
 }
 
+// 换下前纯扫描预留容量，换回与重扫共用完整证据门控；部分失败也回传已确认结果。
 bool InfrastScheduledShiftTask::run(
-    const json::value& params,
-    json::value& out_details,
-    bool& out_need_dorm_fill)
+    const json::value& params, json::value& out_details, bool& out_need_dorm_fill)
 {
     const std::string mode = params.get("mode", std::string {});
     const auto targets = parse_targets(params);
     const int dorm_count = std::clamp(params.get("dorm_count", 4), 1, 4);
     const int wait_seconds = std::clamp(params.get("wait_bell_seconds", 30), 3, 60);
-    const bool valid_mode =
-        mode == "shift_out" || mode == "shift_back" || mode == "shift_back_rescan" || mode == "secondary_shift";
-    if (!valid_mode || targets.empty()) {
-        LogError << "InfrastScheduledShiftTask| 无效换班参数 mode=" << mode;
-        return false;
-    }
-
+    if (targets.empty()) return false;
     if (mode == "secondary_shift") return run_secondary(targets, wait_seconds, dorm_count, out_details, out_need_dorm_fill);
-    if (mode == "shift_back_rescan") return run_rescan(targets, dorm_count, out_details, out_need_dorm_fill);
-
-    LogInfo << "InfrastScheduledShiftTask| 开始定时换班 mode=" << mode << " targets=" << targets.size();
-    std::vector<std::string> swapped;
-    if (!execute_room_swaps(mode, targets, swapped)) {
-        return false;
-    }
-
-    // 仅在本次实际换出过队伍时等待铃铛并点击干员休整，避免无换班时无效空等
-    if (!swapped.empty()) {
-        const int delay_sec = (mode == "shift_out") ? wait_seconds : 3;
-        wait_bell_and_rest_operators(delay_sec);
-    }
-
+    if (mode != "shift_out" && mode != "shift_back" && mode != "shift_back_rescan") return false;
+    m_deferred_rooms.clear();
     std::map<std::string, int> rest_seconds;
     int stationed = 0;
     int capacity = dorm_count * 5;
-    const bool scanned = scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity);
-    const auto candidate_swapped = mode == "shift_back" && scanned
+    scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity, false);
+    m_available_slots = m_dorm_scan_ok ? capacity - stationed + static_cast<int>(m_full_operators.size()) : -1;
+    const auto eligible = mode == "shift_out" ? targets
+        : filter_ready_rescan_targets(targets, rest_seconds, m_full_operators, m_dorm_scan_ok);
+    m_ready_rooms.clear();
+    for (const auto& target : eligible) m_ready_rooms.insert(target.room_key);
+    std::vector<std::string> swapped;
+    const bool navigated = execute_room_swaps(mode, targets, swapped);
+    if (!navigated) m_dorm_scan_ok = false;
+    if (navigated && !swapped.empty()) {
+        wait_bell_and_rest_operators(mode == "shift_out" ? wait_seconds : 3);
+        scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity);
+    }
+    const auto candidates = mode != "shift_out" && m_dorm_scan_ok
         ? swap_candidates(params, dorm_count, rest_seconds, stationed, capacity) : std::vector<std::string> {};
-
-    out_need_dorm_fill = (capacity > 0 && stationed < capacity);
-    fill_shift_details(mode, swapped, rest_seconds, stationed, capacity, out_details, candidate_swapped);
-    LogInfo << "InfrastScheduledShiftTask| 完成 swapped=" << swapped.size()
-            << " rest_ops=" << rest_seconds.size() << " dorm=" << stationed << "/" << capacity;
+    out_need_dorm_fill = m_dorm_scan_ok && stationed < capacity;
+    fill_shift_details(mode, swapped, rest_seconds, stationed, capacity, out_details, candidates);
+    fill_shift_evidence(out_details);
+    LogInfo << "InfrastScheduledShiftTask| 换班核验" << out_details;
     return true;
+}
+
+// 新证据单独扩展回报，正休息秒数保持旧协议和菲亚路径的语义。
+void InfrastScheduledShiftTask::fill_shift_evidence(json::value& details) const
+{
+    json::array full;
+    for (const auto& name : m_full_operators) full.emplace_back(name);
+    details["shift_evidence_version"] = 1;
+    details["dorm_scan_ok"] = m_dorm_scan_ok;
+    details["dorm_full_operators"] = std::move(full);
+    details["deferred_rooms"] = m_deferred_rooms;
 }
 
 // 二队轮换与宿舍重扫分别封装，避免把多种模式的状态混入一次换班。
@@ -206,58 +191,20 @@ bool InfrastScheduledShiftTask::has_empty_dorm_slot(int dorm_count)
     return scanned && capacity > 0 && stationed < capacity;
 }
 
-bool InfrastScheduledShiftTask::run_rescan(
-    const std::vector<TargetRoom>& targets, int dorm_count,
-    json::value& out_details, bool& out_need_dorm_fill)
-{
-    const std::string mode = "shift_back_rescan";
-    std::map<std::string, int> rest_seconds;
-    int stationed = 0;
-    int capacity = dorm_count * 5;
-    scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity);
-    const auto ready = filter_ready_rescan_targets(targets, rest_seconds);
-    std::vector<std::string> swapped;
-    if (!ready.empty() && execute_room_swaps("shift_back", ready, swapped) && !swapped.empty()) {
-        wait_bell_and_rest_operators(3);
-        std::map<std::string, int> dummy_rest;
-        scan_non_work_area(false, dorm_count, dummy_rest, stationed, capacity);
-    }
-    out_need_dorm_fill = (capacity > 0 && stationed < capacity);
-    fill_shift_details(mode, swapped, rest_seconds, stationed, capacity, out_details);
-    LogInfo << "InfrastScheduledShiftTask| 重扫恢复 ready=" << ready.size()
-        << " swapped=" << swapped.size() << " rest_ops=" << rest_seconds.size();
-    return true;
-}
-
-// 使用本次宿舍实测容量筛选候选，识别失败时由调用方禁止换下。
+// 候选与普通换下共用逐房间预算，已在目标队列时可幂等确认而不重复扣位。
 std::vector<std::string> InfrastScheduledShiftTask::swap_candidates(
     const json::value& params, int dorm_count, std::map<std::string, int>& rest_seconds,
     int& stationed, int& capacity)
 {
-    const int active_resting = static_cast<int>(rest_seconds.size());
-    int available_slots = std::max(capacity - stationed, capacity - active_resting);
-    std::vector<TargetRoom> selected_candidates;
-    // 只接收明确勾选且尚未换下的候选；不再盲猜会客室或当前队列。
-    if (available_slots > 0) {
-        for (const auto& candidate : parse_targets(params, "candidate_targets")) {
-            if (candidate.op_count <= 0 || candidate.op_count > available_slots) continue;
-            selected_candidates.push_back(candidate);
-            available_slots -= candidate.op_count;
-        }
+    const auto candidates = parse_targets(params, "candidate_targets");
+    std::vector<std::string> swapped;
+    m_available_slots = m_dorm_scan_ok ? capacity - stationed + static_cast<int>(m_full_operators.size()) : -1;
+    if (!candidates.empty() && !execute_room_swaps("shift_out", candidates, swapped)) m_dorm_scan_ok = false;
+    if (m_dorm_scan_ok && !swapped.empty()) {
+        wait_bell_and_rest_operators(15);
+        scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity);
     }
-    std::vector<std::string> candidate_swapped;
-    if (!selected_candidates.empty()) {
-        execute_room_swaps("shift_out", selected_candidates, candidate_swapped);
-        if (!candidate_swapped.empty()) {
-            wait_bell_and_rest_operators(15);
-            rest_seconds.clear();
-            scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity);
-        }
-        LogInfo << "InfrastScheduledShiftTask| 候选换下 selected=" << selected_candidates.size()
-                << " swapped=" << candidate_swapped.size() << " available_slots=" << available_slots;
-    }
-
-    return candidate_swapped;
+    return swapped;
 }
 
 // 扫描真实宿舍恢复时间，同时保留目标与队友的休息证据。
@@ -301,11 +248,13 @@ bool InfrastScheduledShiftTask::reapply_room_queue(const TargetRoom& target)
     return execute_room_swaps("reapply", { target }, swapped);
 }
 
+// 逐房间确认结果；未找到、导航失败和点击未生效均保留可重试原因。
 bool InfrastScheduledShiftTask::execute_room_swaps(
     const std::string& mode,
     const std::vector<TargetRoom>& targets,
     std::vector<std::string>& out_swapped)
 {
+    for (const auto& target : targets) m_deferred_rooms[target.room_key] = "queue_unverified";
     if (!tap_and_wait(OverviewEnterPoint.x, OverviewEnterPoint.y, 1200) ||
         !tap_and_wait(FirstEditQueueBtn.x, FirstEditQueueBtn.y, 1000)) {
         return false;
@@ -329,7 +278,7 @@ bool InfrastScheduledShiftTask::execute_room_swaps(
                 LogInfo << "InfrastScheduledShiftTask| 房间翻页连续停滞 cur=" << cur << "，提前结束";
                 break;
             }
-            if (!tap_and_wait(NextRoomArrowBtn.x, NextRoomArrowBtn.y, 900)) return false;
+            if (!tap_and_wait(NextRoomArrowBtn.x, NextRoomArrowBtn.y, 900)) break;
             continue;
         }
         stuck_retries = 0;
@@ -340,22 +289,31 @@ bool InfrastScheduledShiftTask::execute_room_swaps(
             const int seq = (title_seq > 0) ? title_seq : ++facility_seq[base];
             facility_seq[base] = std::max(facility_seq[base], seq);
             const std::string room_key = base + "#" + std::to_string(seq);
-            for (const auto& t : targets) {
-                if (t.room_key == room_key) {
-                    bool swapped = false;
-                    swap_current_room_if_matched(mode, t, swapped);
-                    if (swapped) out_swapped.push_back(room_key);
-                    ++matched_targets;
-                    break;
-                }
-            }
+            matched_targets += swap_room_by_key(mode, targets, room_key, out_swapped) ? 1 : 0;
             if (matched_targets >= static_cast<int>(targets.size())) break;
         }
         if (total > 0 && cur >= total) break;
-        if (!tap_and_wait(NextRoomArrowBtn.x, NextRoomArrowBtn.y, 700)) return false;
+        if (!tap_and_wait(NextRoomArrowBtn.x, NextRoomArrowBtn.y, 700)) break;
     }
-    tap_and_wait(PopupDismissPoint.x, PopupDismissPoint.y, 600);
-    tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
-    return true;
+    return tap_and_wait(PopupDismissPoint.x, PopupDismissPoint.y, 600) &&
+        tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
 }
+// 匹配与确认分开：导航计数只统计找到的房间，成功列表只收录已经视觉确认的目标。
+bool InfrastScheduledShiftTask::swap_room_by_key(
+    const std::string& mode, const std::vector<TargetRoom>& targets, const std::string& key,
+    std::vector<std::string>& confirmed)
+{
+    for (const auto& target : targets) {
+        if (target.room_key != key) continue;
+        bool swapped = false;
+        swap_current_room_if_matched(mode, target, swapped);
+        if (swapped) {
+            confirmed.push_back(key);
+            m_deferred_rooms.erase(key);
+        }
+        return true;
+    }
+    return false;
+}
+
 }

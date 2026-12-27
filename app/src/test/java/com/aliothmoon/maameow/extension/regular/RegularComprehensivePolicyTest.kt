@@ -180,4 +180,19 @@ class RegularComprehensivePolicyTest {
         assertFalse(RegularDailySchedule.shouldDeferToSchedule(RegularCountdownModule.MALL, false, null))
     }
 
+    /** 主目标与候选均带有效名单及完整队伍预留人数，重扫也不漏发候选。 */
+    @Test fun `shift protocol carries the same evidence for direct and candidate targets`() {
+        val meeting = room("会客室#1", 2)
+        val snap = InfrastTeamSnapshot(rooms = listOf(meeting), selections = mapOf(meeting.roomKey to InfrastRoomSelection(1)),
+            pendingShiftOutRooms = listOf(meeting.roomKey))
+        val target = ShiftTarget(meeting.roomKey, meeting.displayName, 1, 2)
+        val params = RegularInfrastTask(InfrastConfig()).buildShiftParamsJson("shift_back_rescan", snap, listOf(target))
+        val parsed = com.alibaba.fastjson2.JSON.parseObject(params.toString())
+        val direct = parsed.getJSONArray("targets").getJSONObject(0)
+        val candidate = parsed.getJSONArray("candidate_targets").getJSONObject(0)
+        assertEquals(direct, candidate)
+        assertEquals(2, direct.getIntValue("op_count"))
+        assertEquals(meeting.teams.first().operators, direct.getJSONArray("primary_ops").toList())
+    }
+
 }

@@ -6,6 +6,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -19,9 +20,9 @@ namespace asst::pylinx
 {
 /**
  * 定期除草「基建定时换班」执行任务：
- * 1. shift_out：进入「进驻总览 → 编辑队列」，确认主力一队在岗后切换至目标二队；
+ * 1. shift_out：纯扫描核验宿舍容量，再进入编辑队列确认来源并切换至目标二队；
  *    退回基建主页延时 30 秒并监测右上铃铛点击「干员休整」；再进「非工作区」逐宿舍 OCR 剩余休息时间。
- * 2. shift_back：进入「进驻总览 → 编辑队列」将到期房间换回主力一队，并点击铃铛「干员休整」。
+ * 2. shift_back/shift_back_rescan：仅全队明确满心情时换回，切后复核队列；未知保留待办。
  * 3. 返回宿舍空位状态，供调用方决定是否补满空闲干员。
  */
 class InfrastScheduledShiftTask final : private InstHelper
@@ -34,7 +35,7 @@ public:
         int primary_queue = 0;
         int secondary_queue = 0;
         int team_count = 2;
-        // 候选队去交集后的休息人数，未知时按满队保守预留。
+        // 按完整主队人数保守预留，不能凭静态交集低估本次离岗人数。
         int op_count = 5;
         bool swap_any_active = false;
         std::vector<std::string> primary_ops;
@@ -76,6 +77,17 @@ public:
     bool has_empty_dorm_slot(int dorm_count = 4);
 
 private:
+    bool m_dorm_scan_ok = false;
+    int m_available_slots = -1;
+    std::set<std::string> m_full_operators;
+    std::set<std::string> m_dorm_seen;
+    std::set<std::string> m_ready_rooms;
+    json::object m_deferred_rooms;
+    bool scan_single_dorm(int index, std::map<std::string, int>& rest_seconds);
+    void fill_shift_evidence(json::value& details) const;
+    int queue_button_state(int queue);
+    bool confirm_room_queue(int desired, int source, const std::string& title);
+    bool is_button_gray(const cv::Mat& image, const Rect& roi) const;
     inline static const Rect OverviewEnterPoint { 120, 120, 1, 1 };
     inline static const Rect FirstEditQueueBtn { 508, 232, 1, 1 };
     inline static const Rect NextRoomArrowBtn { 1140, 340, 1, 1 };
@@ -104,12 +116,12 @@ private:
     "控制中枢", "会客室", "制造站", "贸易站", "发电站", "办公室", "回收站",
 };
 
+    bool swap_room_by_key(const std::string& mode, const std::vector<TargetRoom>& targets,
+                          const std::string& key, std::vector<std::string>& confirmed);
     bool rotate_current_queue(const TargetRoom& target, bool& out_swapped);
-    // 模式专用执行入口，分别保持换班与重扫的输入输出边界。
+    // 二队保留独立调度，主队普通换回与重扫共用证据门控。
     bool run_secondary(const std::vector<TargetRoom>& targets, int wait_seconds, int dorm_count,
                        json::value& out_details, bool& out_need_dorm_fill);
-    bool run_rescan(const std::vector<TargetRoom>& targets, int dorm_count,
-                    json::value& out_details, bool& out_need_dorm_fill);
     std::vector<std::string> swap_candidates(
         const json::value& params, int dorm_count, std::map<std::string, int>& rest_seconds,
         int& stationed, int& capacity);
@@ -129,8 +141,9 @@ private:
         int dorm_count,
         std::map<std::string, int>& out_rest_seconds,
         int& out_stationed,
-        int& out_capacity);
-    void read_single_dorm_rest_times(std::map<std::string, int>& out_rest_seconds);
+        int& out_capacity,
+        bool allow_rest = true);
+    bool read_single_dorm_rest_times(std::map<std::string, int>& out_rest_seconds);
 
     bool is_button_blue(const cv::Mat& image, const Rect& roi) const;
     std::vector<TextRect> read_ocr(const cv::Mat& image, const Rect& roi);

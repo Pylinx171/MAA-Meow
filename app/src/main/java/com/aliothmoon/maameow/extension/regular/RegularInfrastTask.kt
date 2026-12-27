@@ -143,7 +143,7 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
     }
 
-    /** 构造定时换班任务参数（shift_out 按宿舍容量分批；shift_back 按到期 roomKeys 换回）。 */
+    /** 构造定时换班任务参数（shift_out 按宿舍容量分批；shift_back 核验所有未回岗房间与中枢待办）。 */
     private fun buildScheduledShiftParams(
         ctx: TaskParamContext,
         trigger: RegularCountdownItem,
@@ -159,10 +159,13 @@ class RegularInfrastTask(private val config: InfrastConfig) {
                 onlyRoomKeys = onlyKeys,
                 selectionOrder = snap.selectionOrder,
             )
-            repo.updatePendingShiftOutRooms(plan.pendingRoomKeys, ctx.profileId)
-            plan.batchTargets
+            val requested = plan.batchTargets.filterNot { it.roomKey in snap.pendingShiftBackRooms }
+            repo.updatePendingShiftOutRooms((snap.pendingShiftOutRooms + plan.pendingRoomKeys +
+                requested.map { it.roomKey }).distinct().filterNot { it in snap.pendingShiftBackRooms }, ctx.profileId)
+            requested
         } else {
-            val backKeys = trigger.roomKeys.toSet()
+            val backKeys = (trigger.roomKeys + snap.pendingShiftBackRooms +
+                snap.pendingShiftOutRooms.filter { it.startsWith("控制中枢") }).toSet()
             snap.rooms.mapNotNull { room ->
                 if (room.roomKey !in backKeys) return@mapNotNull null
                 val sel = snap.selections[room.roomKey]
@@ -222,54 +225,41 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
     }
 
-    /** 构造定时换班下发给 MaaCore 的 JSON 参数。 */
-    private fun buildShiftParamsJson(
-        mode: String,
-        snap: InfrastTeamSnapshot,
-        targets: List<ShiftTarget>,
+    /** 两类目标共享同一参数构造，避免候选漏发名单；完整主队人数用于保守容量预留。 */
+    private fun shiftTargetJson(snap: InfrastTeamSnapshot, target: ShiftTarget) = buildJsonObject {
+        val room = snap.rooms.first { it.roomKey == target.roomKey }
+        val operators = RegularInfrastShiftPlanner.removeIntersectionOperators(room, target.primaryQueue, snap.rooms)
+            .map(RegularInfrastShiftPlanner::cleanName).filter { it.isNotEmpty() }.distinct()
+        put("room_key", target.roomKey)
+        put("display_name", target.displayName)
+        put("primary_queue", target.primaryQueue)
+        put("secondary_queue", target.secondaryQueue)
+        put("primary_ops", buildJsonArray { operators.forEach { add(JsonPrimitive(it)) } })
+        put("op_count", room.teams.firstOrNull { it.queueIndex == target.primaryQueue }?.operators.orEmpty()
+            .map(RegularInfrastShiftPlanner::cleanName).filter { it.isNotEmpty() }.distinct().size)
+    }
+
+    /** 构造可确定性验证的协议；重扫也携带候选，所有换回请求包含中枢待办以维持底线。 */
+    internal fun buildShiftParamsJson(
+        mode: String, snap: InfrastTeamSnapshot, targets: List<ShiftTarget>,
     ) = buildJsonObject {
-        val rooms = snap.rooms
-        val roomByKey = rooms.associateBy { it.roomKey }
         put("scheduled_shift_mode", mode)
         put("dorm_count", snap.dormCount.coerceIn(1, 4))
         put("wait_bell_seconds", 30)
         put("facility", buildJsonArray { })
-        if (mode == "shift_back") {
+        if (mode != "shift_out") {
             put("candidate_targets", buildJsonArray {
                 snap.pendingShiftOutRooms.distinct().forEach { key ->
-                    val room = roomByKey[key] ?: return@forEach
-                    val sel = snap.selections[key] ?: return@forEach
-                    if (sel.primaryQueueIndex <= 0 || key in snap.pendingShiftBackRooms) return@forEach
-                    val secondary = RegularInfrastShiftPlanner.resolveSecondaryQueue(room, sel)
-                    if (secondary <= 0) return@forEach
-                    add(buildJsonObject {
-                        put("room_key", key)
-                        put("display_name", room.displayName)
-                        put("primary_queue", sel.primaryQueueIndex)
-                        put("secondary_queue", secondary)
-                        put("op_count", RegularInfrastShiftPlanner.removeIntersectionOperators(
-                            room, sel.primaryQueueIndex, rooms,
-                        ).map(RegularInfrastShiftPlanner::cleanName).filter { it.isNotEmpty() }.distinct().size)
-                    })
+                    val room = snap.rooms.firstOrNull { it.roomKey == key } ?: return@forEach
+                    val selection = snap.selections[key] ?: return@forEach
+                    if (selection.primaryQueueIndex <= 0 || key in snap.pendingShiftBackRooms) return@forEach
+                    val secondary = RegularInfrastShiftPlanner.resolveSecondaryQueue(room, selection)
+                    if (secondary > 0) add(shiftTargetJson(snap,
+                        ShiftTarget(key, room.displayName, selection.primaryQueueIndex, secondary)))
                 }
             })
         }
-        put("targets", buildJsonArray {
-            targets.forEach { t ->
-                val ops = roomByKey[t.roomKey]?.let {
-                    RegularInfrastShiftPlanner.removeIntersectionOperators(it, t.primaryQueue, rooms)
-                }.orEmpty().map { RegularInfrastShiftPlanner.cleanName(it) }.filter { it.isNotEmpty() }
-                add(buildJsonObject {
-                    put("room_key", t.roomKey)
-                    put("display_name", t.displayName)
-                    put("primary_queue", t.primaryQueue)
-                    put("secondary_queue", t.secondaryQueue)
-                    if (ops.isNotEmpty()) {
-                        put("primary_ops", buildJsonArray { ops.forEach { add(JsonPrimitive(it)) } })
-                    }
-                })
-            }
-        })
+        put("targets", buildJsonArray { targets.forEach { add(shiftTargetJson(snap, it)) } })
     }
 
     /** 独立复制原基建的设施补全逻辑。 */

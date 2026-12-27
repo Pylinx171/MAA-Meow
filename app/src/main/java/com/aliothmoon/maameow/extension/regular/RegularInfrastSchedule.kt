@@ -70,7 +70,10 @@ object RegularInfrastSchedule {
         profileId: String,
     ): List<RegularCountdownItem> {
         val toUpsert = mutableListOf<RegularCountdownItem>()
-        val triggerAt = computeNextDailyTriggerMs(cfg.regularShiftHour, cfg.regularShiftMinute, now)
+        val pendingOut = snap.pendingShiftOutRooms.filter { key -> key !in snap.pendingShiftBackRooms &&
+            snap.rooms.any { it.roomKey == key } }
+        val triggerAt = if (pendingOut.isNotEmpty()) now + 10_000L
+            else computeNextDailyTriggerMs(cfg.regularShiftHour, cfg.regularShiftMinute, now)
         toUpsert += RegularCountdownItem(
             id = "INFRAST_SHIFT_OUT",
             module = RegularCountdownModule.INFRAST,
@@ -79,16 +82,17 @@ object RegularInfrastSchedule {
             recordedAtMs = now,
             actionType = "SHIFT_OUT",
             label = context.getString(com.aliothmoon.maameow.R.string.regular_infrast_shift_out_label),
+            roomKeys = pendingOut,
         )
         // 若存在停定时任务前未换回的设施，恢复定期除草后立即重扫宿舍最新倒计时
-        val validPending = snap.pendingShiftBackRooms.filter { key -> snap.rooms.any { it.roomKey == key } }
-        val hasBack = store.items.value.any {
+        val covered = store.items.value.filter {
             it.module == RegularCountdownModule.INFRAST && it.belongsToProfile(profileId) &&
                 (it.actionType == "SHIFT_BACK" || it.actionType == "SHIFT_BACK_RESCAN")
-        }
-        if (validPending.isNotEmpty() && !hasBack) {
+        }.flatMap { it.roomKeys }.toSet()
+        val validPending = snap.pendingShiftBackRooms.filter { key -> key !in covered && snap.rooms.any { it.roomKey == key } }
+        if (validPending.isNotEmpty()) {
             toUpsert += RegularCountdownItem(
-                id = "INFRAST_SHIFT_BACK_RESCAN",
+                id = "INFRAST_SHIFT_BACK_RESCAN_${validPending.joinToString("_")}",
                 module = RegularCountdownModule.INFRAST,
                 slotIndex = 1,
                 triggerAtMs = now + 10_000L,

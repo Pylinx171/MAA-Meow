@@ -73,6 +73,7 @@ class RegularInfrastShiftPlannerTest {
             selections = selections,
             dormRestSeconds = restSeconds,
             nowMs = now,
+            dormFullOperators = setOf("丰川祥子", "祐天寺若麦", "清流", "至简", "炎熔", "薄绿"),
         )
         assertEquals(2, schedule.size)
         assertEquals(listOf("控制中枢#1", "制造站#1"), schedule[0].roomKeys)
@@ -143,9 +144,44 @@ class RegularInfrastShiftPlannerTest {
             selections = mapOf("控制中枢#1" to InfrastRoomSelection(primaryQueueIndex = 1)),
             dormRestSeconds = mapOf("三角初华" to 1800, "伊内丝" to 2400),
             nowMs = 1_000_000L,
+            dormFullOperators = setOf("若叶睦", "丰川祥子", "祐天寺若麦", "伺夜"),
         )
         assertEquals(2, schedule.size)
         assertEquals(listOf("会客室#1"), schedule[1].roomKeys)
         assertEquals(1_000_000L + 2400 * 1000L + RegularWaitPolicy.BUFFER_MS, schedule[1].triggerAtMs)
     }
+    /** 缺人、模糊包含、非法值及不完整扫描只能重扫；明确全员满心情才允许零秒。 */
+    @Test fun `missing evidence never becomes zero and explicit full mood finishes`() {
+        val room = InfrastRoomTeams("会客室#1", "会客室", listOf(InfrastTeamRecord(1, listOf("夜刀", "伺夜"))))
+        val cases = listOf(emptyMap(), mapOf("夜刀" to 60), mapOf("麒麟R夜刀" to 60, "伺夜" to 60),
+            mapOf("夜刀" to 0, "伺夜" to 0), mapOf("夜刀" to -1, "伺夜" to 60))
+        for (rest in cases) {
+            val item = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
+                emptyMap(), rest, 1000L).single()
+            assertEquals("SHIFT_BACK_RESCAN", item.actionType)
+            assertEquals(1_801_000L, item.triggerAtMs)
+        }
+        val full = setOf(" 夜刀 ", "伺夜")
+        val done = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
+            emptyMap(), emptyMap(), 1000L, dormFullOperators = full).single()
+        assertEquals("SHIFT_BACK", done.actionType)
+        assertEquals(121_000L, done.triggerAtMs)
+        val invalid = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
+            emptyMap(), emptyMap(), 1000L, dormFullOperators = full, dormScanOk = false).single()
+        assertEquals("SHIFT_BACK_RESCAN", invalid.actionType)
+        val mixed = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
+            emptyMap(), mapOf("夜刀" to 600), 1000L, dormFullOperators = setOf("伺夜")).single()
+        assertEquals(721_000L, mixed.triggerAtMs)
+    }
+
+    /** 中枢任一有效主力缺证据时，其他已满心情的房间仍不能越过底线。 */
+    @Test fun `unknown control center blocks otherwise ready rooms`() {
+        val rooms = listOf(controlRoom, mfg1)
+        val full = setOf("阿罗玛", "清流", "至简")
+        val items = RegularInfrastShiftPlanner.computeShiftBackSchedule(rooms.map { it.roomKey }, rooms,
+            rooms.associate { it.roomKey to InfrastRoomSelection(1) }, emptyMap(), 0L, dormFullOperators = full)
+        assertEquals(listOf("SHIFT_BACK_RESCAN"), items.map { it.actionType })
+        assertEquals(rooms.map { it.roomKey }, items.single().roomKeys)
+    }
+
 }

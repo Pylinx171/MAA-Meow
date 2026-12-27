@@ -35,7 +35,7 @@ data class PrimaryCandidatePartition(
  */
 object RegularInfrastShiftPlanner {
     /** 清洗干员名称空白字符用于匹配。 */
-    fun cleanName(raw: String): String = raw.trim().replace(" ", "")
+    fun cleanName(raw: String): String = raw.filterNot(Char::isWhitespace)
 
     /** 判断某设施的指定主力一队去除交集后的有效干员名单；若全员重合则退化保留全队。 */
     fun removeIntersectionOperators(
@@ -169,7 +169,7 @@ object RegularInfrastShiftPlanner {
      * 根据宿舍 OCR 到的剩余休息秒数，计算已换下房间的分批换回倒计时列表：
      * - 去交集后取队内最大剩余秒数（木桶原理）；
      * - 应用控制中枢底线（早于控制中枢的推迟至与控制中枢同批换回）；
-     * - 附加 2 分钟安全缓冲。
+     * - 完整证据附加 2 分钟缓冲，缺证据则 30 分钟后重扫。
      */
     fun computeShiftBackSchedule(
         swappedRoomKeys: List<String>,
@@ -178,17 +178,23 @@ object RegularInfrastShiftPlanner {
         dormRestSeconds: Map<String, Int>,
         nowMs: Long,
         idPrefix: String = "INFRAST_SHIFT_BACK",
+        dormFullOperators: Set<String> = emptySet(),
+        dormScanOk: Boolean = true,
     ): List<RegularCountdownItem> {
         if (swappedRoomKeys.isEmpty()) return emptyList()
         val roomByKey = rooms.associateBy { it.roomKey }
         val roomSecMap = linkedMapOf<String, Int>()
+        val fullNames = dormFullOperators.map(::cleanName).toSet()
         for (key in swappedRoomKeys) {
             val room = roomByKey[key] ?: continue
             val primaryIdx = selections[key]?.primaryQueueIndex?.takeIf { it > 0 }
                 ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
             val ops = removeIntersectionOperators(room, primaryIdx, rooms)
-            val maxSec = ops.maxOfOrNull { findRestSeconds(it, dormRestSeconds) } ?: 0
-            roomSecMap[key] = maxSec
+            val seconds = ops.map { op -> findRestSeconds(op, dormRestSeconds)
+                ?: 0.takeIf { cleanName(op) in fullNames } }
+            // 缺少任一有效主力证据时只能重扫，不能用零秒补齐。
+            roomSecMap[key] = if (dormScanOk && seconds.isNotEmpty() && seconds.none { it == null })
+                seconds.filterNotNull().max() else -1
         }
         if (roomSecMap.isEmpty()) return emptyList()
 
@@ -197,7 +203,7 @@ object RegularInfrastShiftPlanner {
             ?.value ?: 0
         val grouped = linkedMapOf<Int, MutableList<String>>()
         for ((key, sec) in roomSecMap) {
-            val effectiveSec = maxOf(sec, controlSec)
+            val effectiveSec = if (sec < 0 || controlSec < 0) -1 else maxOf(sec, controlSec)
             grouped.getOrPut(effectiveSec) { mutableListOf() }.add(key)
         }
 
@@ -207,10 +213,10 @@ object RegularInfrastShiftPlanner {
                 id = "${idPrefix}_$idx",
                 module = RegularCountdownModule.INFRAST,
                 slotIndex = idx + 1,
-                triggerAtMs = RegularWaitPolicy.computeTriggerAtMs(nowMs, sec),
+                triggerAtMs = if (sec < 0) nowMs + 30 * 60_000L else RegularWaitPolicy.computeTriggerAtMs(nowMs, sec),
                 recordedAtMs = nowMs,
-                actionType = "SHIFT_BACK",
-                label = "换回一队($names)",
+                actionType = if (sec < 0) "SHIFT_BACK_RESCAN" else "SHIFT_BACK",
+                label = if (sec < 0) "待核实休息($names)" else "换回一队($names)",
                 roomKeys = keys,
             )
         }
@@ -238,7 +244,7 @@ object RegularInfrastShiftPlanner {
             val primaryIdx = selections[room.roomKey]?.primaryQueueIndex ?: 0
             if (primaryIdx <= 0 || room.roomKey in result) continue
             val ops = removeIntersectionOperators(room, primaryIdx, rooms)
-            if (ops.any { findRestSeconds(it, dormRestSeconds) > 0 }) {
+            if (ops.any { (findRestSeconds(it, dormRestSeconds) ?: -1) > 0 }) {
                 result += room.roomKey
             }
         }
@@ -346,17 +352,10 @@ object RegularInfrastShiftPlanner {
         label = "礼尚往来·开启交流",
     )
 
-    /** 按清洗后的干员名称读取休息秒数，缺失时使用保守默认值。 */
-    private fun findRestSeconds(operatorName: String, restMap: Map<String, Int>): Int {
+    /** 准确姓名唯一命中且秒数为正才表示恢复中；重复清洗键、模糊包含及非法值均未知。 */
+    private fun findRestSeconds(operatorName: String, restMap: Map<String, Int>): Int? {
         val target = cleanName(operatorName)
-        if (target.isEmpty()) return 0
-        restMap[target]?.let { return it }
-        for ((k, v) in restMap) {
-            val ck = cleanName(k)
-            if (ck == target || ck.contains(target) || target.contains(ck)) {
-                return v
-            }
-        }
-        return 0
+        if (target.isEmpty()) return null
+        return restMap.entries.singleOrNull { cleanName(it.key) == target }?.value?.takeIf { it > 0 }
     }
 }

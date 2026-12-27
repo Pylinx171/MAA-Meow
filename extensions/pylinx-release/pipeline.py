@@ -234,7 +234,7 @@ def check_apk(apk, build_tools, plan):
         if lib[:6] != b"\x7fELF\x02\x01" or int.from_bytes(lib[18:20], "little") != 183 or b"PylinxClueReciprocity" not in lib:
             raise ValueError("APK does not contain the complete ARM64 custom MaaCore")
         required = (b"scheduled_shift_mode", b"RegularInfrastShiftResult", b"drone_assist",
-                    b"harvest_only", b"scan_drone_products", b"RegularRecruitCountdowns", b"InfrastTeamScanTask")
+                    b"harvest_only", b"scan_drone_products", b"RegularRecruitCountdowns", b"InfrastTeamScanTask", b"shift_evidence_version")
         missing = [marker.decode() for marker in required if marker not in lib]
         if missing:
             raise ValueError(f"APK custom MaaCore is incomplete: {missing}")

@@ -79,83 +79,54 @@ class RegularInfrastCallbackHandler(
             append("基建队伍识别完成：${rooms.size} 个设施，${dormCount} 个宿舍（${dormCapacity} 空位）", LogLevel.INFO)
         }
 
-        /** 接收定时换班执行结果，分派 shift_out 算休息时间或 shift_back 顺延/次日调度。 */
-        private suspend fun handleRegularInfrastShiftResult(subDetails: JSONObject?) {
-            val mode = subDetails?.getString("mode") ?: return
+        /** 只按已确认结果迁移待办；旧核心缺少证据契约时保留现场并停止自动回岗。 */
+        private suspend fun handleRegularInfrastShiftResult(details: JSONObject?) {
+            val mode = details?.getString("mode") ?: return
             val snap = repo.snapshotOf(session.profileId)
             val now = nowMillis()
-            if (mode == "shift_out") {
-                scheduleShiftBackFromResult(subDetails, snap, repo, store, now)
-            } else {
-                handleShiftBackOrRescanResult(mode, subDetails, snap, repo, store, now)
-            }
-        }
-
-        /** 根据 shift_out 扫到的宿舍剩余休息时间，合并历史待换回设施并注册倒计时。 */
-        private suspend fun scheduleShiftBackFromResult(
-            subDetails: JSONObject,
-            snap: InfrastTeamSnapshot,
-            repo: InfrastTeamRepository,
-            store: RegularCountdownStore,
-            now: Long,
-        ) {
-            val swapped = subDetails.getJSONArray("swapped_rooms")
-                ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } } ?: emptyList()
-            if (swapped.isNotEmpty()) repo.markShiftedOutToday(now, session.profileId)
-            val restMap = subDetails.getJSONObject("dorm_rest_times")
-                ?.entries?.associate { it.key to ((it.value as? Number)?.toInt() ?: 0) } ?: emptyMap()
-            val mergedPending = RegularInfrastShiftPlanner
-                .collectPendingShiftBackRooms(swapped, snap.pendingShiftBackRooms, snap.rooms, snap.selections, restMap)
-            repo.updatePendingShiftBackRooms(mergedPending, session.profileId)
-            val items = RegularInfrastShiftPlanner
-                .computeShiftBackSchedule(mergedPending, snap.rooms, snap.selections, restMap, now)
-            run {
-                replaceAction("SHIFT_BACK_RESCAN", emptyList())
-                replaceAction("SHIFT_BACK", items)
-                armFiammettaAfterShiftOutIfNeeded(store, now)
-            }
-            append("基建换下一队完成：本次 ${swapped.size} 间，待换回 ${mergedPending.size} 间，生成 ${items.size} 条倒计时", LogLevel.INFO)
-        }
-
-        /** 处理换回或重扫回调：移除已换回设施，仍有未恢复设施时重排倒计时，否则安排次日换班。 */
-        private suspend fun handleShiftBackOrRescanResult(
-            mode: String,
-            subDetails: JSONObject?,
-            snap: InfrastTeamSnapshot,
-            repo: InfrastTeamRepository,
-            store: RegularCountdownStore,
-            now: Long,
-        ) {
-            val swapped = subDetails?.getJSONArray("swapped_rooms")
-                ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }?.toSet() ?: emptySet()
-            val candidateSwapped = subDetails?.getJSONArray("candidate_swapped_rooms")
-                ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }.orEmpty()
-            val restMap = subDetails?.getJSONObject("dorm_rest_times")
-                ?.entries?.associate { it.key to ((it.value as? Number)?.toInt() ?: 0) } ?: emptyMap()
-            val baseRemaining = snap.pendingShiftBackRooms.filterNot { it in swapped }
-            val candidateKeys = candidateSwapped.filter { it in snap.pendingShiftOutRooms }.distinct()
-            val pendingOut = snap.pendingShiftOutRooms.filterNot { it in candidateKeys }
-            repo.updatePendingShiftOutRooms(pendingOut, session.profileId)
-            val candidateItems = RegularInfrastShiftPlanner
-                .computeShiftBackSchedule(candidateKeys, snap.rooms, snap.selections, restMap, now,
-                    idPrefix = "INFRAST_SHIFT_BACK_CANDIDATE_${now}")
-                .map { it.copy(label = it.label.replace("换回一队", "换回候选主队")) }
-            if (candidateItems.isNotEmpty()) run { upsert(candidateItems) }
-            val remaining = (baseRemaining + candidateKeys).distinct()
-            repo.updatePendingShiftBackRooms(remaining, session.profileId)
-            if (mode == "shift_back_rescan" && remaining.isNotEmpty()) {
-                val items = RegularInfrastShiftPlanner
-                    .computeShiftBackSchedule(remaining, snap.rooms, snap.selections, restMap, now)
-                run {
-                    replaceAction("SHIFT_BACK_RESCAN", emptyList())
-                    replaceAction("SHIFT_BACK", items)
-                }
-                append("重扫宿舍完成：已换回 ${swapped.size} 间，剩余 ${remaining.size} 间继续休息", LogLevel.INFO)
+            val swapped = details.getJSONArray("swapped_rooms")?.mapNotNull { it?.toString() }.orEmpty()
+            if (details.getIntValue("shift_evidence_version") != 1) {
+                repo.updatePendingShiftBackRooms((snap.pendingShiftBackRooms + swapped).distinct(), session.profileId)
+                for (action in listOf("SHIFT_OUT", "SHIFT_BACK", "SHIFT_BACK_RESCAN")) replaceAction(action, emptyList())
+                append("核心缺少换班证据协议，已保留待办；请更新配套核心后再核实", LogLevel.WARNING)
                 return
             }
-            if (remaining.isEmpty()) {
-                scheduleNextShiftOutAfterBack(snap.copy(pendingShiftOutRooms = pendingOut), repo, store, now)
-            }
+            val candidates = details.getJSONArray("candidate_swapped_rooms")?.mapNotNull { it?.toString() }.orEmpty()
+                .filter { it in snap.pendingShiftOutRooms }
+            val outgoing = if (mode == "shift_out") swapped else candidates
+            val returned = if (mode == "shift_out") emptyList() else swapped
+            val scanOk = details.getBooleanValue("dorm_scan_ok")
+            val rest = details.getJSONObject("dorm_rest_times")?.entries.orEmpty()
+                .mapNotNull { (name, value) -> value?.toString()?.toIntOrNull()?.takeIf { it > 0 }?.let { name to it } }
+                .toMap().takeIf { scanOk }.orEmpty()
+            val remaining = RegularInfrastShiftPlanner.collectPendingShiftBackRooms(outgoing,
+                snap.pendingShiftBackRooms.filterNot { it in returned }, snap.rooms, snap.selections, rest)
+            val pendingOut = snap.pendingShiftOutRooms.filterNot { it in outgoing || it in remaining }
+            repo.updatePendingShiftOutRooms(pendingOut, session.profileId)
+            repo.updatePendingShiftBackRooms(remaining, session.profileId)
+            if (outgoing.isNotEmpty()) repo.markShiftedOutToday(now, session.profileId)
+            schedulePendingBack(details, snap.copy(pendingShiftOutRooms = pendingOut), remaining, rest, now)
+            if (mode == "shift_out" && outgoing.isNotEmpty()) armFiammettaAfterShiftOutIfNeeded(store, now)
+            if (remaining.isEmpty() || pendingOut.isNotEmpty()) scheduleNextShiftOutAfterBack(snap.copy(pendingShiftOutRooms = pendingOut), repo, store, now)
+            append("基建换班核验：换下 ${outgoing.size} 间，换回 ${returned.size} 间，待换下 ${pendingOut.size} 间，待核实/换回 ${remaining.size} 间", LogLevel.INFO)
+        }
+
+        /** 同一份完整扫描重排本档案待办；切队未知的零秒结果也只能低频核验。 */
+        private suspend fun schedulePendingBack(
+            details: JSONObject, snap: InfrastTeamSnapshot, remaining: List<String>, rest: Map<String, Int>, now: Long,
+        ) {
+            val full = details.getJSONArray("dorm_full_operators")?.mapNotNull { it?.toString() }?.toSet().orEmpty()
+            val deferred = details.getJSONObject("deferred_rooms")
+            val items = RegularInfrastShiftPlanner.computeShiftBackSchedule(remaining, snap.rooms, snap.selections,
+                rest, now, dormFullOperators = full, dormScanOk = details.getBooleanValue("dorm_scan_ok") &&
+                    snap.pendingShiftOutRooms.none { it.startsWith("控制中枢") })
+                .map { item ->
+                    if (item.roomKeys.any { deferred?.getString(it) == "queue_unverified" })
+                        item.copy(actionType = "SHIFT_BACK_RESCAN", triggerAtMs = now + 30 * 60_000L)
+                    else item
+                }
+            replaceAction("SHIFT_BACK", items.filter { it.actionType == "SHIFT_BACK" })
+            replaceAction("SHIFT_BACK_RESCAN", items.filter { it.actionType == "SHIFT_BACK_RESCAN" })
         }
 
         /** 若开启菲亚换心情且暂无更早菲亚倒计时，在换下一队后按 3.5h 窗口预约检查宿舍空位。 */
@@ -172,7 +143,7 @@ class RegularInfrastCallbackHandler(
             upsert(listOf(RegularFiammettaPlanner.buildCountdownItem(triggerAt, now, picked.first)))
         }
 
-        /** 换回一队后若有超容量顺延批次则 2 分钟后顺延换下，否则按 24h 设定注册次日换班。 */
+        /** 换回一队后若有超容量顺延批次则 30 分钟后核验换下，否则按 24h 设定注册次日换班。 */
         private suspend fun scheduleNextShiftOutAfterBack(
             snap: InfrastTeamSnapshot,
             repo: InfrastTeamRepository,
@@ -181,19 +152,18 @@ class RegularInfrastCallbackHandler(
         ) {
             val pending = snap.pendingShiftOutRooms
             if (pending.isNotEmpty()) {
-                repo.updatePendingShiftOutRooms(emptyList(), session.profileId)
                 val nextBatch = RegularCountdownItem(
                     id = "INFRAST_SHIFT_OUT",
                     module = RegularCountdownModule.INFRAST,
                     slotIndex = 0,
-                    triggerAtMs = now + 2 * 60_000L,
+                    triggerAtMs = now + 30 * 60_000L,
                     recordedAtMs = now,
                     actionType = "SHIFT_OUT",
                     label = "顺延换下一队",
                     roomKeys = pending,
                 )
                 run { upsert(listOf(nextBatch)) }
-                append("基建换回一队完成，2 分钟后顺延换下剩余 ${pending.size} 个设施", LogLevel.INFO)
+                append("30 分钟后核验换下剩余 ${pending.size} 个设施", LogLevel.INFO)
                 return
             }
             val cfg = session.config ?: return

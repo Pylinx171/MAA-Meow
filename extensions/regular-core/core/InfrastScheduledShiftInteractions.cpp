@@ -1,4 +1,4 @@
-// 基建队列交互与宿舍扫描；沿用原真机识别区域及等待时序。
+// 基建队列交互与宿舍扫描；依据 K60 真实样本核对按钮状态与同行心情。
 #include "InfrastScheduledShiftTask.h"
 
 #include "Controller/Controller.h"
@@ -10,107 +10,106 @@
 #include <array>
 #include <cctype>
 #include <regex>
+#include <opencv2/imgproc.hpp>
 
 namespace asst::pylinx
 {
-/** 二队轮换单独处理，主力队换下/换回仍走原有固定队列判据。 */
-bool InfrastScheduledShiftTask::rotate_current_queue(const TargetRoom& target, bool& out_swapped)
+// 真实按钮样本灰底为 RGB=105，HSV 的 S=0、V=105；保守覆盖抗锯齿且排除白色图标。
+bool InfrastScheduledShiftTask::is_button_gray(const cv::Mat& image, const Rect& roi) const
 {
-    // 补换或二队轮换：判断当前在岗队列并切换至下一支空闲队列（支持 2 队及 >=3 队顺序轮换）
-    const auto img = ctrler()->get_image();
-    const bool q1_blue = is_button_blue(img, Queue1BtnRoi);
-    const bool q2_blue = is_button_blue(img, Queue2BtnRoi);
-    LogInfo << "InfrastScheduledShiftTask| 轮换检查 " << target.room_key
-            << " teams=" << target.team_count << " Q1_blue=" << q1_blue << " Q2_blue=" << q2_blue;
-    int tap_q = 0;
-    if (!q1_blue && q2_blue) {
-        tap_q = 2;
-    } else if (q1_blue && !q2_blue) {
-        tap_q = (target.team_count >= 3) ? 3 : 1;
-    } else {
-        tap_q = 1;
-    }
-    bool tapped = false;
-    if (tap_q == 3) {
-        swipe_and_wait(640, 590, 640, 360, 600);
-        if (is_button_blue(ctrler()->get_image(), Queue2BtnRoi)) {
-            tapped = tap_and_wait(QueueBtnX, Queue2BtnY, 1200);
-        } else {
-            swipe_and_wait(640, 360, 640, 590, 600);
-            tapped = tap_and_wait(QueueBtnX, Queue1BtnY, 1200);
-            tap_q = 1;
-        }
-    } else if (tap_q > 0) {
-        tapped = tap_and_wait(QueueBtnX, (tap_q == 1) ? Queue1BtnY : Queue2BtnY, 1200);
-    }
-    if (tapped) {
-        out_swapped = true;
-        LogInfo << "InfrastScheduledShiftTask| 已轮换 " << target.room_key << " -> Q" << tap_q;
-    }
-    return true;
-
+    if (image.type() != CV_8UC3 || roi.x + roi.width > image.cols || roi.y + roi.height > image.rows) return false;
+    cv::Mat hsv, mask;
+    cv::cvtColor(image(cv::Rect(roi.x, roi.y, roi.width, roi.height)), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(0, 0, 100), cv::Scalar(180, 10, 160), mask);
+    return cv::countNonZero(mask) > roi.width * roi.height * 0.75;
 }
 
-/** 回岗前先检查高优先级队列，滚屏状态随检查与目标位置恢复。 */
+// 每次依据可见队列文字校验滚屏位置；未知按钮既不是在岗也不是可切。
+int InfrastScheduledShiftTask::queue_button_state(int queue)
+{
+    if (queue < 1 || queue > 3) return -1;
+    if (!swipe_and_wait(640, queue == 3 ? 590 : 360, 640, queue == 3 ? 360 : 590, 600)) return -1;
+    const auto image = ctrler()->get_image();
+    std::string label;
+    for (const auto& word : read_ocr(image, Rect { 265, queue == 1 ? 350 : 500, 160, 45 })) label += word.text;
+    if (clean_text(label) != "队列" + std::to_string(queue)) return -1;
+    const auto& roi = queue == 1 ? Queue1BtnRoi : Queue2BtnRoi;
+    if (is_button_gray(image, roi)) return 1;
+    return is_button_blue(image, roi) ? 0 : -1;
+}
+
+// 切后连续两次确认同一房间、目标在岗且源队列可切；最多取三轮新帧。
+bool InfrastScheduledShiftTask::confirm_room_queue(int desired, int source, const std::string& title)
+{
+    int stable = 0;
+    for (int attempt = 0; attempt < 3 && !need_exit(); ++attempt) {
+        std::string current;
+        for (const auto& word : read_ocr(ctrler()->get_image(), RoomTitleRoi)) current += word.text;
+        const bool confirmed = current == title && queue_button_state(desired) == 1 &&
+            (source <= 0 || source == desired || queue_button_state(source) == 0);
+        stable = confirmed ? stable + 1 : 0;
+        if (stable == 2) return true;
+        if (!sleep(500)) break;
+    }
+    return false;
+}
+
+/** 二队也必须识别当前队列并确认切换，禁止双蓝或未知时盲点一队。 */
+bool InfrastScheduledShiftTask::rotate_current_queue(const TargetRoom& target, bool& out_swapped)
+{
+    int active = 0;
+    for (int queue = 1; queue <= std::min(3, target.team_count); ++queue) {
+        if (queue_button_state(queue) == 1) {
+            if (active > 0) return false;
+            active = queue;
+        }
+    }
+    if (active == 0) return false;
+    TargetRoom next = target;
+    next.swap_any_active = false;
+    next.primary_queue = active;
+    next.secondary_queue = active % std::min(3, target.team_count) + 1;
+    return swap_current_room_if_matched("rotate", next, out_swapped);
+}
+
+/** 目标到位先幂等确认，再校验源队列、容量或满心情证据；菲亚保护队列保持优先。 */
 bool InfrastScheduledShiftTask::swap_current_room_if_matched(
-    const std::string& mode,
-    const TargetRoom& target,
-    bool& out_swapped)
+    const std::string& mode, const TargetRoom& target, bool& out_swapped)
 {
     out_swapped = false;
     if (target.swap_any_active) return rotate_current_queue(target, out_swapped);
-    const int desired_q = (mode == "shift_out") ? target.secondary_queue : target.primary_queue;
-    const int active_check_q = (mode == "shift_out") ? target.primary_queue : 0;
-    if (desired_q <= 0 || desired_q > 3) return false;
-    bool scrolled = false;
-    if (active_check_q > 0) {
-        if (active_check_q >= 3) {
-            swipe_and_wait(640, 590, 640, 360, 600);
-            scrolled = true;
+    const bool leaving = mode == "shift_out" || mode == "rotate";
+    const int desired = leaving ? target.secondary_queue : target.primary_queue;
+    const int source = leaving ? target.primary_queue : target.secondary_queue;
+    std::string title;
+    for (const auto& word : read_ocr(ctrler()->get_image(), RoomTitleRoi)) title += word.text;
+    if (title.empty()) return false;
+    if (mode == "reapply" && target.protect_queue > 0 && target.protect_queue != desired &&
+        queue_button_state(target.protect_queue) != 0) return false;
+    const int desired_state = queue_button_state(desired);
+    if (desired_state == 1) {
+        out_swapped = confirm_room_queue(desired, source, title);
+        return out_swapped;
+    }
+    if (!leaving && mode != "reapply" && !m_ready_rooms.contains(target.room_key)) {
+        m_deferred_rooms[target.room_key] = "rest_unverified";
+        return false;
+    }
+    if (desired_state != 0 || (source > 0 && queue_button_state(source) != 1)) return false;
+    if (mode == "shift_out") {
+        if (m_available_slots < 0 || target.op_count <= 0 || target.op_count > m_available_slots) {
+            m_deferred_rooms[target.room_key] = m_available_slots < 0 ? "scan_unknown" : "capacity_insufficient";
+            return false;
         }
-        const auto img = ctrler()->get_image();
-        const Rect& check_roi = (active_check_q == 1) ? Queue1BtnRoi : Queue2BtnRoi;
-        // 主力一队在岗时对应按钮应为灰色（非蓝）；若仍为蓝色说明当前已非一队，跳过
-        if (is_button_blue(img, check_roi)) {
-            LogInfo << "InfrastScheduledShiftTask| " << target.room_key << " 当前非主力一队，跳过";
-            return true;
-        }
+        m_available_slots -= target.op_count;
     }
-    // 菲亚二队回岗不能撤下同房间正在岗的一队或候选队。
-    if (mode == "reapply" && target.protect_queue > 0 && target.protect_queue <= 3 &&
-        target.protect_queue != desired_q) {
-        if (target.protect_queue >= 3) {
-            swipe_and_wait(640, 590, 640, 360, 600);
-            scrolled = true;
-        }
-        const Rect& protect_roi = (target.protect_queue == 1) ? Queue1BtnRoi : Queue2BtnRoi;
-        if (!is_button_blue(ctrler()->get_image(), protect_roi)) {
-            LogInfo << "InfrastScheduledShiftTask| " << target.room_key << " 高优先级队列 Q"
-                    << target.protect_queue << " 正在岗，跳过二队 Q" << desired_q << " 回岗";
-            return true;
-        }
-    }
-    if (desired_q >= 3 && !scrolled) {
-        swipe_and_wait(640, 590, 640, 360, 600);
-    } else if (desired_q <= 2 && scrolled) {
-        swipe_and_wait(640, 360, 640, 590, 600);
-        scrolled = false;
-    }
-    const auto img_after = ctrler()->get_image();
-    const Rect& tap_roi = (desired_q == 1) ? Queue1BtnRoi : Queue2BtnRoi;
-    const int tap_y = (desired_q == 1) ? Queue1BtnY : Queue2BtnY;
-    if (!is_button_blue(img_after, tap_roi)) {
-        LogInfo << "InfrastScheduledShiftTask| " << target.room_key << " 目标队列已在岗";
-        return true;
-    }
-    // 换队提交存在短暂动画与网络回包，留足等待避免后续右箭头翻页被吞
-    if (tap_and_wait(QueueBtnX, tap_y, 1200)) {
-        out_swapped = true;
-        LogInfo << "InfrastScheduledShiftTask| 已切换 " << target.room_key << " -> Q" << desired_q;
-    }
-    return true;
+    if (queue_button_state(desired) != 0) return false;
+    if (!tap_and_wait(QueueBtnX, desired == 1 ? Queue1BtnY : Queue2BtnY, 1200)) return false;
+    out_swapped = confirm_room_queue(desired, source, title);
+    return out_swapped;
 }
 
+// 有界等待休整提示，只返回实际识别、点击并确认提示消失的结果。
 bool InfrastScheduledShiftTask::wait_bell_and_rest_operators(int wait_seconds)
 {
     bool rested = false;
@@ -126,25 +125,20 @@ bool InfrastScheduledShiftTask::wait_bell_and_rest_operators(int wait_seconds)
         sleep(3000);
     }
     if (!rested && !need_exit()) {
-        click_bell_and_rest_once();
+        rested = click_bell_and_rest_once();
     }
-    return true;
+    return rested && !need_exit();
 }
 
+// 休整文字必须唯一且高置信，点击后仍有提示不能报告成功。
 bool InfrastScheduledShiftTask::click_bell_and_rest_once()
 {
     if (!tap_and_wait(BellPoint.x, BellPoint.y, 700)) return false;
-    const auto img = ctrler()->get_image();
-    bool clicked_rest = false;
-    for (const auto& w : read_ocr(img, BellListRoi)) {
-        if (w.text.find("休整") != std::string::npos) {
-            tap_and_wait(w.rect.x + w.rect.width / 2, w.rect.y + w.rect.height / 2, 700);
-            clicked_rest = true;
-            break;
-        }
-    }
+    const auto action = find_harvest_action("干员休整");
+    const bool clicked = action && tap_and_wait(action->x + action->width / 2, action->y + action->height / 2, 700);
+    const bool rested = clicked && !find_harvest_action("干员休整");
     tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
-    return clicked_rest;
+    return rested;
 }
 
 std::optional<Rect> InfrastScheduledShiftTask::find_harvest_action(const std::string& text)
@@ -196,73 +190,83 @@ bool InfrastScheduledShiftTask::handle_harvest_queue_rotation_and_rest()
     return rotated;
 }
 
+// 前扫禁用休整副作用；总人数和逐宿舍选中框均核验，漏页或漏姓名不能冒充完整扫描。
 bool InfrastScheduledShiftTask::scan_non_work_area(
-    bool scan_rest_times,
-    int dorm_count,
-    std::map<std::string, int>& out_rest_seconds,
-    int& out_stationed,
-    int& out_capacity)
+    bool scan_rest_times, int dorm_count, std::map<std::string, int>& out_rest_seconds,
+    int& out_stationed, int& out_capacity, bool allow_rest)
 {
-    bool entered = false;
-    for (int attempt = 0; attempt < 2 && !need_exit(); ++attempt) {
-        if (!tap_and_wait(OverviewEnterPoint.x, OverviewEnterPoint.y, 1200) ||
-            !tap_and_wait(NonWorkAreaTabBtn.x, NonWorkAreaTabBtn.y, 900)) {
-            return false;
-        }
-        auto img = ctrler()->get_image();
-        // 兜底：若铃铛未点到休整，非工作区右下角仍有蓝色「干员休整」按钮则直接补点
-        if (is_button_blue(img, Rect { 1040, 615, 180, 70 })) {
-            for (const auto& w : read_ocr(img, Rect { 1020, 600, 220, 100 })) {
-                if (w.text.find("休整") != std::string::npos) {
-                    tap_and_wait(1130, 650, 900);
-                    img = ctrler()->get_image();
-                    break;
-                }
-            }
-        }
-        std::string stat_text;
-        for (const auto& w : read_ocr(img, DormStationRoi)) stat_text += w.text;
-        if (parse_room_progress(stat_text, out_stationed, out_capacity)) {
-            entered = true;
-            break;
-        }
-        if (attempt == 0) {
-            tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
-        }
-    }
-    if (!entered) {
-        tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
-        return false;
-    }
-
-    if (scan_rest_times) {
-        for (int i = 0; i < dorm_count && i < 4 && !need_exit(); ++i) {
-            if (tap_and_wait(480, DormTabY[i], 600)) {
-                read_single_dorm_rest_times(out_rest_seconds);
+    m_dorm_scan_ok = false;
+    m_full_operators.clear();
+    m_dorm_seen.clear();
+    out_rest_seconds.clear();
+    if (!tap_and_wait(OverviewEnterPoint.x, OverviewEnterPoint.y, 1200) ||
+        !tap_and_wait(NonWorkAreaTabBtn.x, NonWorkAreaTabBtn.y, 900)) return false;
+    auto image = ctrler()->get_image();
+    if (allow_rest && is_button_blue(image, Rect { 1040, 615, 180, 70 })) {
+        for (const auto& word : read_ocr(image, Rect { 1020, 600, 220, 100 })) {
+            if (word.text == "干员休整" && word.score >= 0.85) {
+                tap_and_wait(word.rect.x + word.rect.width / 2, word.rect.y + word.rect.height / 2, 900);
+                image = ctrler()->get_image();
+                break;
             }
         }
     }
+    std::string progress;
+    for (const auto& word : read_ocr(image, DormStationRoi)) progress += word.text;
+    bool complete = parse_room_progress(progress, out_stationed, out_capacity) &&
+        out_capacity == dorm_count * 5 && out_stationed >= 0 && out_stationed <= out_capacity;
+    for (int index = 0; complete && scan_rest_times && index < dorm_count; ++index) {
+        complete = scan_single_dorm(index, out_rest_seconds);
+    }
+    m_dorm_scan_ok = complete && !need_exit() &&
+        (!scan_rest_times || static_cast<int>(m_dorm_seen.size()) == out_stationed);
     tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
-    return true;
+    return m_dorm_scan_ok;
 }
 
-void InfrastScheduledShiftTask::read_single_dorm_rest_times(std::map<std::string, int>& out_rest_seconds)
+// 真实样本选中宿舍的顶边连续白色占比100%，未选中低于8%；据此拒绝点击吞掉后的旧详情。
+bool InfrastScheduledShiftTask::scan_single_dorm(int index, std::map<std::string, int>& rest_seconds)
+{
+    if (!tap_and_wait(480, DormTabY[index], 600)) return false;
+    const auto image = ctrler()->get_image();
+    if (image.cols < 1280 || image.rows < 720 || image.type() != CV_8UC3) return false;
+    cv::Mat white;
+    cv::inRange(image(cv::Rect(450, 119 + index * 160, 750, 1)), cv::Scalar(240, 240, 240), cv::Scalar(255, 255, 255), white);
+    if (cv::countNonZero(white) < white.total() * 0.95) return false;
+    return read_single_dorm_rest_times(rest_seconds) && !need_exit();
+}
+
+// 同行核对姓名、时间与完整的24/24，空白和横杠均不作为零秒证据。
+bool InfrastScheduledShiftTask::read_single_dorm_rest_times(std::map<std::string, int>& out_rest_seconds)
 {
     const auto img = ctrler()->get_image();
+    if (img.cols < 1280 || img.rows < 720 || img.type() != CV_8UC3) return false;
+    cv::Mat mood_image;
+    cv::cvtColor(img, mood_image, cv::COLOR_BGR2GRAY);
+    // 真实样本阈值170可同时保留黑色当前值与低对比度的“/24”，150会漏掉后者。
+    cv::threshold(mood_image, mood_image, 170, 255, cv::THRESH_BINARY);
+    cv::cvtColor(mood_image, mood_image, cv::COLOR_GRAY2BGR);
     for (int row = 0; row < 5; ++row) {
-        const int y = 502 + row * 34;
+        const int y = 502 + row * 32;
         std::string name;
         for (const auto& w : read_ocr(img, Rect { 20, y, 138, 32 })) name += w.text;
         name = clean_text(std::move(name));
         if (name.empty()) continue;
+        m_dorm_seen.insert(name);
 
         std::string time_str;
         for (const auto& w : read_ocr(img, Rect { 265, y, 120, 32 })) time_str += w.text;
         const int sec = parse_hms_seconds(time_str);
         if (sec > 0) {
             out_rest_seconds[name] = sec;
+            m_full_operators.erase(name);
+        } else {
+            std::string mood;
+            for (const auto& word : read_ocr(mood_image, Rect { 158, y, 107, 32 })) mood += word.text;
+            if (clean_text(mood) == "24/24" && !out_rest_seconds.contains(name)) m_full_operators.insert(name);
         }
     }
+    return true;
 }
 
 bool InfrastScheduledShiftTask::is_button_blue(const cv::Mat& image, const Rect& roi) const
@@ -291,12 +295,15 @@ std::vector<TextRect> InfrastScheduledShiftTask::read_ocr(const cv::Mat& image, 
     return {};
 }
 
+// 非法分秒不计入正休息时间，是否恢复完成必须另有满心情证据。
 int InfrastScheduledShiftTask::parse_hms_seconds(const std::string& text)
 {
     static const std::regex re_hms(R"((\d{1,2})\s*[:：]\s*(\d{2})\s*[:：]\s*(\d{2}))");
     std::smatch m;
     if (std::regex_search(text, m, re_hms)) {
-        return std::stoi(m[1].str()) * 3600 + std::stoi(m[2].str()) * 60 + std::stoi(m[3].str());
+        const int minutes = std::stoi(m[2].str());
+        const int seconds = std::stoi(m[3].str());
+        if (minutes < 60 && seconds < 60) return std::stoi(m[1].str()) * 3600 + minutes * 60 + seconds;
     }
     return 0;
 }
