@@ -21,7 +21,7 @@ class RegularCloseGameReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                GlobalContext.get().get<RegularCountdownScheduler>().sync()
+                GlobalContext.get().get<RegularCountdownScheduler>().sync(forceRecompute = intent.action == Intent.ACTION_TIMEZONE_CHANGED)
             } catch (error: Exception) {
                 Timber.e(error, "恢复关闭游戏每日闹钟失败")
             } finally {

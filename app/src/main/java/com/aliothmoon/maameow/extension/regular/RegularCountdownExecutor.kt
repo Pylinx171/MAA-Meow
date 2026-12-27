@@ -55,6 +55,7 @@ class RegularCountdownReceiver : BroadcastReceiver() {
             .onFailure {
                 Timber.e(it, "拉起定期除草倒计时前台服务失败")
                 ScheduleWakeLock.release(handoffLock)
+                org.koin.core.context.GlobalContext.get().get<RegularCountdownScheduler>().retryHandoff()
             }
     }
 }
@@ -152,7 +153,10 @@ class RegularCountdownExecutor(
                 if (succeeded) runSameModuleWaitLoop(next.module, next.profileId)
                 next = RegularPriorityPolicy.nextDue(store.items.value, nowMillis())
             }
-            if (!resumeRoguelikeIfNeeded(lastProfileId)) finalizeAfterBatch(policy, wasAwake, saver, lastClientType)
+            val resumed = resumeRoguelikeIfNeeded(lastProfileId)
+            store.isCountdownExecuting = false
+            scheduler.sync()
+            if (!resumed) finalizeAfterBatch(policy, wasAwake, saver, lastClientType)
         } finally {
             // 取消同样必须释放执行态与屏保；隐藏失败也不能阻断重排闹钟。
             store.activeInfrastTrigger = null
@@ -182,15 +186,14 @@ class RegularCountdownExecutor(
                 .mapTo(HashSet()) { it.id }
         } else setOf(item.id)
         val consumedItems = store.items.value.filter { it.profileId == item.profileId && it.id in consumed }
-        store.consumeToInFlight(consumed, item.profileId)
+        if (!store.consumeToInFlight(consumed, item.profileId, item.takeIf { it.isDailySchedule() })) return true
         val ok = try {
-            runSingleModuleOnce(item.module, profile, chain)
+            if (item.isDailySchedule()) runCurrentDailyItem(item) else runSingleModuleOnce(item.module, profile, chain)
         } catch (failure: Exception) {
             // 参数生成或启动异常不能丢失已消费条目；保留回调已写入的更新值。
             withContext(NonCancellable) {
-                val missing = consumed - store.items.value.filter { it.belongsToProfile(profile.id) }.mapTo(HashSet()) { it.id }
-                store.upsertItems(consumedItems.filter { it.id in missing }
-                    .map { it.copy(triggerAtMs = nowMillis() + 60_000L, profileId = profile.id) })
+                if (item.isDailySchedule()) finishDailyItem(item, false, 60_000L)
+                else retryConsumedItems(consumedItems, profile.id, 60_000L)
                 store.clearInFlight()
             }
             throw failure
@@ -199,16 +202,10 @@ class RegularCountdownExecutor(
             val cfg = chain.firstNotNullOfOrNull { it.config as? FightConfig }
             if (cfg != null) store.upsertItems(RegularFightSchedule.buildItems(cfg,
                 nowMillis(), nowMillis() + 60_000L, profile.id).filter { it.id == item.id })
-        } else if (ok && (item.module == RegularCountdownModule.MALL || item.module == RegularCountdownModule.AWARD)) {
-            rearmDailyItemAfterSuccess(item, chain, profile.id)
+        } else if (item.isDailySchedule()) {
+            finishDailyItem(item, ok)
         } else if (!ok) {
-            val existingIds = store.items.value.filter { it.belongsToProfile(profile.id) }.mapTo(HashSet()) { it.id }
-            val retryItems = consumedItems.filterNot { it.id in existingIds }.ifEmpty {
-                if (item.id !in existingIds) listOf(item) else emptyList()
-            }
-            if (retryItems.isNotEmpty()) {
-                store.upsertItems(retryItems.map { it.copy(triggerAtMs = nowMillis() + TASK_ERROR_RETRY_DELAY_MS, profileId = profile.id) })
-            }
+            retryConsumedItems(consumedItems.ifEmpty { listOf(item) }, profile.id, TASK_ERROR_RETRY_DELAY_MS)
         }
         store.clearInFlight()
         store.activeInfrastTrigger = null
@@ -217,23 +214,28 @@ class RegularCountdownExecutor(
         return ok
     }
 
-    /** 信用收支或领取奖励执行成功后，将本次触发槽位自动滚动到次日同一时刻。 */
-    private suspend fun rearmDailyItemAfterSuccess(
-        item: RegularCountdownItem,
-        chain: List<TaskChainNode>,
-        profileId: String,
-    ) {
-        val now = nowMillis()
-        val nextItems = when (item.module) {
-            RegularCountdownModule.MALL -> chain.firstNotNullOfOrNull { it.config as? MallConfig }
-                ?.let { RegularDailySchedule.buildMallItems(it, now, now + 60_000L, profileId) }
-                .orEmpty()
-            RegularCountdownModule.AWARD -> chain.firstNotNullOfOrNull { it.config as? AwardConfig }
-                ?.let { RegularDailySchedule.buildAwardItems(it, now, now + 60_000L, profileId) }
-                .orEmpty()
-            else -> emptyList()
+    /** 消费后再次取最新档案，关闭开关或改变时分的槽位不启动。 */
+    private suspend fun runCurrentDailyItem(item: RegularCountdownItem): Boolean {
+        val profile = profileFor(item.profileId) ?: return true
+        if (store.dailyAutoArmSuppressed) return true
+        if (RegularDailySchedule.currentItem(item, profile.chain, nowMillis()) == null) return true
+        return runSingleModuleOnce(item.module, profile, buildSingleModuleChain(item.module, profile.chain))
+    }
+
+    /** 在仓库锁内复查最新配置；取消后的在途记录不允许续挂或重试。 */
+    private suspend fun finishDailyItem(item: RegularCountdownItem, succeeded: Boolean, retryDelayMs: Long = TASK_ERROR_RETRY_DELAY_MS) {
+        store.finishDaily(item) {
+            val profile = profileFor(item.profileId) ?: return@finishDaily null
+            val next = RegularDailySchedule.currentItem(item.copy(profileId = profile.id), profile.chain, nowMillis() + 60_000L)
+            if (succeeded) next else next?.copy(triggerAtMs = nowMillis() + retryDelayMs)
         }
-        store.upsertItems(nextItems.filter { it.id == item.id })
+    }
+
+    /** 非每日模块只补回本轮消费且尚未由回调更新的条目。 */
+    private suspend fun retryConsumedItems(items: List<RegularCountdownItem>, profileId: String, delayMs: Long) {
+        val existingIds = store.items.value.filter { it.belongsToProfile(profileId) }.mapTo(HashSet()) { it.id }
+        store.upsertItems(items.filterNot { it.id in existingIds }
+            .map { it.copy(triggerAtMs = nowMillis() + delayMs, profileId = profileId) })
     }
 
     /** 高优任务排空后重新进入肉鸽；只读取当前仍勾选的配置，不复活用户已取消的任务。 */

@@ -96,6 +96,8 @@ data class RegularCountdownItem(
     val roomKeys: List<String> = emptyList(),
     /** 创建时的配置档；default 兼容旧 JSON，首次执行时按当前默认档解析。 */
     val profileId: String = "default",
+    /** 每日槽位的节点与目标时分特征；空值兼容旧记录，重试不改变此特征。 */
+    val dailyScheduleKey: String = "",
 )
 
 /**

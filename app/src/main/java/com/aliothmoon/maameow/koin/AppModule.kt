@@ -334,7 +334,9 @@ val appModule = module {
         com.aliothmoon.maameow.extension.regular.RegularCountdownStore(get())
     }
     single(createdAtStart = true) {
-        com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler(get(), get(), get(), get())
+        com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler(
+            get(), get(), get(), get(), get(org.koin.core.qualifier.named("regularWeeding")),
+        )
     }
     single {
         val appContext: Context = get()

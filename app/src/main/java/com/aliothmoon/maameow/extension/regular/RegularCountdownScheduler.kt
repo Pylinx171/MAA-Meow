@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.aliothmoon.maameow.BuildConfig
+import com.aliothmoon.maameow.data.preferences.TaskChainState
 import com.aliothmoon.maameow.schedule.data.ScheduleStrategyRepository
 import com.aliothmoon.maameow.schedule.service.ScheduleAlarmManager
 import com.aliothmoon.maameow.schedule.service.ScheduleExecutionService
@@ -31,6 +32,7 @@ class RegularCountdownScheduler(
     private val store: RegularCountdownStore,
     private val legacyAlarmManager: ScheduleAlarmManager,
     private val legacyRepository: ScheduleStrategyRepository,
+    private val regularChainState: TaskChainState,
 ) {
     companion object {
         val ACTION_REGULAR_COUNTDOWN_TRIGGER =
@@ -46,6 +48,7 @@ class RegularCountdownScheduler(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val showIntent: PendingIntent by lazy { mainActivityPendingIntent(context) }
+    @Volatile private var handoffRetryAtMs = 0L
 
     init {
         store.onPolicyChanged = { syncAsync() }
@@ -59,10 +62,18 @@ class RegularCountdownScheduler(
     }
 
     /** 等待加载并串行读取最新快照；旧通知不携带状态，避免异步重排回滚新状态。 */
-    suspend fun sync() = syncMutex.withLock {
+    suspend fun sync(forceRecompute: Boolean = false, resumeDailyProfileId: String? = null) = syncMutex.withLock {
         store.awaitLoaded()
+        RegularDailySchedule.sync(store, regularChainState, forceRecompute, resumeDailyProfileId)
         RegularCloseGameReceiver.sync(context, store)
         syncInternal()
+    }
+
+    /** 一次性交接失败后保留原到期时间，仅将系统唤醒延后一分钟，防止两秒重试风暴。 */
+    fun retryHandoff() {
+        handoffRetryAtMs = System.currentTimeMillis() + 60_000L
+        registerAlarm(store.items.value.firstOrNull()?.module ?: RegularCountdownModule.RECRUIT, handoffRetryAtMs)
+        syncAsync()
     }
 
     /** 暂停只撤闹钟不改绝对时间；恢复时由执行器按权重排空积压。 */
@@ -125,7 +136,7 @@ class RegularCountdownScheduler(
         }
 
         val now = System.currentTimeMillis()
-        val triggerAt = maxOf(next.triggerAtMs, now + 2_000L)
+        val triggerAt = maxOf(next.triggerAtMs, now + 2_000L, handoffRetryAtMs)
         registerAlarm(next.module, triggerAt)
     }
 

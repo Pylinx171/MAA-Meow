@@ -57,6 +57,8 @@ class RegularCountdownExecutorTest {
         val startedLimits = mutableListOf<Int?>()
         val startedConfigs = mutableListOf<RecruitConfig>()
         val startedClients = mutableListOf<String>()
+        var afterConsume: () -> Unit = {}
+        var onTerminate: suspend () -> Unit = {}
         var onStart: suspend (String) -> StartTaskChainUseCase.Result = {
             StartTaskChainUseCase.Result.SuccessWithoutCore(null)
         }
@@ -84,17 +86,22 @@ class RegularCountdownExecutorTest {
                 val profileId = secondArg<String?>()
                 items.value = items.value.filterNot { it.id in ids && (profileId == null || it.profileId == profileId) }
             }
-            coEvery { store.consumeToInFlight(any(), any()) } coAnswers {
+            coEvery { store.consumeToInFlight(any(), any(), any()) } coAnswers {
                 val ids = firstArg<Set<String>>()
                 val profileId = secondArg<String?>()
                 val (consumed, remaining) = items.value.partition { it.id in ids && (profileId == null || it.profileId == profileId) }
                 items.value = remaining
                 inFlight.value = consumed
+                afterConsume()
+                true
             }
             coEvery { store.clearInFlight() } coAnswers { inFlight.value = emptyList() }
             coEvery { store.upsertItems(any()) } coAnswers {
                 val added = firstArg<List<RegularCountdownItem>>()
                 items.value = items.value.filterNot { old -> added.any { it.profileId == old.profileId && it.id == old.id } } + added
+            }
+            coEvery { store.finishDaily(any(), any()) } coAnswers {
+                secondArg<() -> RegularCountdownItem?>().invoke()?.let { store.upsertItems(listOf(it)) }
             }
         }
 
@@ -132,12 +139,51 @@ class RegularCountdownExecutorTest {
 
         /** 每次等待推进注入时钟，覆盖生产执行循环而无需真实等待两分钟。 */
         fun executor() = RegularCountdownExecutor(chain, store, scheduler, start, composition, settings,
-            saver, mockk(relaxed = true), wake, credentials, { mockk() }, { awake }, { false }, {},
+            saver, mockk(relaxed = true), wake, credentials, { mockk() }, { awake }, { false }, { onTerminate() },
             context = mockk(relaxed = true), nowMillis = { now }, waitMillis = { now += it })
 
         /** 构造绝对时刻的内存任务，不涉及回调 JSON 或图像识别。 */
         fun item(id: String, module: RegularCountdownModule = RegularCountdownModule.RECRUIT, at: Long = now) =
             RegularCountdownItem(id, module, 0, triggerAtMs = at, recordedAtMs = now)
+    }
+
+    /** 消费后取消节点必须阻止启动；执行中取消每日开关必须阻止续挂。 */
+    @Test fun dailyCancellationIsCheckedBeforeStartAndRearm() = runTest {
+        for (cancelBeforeStart in listOf(true, false)) {
+            val f = Fixture()
+            val mall = TaskChainNode(id = "mall", name = "mall", config = MallConfig())
+            f.nodes.value = f.nodes.value + mall
+            val item = RegularDailySchedule.buildItems(listOf(mall), f.now, "regular-profile").first().copy(triggerAtMs = f.now)
+            f.items.value = listOf(item)
+            val cancel = {
+                f.nodes.value = f.nodes.value.map {
+                    if (it.id == mall.id) it.copy(config = MallConfig(regularScheduleEnabled = false)) else it
+                }
+            }
+            if (cancelBeforeStart) f.afterConsume = cancel
+            else f.onStart = {
+                cancel()
+                StartTaskChainUseCase.Result.SuccessWithoutCore(null)
+            }
+            f.executor().execute(RegularCountdownModule.MALL, f.now)
+            assertEquals(if (cancelBeforeStart) emptyList<String>() else listOf("mall"), f.started)
+            assertTrue(f.items.value.isEmpty())
+        }
+    }
+
+    /** 退出策略执行之前必须解除执行态并完成下一次系统闹钟同步。 */
+    @Test fun nextAlarmIsSyncedBeforeAppExit() = runTest {
+        val f = Fixture()
+        f.policy.value = f.policy.value.copy(exitAppAfterTask = true)
+        f.items.value = listOf(f.item("r"))
+        var exited = false
+        f.onTerminate = {
+            assertFalse(f.executing)
+            coVerify(exactly = 1) { f.scheduler.sync() }
+            exited = true
+        }
+        f.executor().execute(RegularCountdownModule.RECRUIT, f.now)
+        assertTrue(exited)
     }
 
     /** 暂停保留原始时间，恢复后按公招、基建、作战权重排空，而非按闹钟参数执行。 */

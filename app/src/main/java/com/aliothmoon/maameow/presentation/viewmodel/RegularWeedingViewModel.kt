@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aliothmoon.maameow.extension.regular.*
 import com.aliothmoon.maameow.data.model.RoguelikeConfig
+import com.aliothmoon.maameow.data.model.MallConfig
+import com.aliothmoon.maameow.data.model.AwardConfig
 import com.aliothmoon.maameow.data.model.WakeUpConfig
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.LogItem
@@ -89,14 +91,13 @@ class RegularWeedingViewModel(
         viewModelScope.launch {
             runCatching {
                 chainState.setNodeEnabled(nodeId, enabled)
+                val target = chainState.chain.value.firstOrNull { it.id == nodeId }?.config
+                val profileId = chainState.profileId.value
+                if (target is MallConfig || target is AwardConfig) {
+                    syncDaily(profileId.takeIf { enabled })
+                }
                 if (!enabled) {
-                    val target = chainState.chain.value.firstOrNull { it.id == nodeId }?.config
-                    val profileId = chainState.profileId.value
                     when (target) {
-                        is com.aliothmoon.maameow.data.model.MallConfig ->
-                            countdownStore?.clearModule(RegularCountdownModule.MALL, profileId)
-                        is com.aliothmoon.maameow.data.model.AwardConfig ->
-                            countdownStore?.clearModule(RegularCountdownModule.AWARD, profileId)
                         is RoguelikeConfig -> {
                             val store = countdownStore
                             store?.resumeRoguelikeAfterPreempt = false
@@ -214,8 +215,23 @@ class RegularWeedingViewModel(
     /** 只更新本页指定节点配置。 */
     fun onNodeConfigChange(nodeId: String, config: TaskParamProvider) {
         viewModelScope.launch {
+            val before = chainState.chain.value.firstOrNull { it.id == nodeId }?.config ?: return@launch
+            val profileId = chainState.profileId.value
+            // 修改旧版无特征记录前先按旧配置迁移，保证首次编辑也只重排改动槽位。
+            if (config is MallConfig || config is AwardConfig) syncDaily()
+            if (chainState.profileId.value != profileId) return@launch
             chainState.updateNodeConfig(nodeId, config)
+            if (config is MallConfig || config is AwardConfig) {
+                syncDaily(profileId.takeIf { RegularDailySchedule.resumesAfterEdit(before, config) })
+            }
         }
+    }
+
+    /** 配置先落盘，再串行对账；页面不直接修改倒计时，避免清理与补挂互相覆盖。 */
+    private suspend fun syncDaily(resumeProfileId: String? = null) {
+        chainState.flush()
+        org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<RegularCountdownScheduler>()
+            ?.sync(resumeDailyProfileId = resumeProfileId)
     }
     /** 共享执行锁允许时才切换面板。 */
     fun onTabChange(tab: PanelTab) {
@@ -335,11 +351,13 @@ class RegularWeedingViewModel(
                 val sorted = RegularPriorityPolicy.sortRegularChainByPriority(chainState.chain.value)
                 val fromOrder = runContext.fromNodeId?.let { id -> sorted.firstOrNull { it.id == id }?.order ?: Int.MAX_VALUE }
                 val scheduledNodes = sorted.filter { fromOrder == null || it.order >= fromOrder }
+                countdownStore?.setPausedAndAwait(false)
+                syncDaily(runContext.profileId)
                 val shiftArmed = armShiftIfEnabled(runContext.profileId, scheduledNodes) ?: return@launch
-                // 先验证主力队，配置不完整时保持原定期任务暂停，避免误恢复其他档案。
-                if (restart) countdownStore?.setPaused(false)
+                // 基建校验只拦截本轮立即启动，用户显式恢复的每日定时已独立完成对账。
                 val fightArmed = countdownStore?.let { RegularFightSchedule.armMissing(scheduledNodes, it, runContext.profileId.orEmpty()) } == true
-                val dailyArmed = countdownStore?.let { RegularDailySchedule.armMissing(scheduledNodes, it, runContext.profileId.orEmpty()) } == true
+                val dailyArmed = countdownStore?.items?.value.orEmpty().any { it.isDailySchedule() && it.belongsToProfile(runContext.profileId) }
+                syncDaily()
                 val plan = preparePlan(runContext, allowEmpty = shiftArmed || fightArmed || dailyArmed || restartingFlow) ?: return@launch
                 Timber.i("定期除草启动 profile=%s tasks=%d", plan.profileId, plan.params.size)
                 if (plan.params.isEmpty() && plan.sideTasks.isEmpty()) {

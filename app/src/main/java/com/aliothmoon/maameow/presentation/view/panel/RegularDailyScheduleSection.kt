@@ -13,7 +13,6 @@ import com.aliothmoon.maameow.data.model.MallConfig
 import com.aliothmoon.maameow.extension.regular.*
 import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 /** 每日双时刻编辑面板的轻量状态快照。 */
@@ -30,7 +29,7 @@ internal fun RegularMallScheduleSection(config: MallConfig, onConfigChange: (Mal
         config.regularSchedule2Enabled, config.regularScheduleHour2, config.regularScheduleMinute2,
     )
     RegularDailyScheduleEditor(
-        RegularCountdownModule.MALL, "${RegularDailySchedule.MALL_ID_PREFIX}2",
+        RegularCountdownModule.MALL,
         R.string.regular_mall_schedule_enable, R.string.regular_mall_schedule_time_slot, fields, store,
     ) { f ->
         onConfigChange(config.copy(
@@ -48,7 +47,7 @@ internal fun RegularAwardScheduleSection(config: AwardConfig, onConfigChange: (A
         config.regularSchedule2Enabled, config.regularScheduleHour2, config.regularScheduleMinute2,
     )
     RegularDailyScheduleEditor(
-        RegularCountdownModule.AWARD, "${RegularDailySchedule.AWARD_ID_PREFIX}2",
+        RegularCountdownModule.AWARD,
         R.string.regular_award_schedule_enable, R.string.regular_award_schedule_time_slot, fields, store,
     ) { f ->
         onConfigChange(config.copy(
@@ -58,16 +57,15 @@ internal fun RegularAwardScheduleSection(config: AwardConfig, onConfigChange: (A
     }
 }
 
-/** 通用每日双时刻编辑与倒计时展示；取消勾选时立即清理对应模块的活跃倒计时。 */
+/** 每日双时刻仅提交配置并展示倒计时；槽位增删统一由后台对账完成。 */
 @Composable
 private fun RegularDailyScheduleEditor(
-    module: RegularCountdownModule, slot2Id: String, enableRes: Int, slotRes: Int,
+    module: RegularCountdownModule, enableRes: Int, slotRes: Int,
     fields: DailyScheduleFields, store: RegularCountdownStore, onFieldsChange: (DailyScheduleFields) -> Unit,
 ) {
     val all by store.items.collectAsStateWithLifecycle()
     val profileId = LocalTaskChainState.current?.profileId?.collectAsStateWithLifecycle()?.value
     val items = all.filter { it.module == module && it.belongsToProfile(profileId) }
-    val scope = rememberCoroutineScope()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(items.isNotEmpty()) {
         while (items.isNotEmpty()) {
@@ -77,7 +75,6 @@ private fun RegularDailyScheduleEditor(
     }
     Column {
         CheckBoxWithLabel(checked = fields.enabled, label = stringResource(enableRes), onCheckedChange = { checked ->
-            if (!checked) store.clearModule(module, profileId.orEmpty())
             onFieldsChange(fields.copy(enabled = checked))
         })
         RegularHourMinuteSection(
@@ -86,7 +83,6 @@ private fun RegularDailyScheduleEditor(
             onChange = { h, m -> onFieldsChange(fields.copy(hour1 = h, minute1 = m)) },
         )
         CheckBoxWithLabel(checked = fields.slot2Enabled, label = stringResource(slotRes, 2), enabled = fields.enabled, onCheckedChange = { checked ->
-            if (!checked) scope.launch { store.removeItems(setOf(slot2Id), profileId) }
             onFieldsChange(fields.copy(slot2Enabled = checked))
         })
         RegularHourMinuteSection(

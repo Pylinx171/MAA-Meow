@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.aliothmoon.maameow.utils.JsonUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +40,7 @@ class RegularCountdownStore(
         private val KEY_POLICY = stringPreferencesKey("policy_v1")
         private val KEY_ITEMS = stringPreferencesKey("items_v1")
         private val KEY_PAUSED = booleanPreferencesKey("paused_v1")
+        private val KEY_DAILY_SUPPRESSED = booleanPreferencesKey("daily_auto_arm_suppressed_v1")
         /** 已消费但尚未完成写回的条目，用于进程重启恢复。 */
         private val KEY_IN_FLIGHT = stringPreferencesKey("in_flight_v1")
         /** 恢复任务至少延后一分钟，避免冷启动后立即重复执行。 */
@@ -48,6 +50,12 @@ class RegularCountdownStore(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val json = JsonUtils.common
+    private var inFlightItems = emptyList<RegularCountdownItem>()
+    /** 后续开始和对账等待先前清空落盘，避免异步清空反过来覆盖新的装弹。 */
+    @Volatile private var clearJob: Job? = null
+    /** 用户明确清空后持续抑制每日自动补挂，直到显式开始或编辑每日时间。 */
+    @Volatile var dailyAutoArmSuppressed: Boolean = false
+        private set
 
     private val _policy = MutableStateFlow(RegularSchedulePolicy())
     val policy: StateFlow<RegularSchedulePolicy> = _policy.asStateFlow()
@@ -204,27 +212,84 @@ class RegularCountdownStore(
     }
 
     /** 原子迁移本轮消费条目，进程退出后仍可恢复尚未完成的任务。 */
-    suspend fun consumeToInFlight(ids: Set<String>, profileId: String? = null) {
+    suspend fun consumeToInFlight(ids: Set<String>, profileId: String? = null, expected: RegularCountdownItem? = null): Boolean {
         awaitLoaded()
+        clearJob?.join()
         val remaining = mutex.withLock {
+            if (expected != null && expected !in _items.value) return false
             val (consumed, remaining) = _items.value.partition {
                 it.id in ids && (profileId == null || it.profileId == profileId)
             }
             _items.value = remaining
-            context.regularStore.edit {
-                it[KEY_ITEMS] = json.encodeToString(remaining)
-                it[KEY_IN_FLIGHT] = json.encodeToString(consumed)
-            }
+            inFlightItems = consumed
+            persistCountdownState()
             remaining
         }
         onItemsChanged?.invoke(remaining)
+        return true
     }
 
     /** 回调或重试条目落盘后清除执行中快照，避免重启重复恢复。 */
     suspend fun clearInFlight() {
         awaitLoaded()
         mutex.withLock {
+            inFlightItems = emptyList()
             context.regularStore.edit { it.remove(KEY_IN_FLIGHT) }
+        }
+    }
+
+    /** 锁内读取最新配置并原子对账；执行中槽位只保留恢复快照，不重复装入队列。 */
+    suspend fun reconcileDaily(
+        profileId: String, forceRecompute: Boolean = false, resume: Boolean = false,
+        desiredItems: () -> List<RegularCountdownItem>,
+    ) {
+        awaitLoaded()
+        clearJob?.join()
+        val changed = mutex.withLock {
+            if (resume) dailyAutoArmSuppressed = false
+            val desired = if (dailyAutoArmSuppressed) emptyList() else desiredItems()
+            val oldInFlight = inFlightItems
+            inFlightItems = inFlightItems.filterNot { old ->
+                old.isDailySchedule() && old.belongsToProfile(profileId) &&
+                    (forceRecompute || desired.none { it.id == old.id && RegularDailySchedule.matches(old, it) })
+            }
+            val current = _items.value.filter { it.isDailySchedule() && it.belongsToProfile(profileId) }
+            val active = inFlightItems.filter { it.isDailySchedule() && it.belongsToProfile(profileId) }
+            val planned = RegularDailySchedule.reconcileItems(current + active, desired, forceRecompute)
+            val merged = (_items.value.filterNot { it in current } +
+                planned.filterNot { next -> active.any { it.id == next.id } }).sortedBy { it.triggerAtMs }
+            if (merged == _items.value && oldInFlight == inFlightItems && !resume) return@withLock false
+            _items.value = merged
+            persistCountdownState()
+            Timber.i("每日定时对账 profile=%s slots=%d suppressed=%s", profileId, planned.size, dailyAutoArmSuppressed)
+            true
+        }
+        if (changed) onItemsChanged?.invoke(_items.value)
+    }
+
+    /** 仅尚未取消的在途槽位可写回；新配置已经排入的槽位优先于旧执行结果。 */
+    suspend fun finishDaily(item: RegularCountdownItem, replacement: () -> RegularCountdownItem?) {
+        awaitLoaded()
+        clearJob?.join()
+        val changed = mutex.withLock {
+            if (dailyAutoArmSuppressed || item !in inFlightItems) return@withLock false
+            val next = replacement() ?: return@withLock false
+            if (_items.value.any { it.id == item.id && it.belongsToProfile(item.profileId) }) return@withLock false
+            _items.value = (_items.value + next).sortedBy { it.triggerAtMs }
+            inFlightItems = inFlightItems.filterNot { it == item }
+            persistCountdownState()
+            true
+        }
+        if (changed) onItemsChanged?.invoke(_items.value)
+    }
+
+    /** 同一事务保存排队、在途与抑制状态，避免清空后恢复旧任务。 */
+    private suspend fun persistCountdownState() {
+        context.regularStore.edit {
+            it[KEY_ITEMS] = json.encodeToString(_items.value)
+            it[KEY_IN_FLIGHT] = json.encodeToString(inFlightItems)
+            it[KEY_DAILY_SUPPRESSED] = dailyAutoArmSuppressed
+            it[KEY_PAUSED] = _paused.value
         }
     }
 
@@ -305,17 +370,21 @@ class RegularCountdownStore(
 
     /** 切换定期除草暂停状态；暂停后不触发到期任务，恢复时通知调度器立即排队执行已归零任务。 */
     fun setPaused(paused: Boolean) {
-        scope.launch {
-            awaitLoaded()
-            val snapshot = mutex.withLock {
-                if (_paused.value == paused) return@withLock null
-                _paused.value = paused
-                persistPaused(paused)
-                _items.value
-            } ?: return@launch
-            Timber.i("定期除草暂停状态变更 paused=%s count=%d", paused, snapshot.size)
-            onPauseChanged?.invoke(paused, snapshot)
-        }
+        scope.launch { setPausedAndAwait(paused) }
+    }
+
+    /** 手动开始必须等待暂停态真正落盘后再同步闹钟。 */
+    suspend fun setPausedAndAwait(paused: Boolean) {
+        awaitLoaded()
+        clearJob?.join()
+        val snapshot = mutex.withLock {
+            if (_paused.value == paused) return@withLock null
+            _paused.value = paused
+            persistPaused(paused)
+            _items.value
+        } ?: return
+        Timber.i("定期除草暂停状态变更 paused=%s count=%d", paused, snapshot.size)
+        onPauseChanged?.invoke(paused, snapshot)
     }
 
     /** 判断是否存在距当前时间 <= windowMs 即将触发的定期除草倒计时（暂停态下视为无即将触发）。 */
@@ -329,22 +398,16 @@ class RegularCountdownStore(
         isRegularRoguelikeRunning = false
         regularRoguelikeProfileId = null
         resumeRoguelikeAfterPreempt = false
-        scope.launch {
+        val previousClear = clearJob
+        clearJob = scope.launch {
+            previousClear?.join()
             awaitLoaded()
             val snapshot: List<RegularCountdownItem> = mutex.withLock {
-                val hadItems = _items.value.isNotEmpty()
-                val wasPaused = _paused.value
-                if (hadItems || wasPaused) {
-                    _items.value = emptyList()
-                    _paused.value = false
-                    context.regularStore.edit {
-                        it[KEY_ITEMS] = json.encodeToString(emptyList<RegularCountdownItem>())
-                        it[KEY_PAUSED] = false
-                        it.remove(KEY_IN_FLIGHT)
-                    }
-                } else {
-                    context.regularStore.edit { it.remove(KEY_IN_FLIGHT) }
-                }
+                _items.value = emptyList()
+                inFlightItems = emptyList()
+                dailyAutoArmSuppressed = true
+                _paused.value = false
+                persistCountdownState()
                 emptyList()
             }
             onItemsChanged?.invoke(snapshot)
@@ -355,6 +418,7 @@ class RegularCountdownStore(
     private suspend fun loadFromDisk() {
         runCatching {
             val prefs = context.regularStore.data.first()
+            dailyAutoArmSuppressed = prefs[KEY_DAILY_SUPPRESSED] == true
             prefs[KEY_POLICY]?.let { raw ->
                 runCatching { json.decodeFromString<RegularSchedulePolicy>(raw) }
                     .onSuccess { _policy.value = it }

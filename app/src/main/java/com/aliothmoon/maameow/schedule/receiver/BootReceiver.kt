@@ -60,7 +60,7 @@ class BootReceiver : BroadcastReceiver() {
                 runCatching {
                     GlobalContext.get()
                         .get<com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler>()
-                        .sync()
+                        .sync(forceRecompute = intent.action == Intent.ACTION_TIMEZONE_CHANGED)
                 }.onFailure { Timber.w(it, "Regular countdown restore failed") }
             } catch (e: Exception) {
                 Timber.e(e, "Schedule restore failed")

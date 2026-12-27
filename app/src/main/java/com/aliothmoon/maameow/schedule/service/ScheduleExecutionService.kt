@@ -197,6 +197,7 @@ class ScheduleExecutionService : Service() {
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 Timber.e(e, "$TAG: regular countdown trigger failed: %s", module)
+                org.koin.core.context.GlobalContext.get().get<com.aliothmoon.maameow.extension.regular.RegularCountdownScheduler>().retryHandoff()
             } finally {
                 wakeLocks.remove(wakeLock)
                 ScheduleWakeLock.release(wakeLock)
