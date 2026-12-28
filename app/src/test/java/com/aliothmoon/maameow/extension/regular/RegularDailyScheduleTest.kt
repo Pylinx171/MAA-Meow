@@ -119,9 +119,12 @@ class RegularDailyScheduleTest {
             TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"))
             val store = RegularCountdownStore(context())
             val before = RegularDailySchedule.buildItems(listOf(mall), now, profileId)
-            store.reconcileDaily(profileId) { before }
+            // DataStore 委托在同一测试进程复用实例，先覆盖前序用例留下的其他时区槽位。
+            store.reconcileDaily(profileId, forceRecompute = true) { before }
+            assertEquals("首次对账应保存上海时刻", before, store.items.value)
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
             val after = RegularDailySchedule.buildItems(listOf(mall), now, profileId)
+            assertTrue(RegularDailySchedule.matches(before.first(), after.first()))
             store.reconcileDaily(profileId) { after }
             assertEquals(before, store.items.value)
             store.reconcileDaily(profileId, forceRecompute = true) { after }

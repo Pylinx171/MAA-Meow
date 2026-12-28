@@ -181,8 +181,9 @@ private fun HomeUpcomingRow(item: RegularCountdownItem, isPaused: Boolean, nowMs
     val title = when (item.module) {
         RegularCountdownModule.RECRUIT -> stringResource(R.string.home_regular_recruit_slot_star, item.slotIndex + 1, item.starLevel)
         RegularCountdownModule.FIGHT -> item.label.ifBlank { stringResource(R.string.maa_fight) }
-        RegularCountdownModule.MALL -> item.label.ifBlank { stringResource(R.string.maa_mall) }
-        RegularCountdownModule.AWARD -> item.label.ifBlank { stringResource(R.string.maa_award) }
+        // 每日槽位标签持久化为旧中文值，展示时按当前界面语言解析，避免把历史数据直接当文案。
+        RegularCountdownModule.MALL -> stringResource(R.string.regular_mall_schedule_time_slot, item.slotIndex)
+        RegularCountdownModule.AWARD -> stringResource(R.string.regular_award_schedule_time_slot, item.slotIndex)
         RegularCountdownModule.INFRAST -> item.label.ifBlank { stringResource(R.string.regular_infrast_harvest) }
     }
     val remainText = if (isPaused && item.triggerAtMs <= nowMs) {
