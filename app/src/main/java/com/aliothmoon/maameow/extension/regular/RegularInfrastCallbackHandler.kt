@@ -105,21 +105,7 @@ class RegularInfrastCallbackHandler(
             repo.updatePendingShiftOutRooms(pendingOut, session.profileId)
             repo.updatePendingShiftBackRooms(remaining, session.profileId)
             if (outgoing.isNotEmpty()) repo.markShiftedOutToday(now, session.profileId)
-            val full = details.getJSONArray("dorm_full_operators")?.mapNotNull { it?.toString() }?.toSet().orEmpty()
-            val nextReadyAt = RegularInfrastShiftPlanner.mergeOperatorReadyAtMs(
-                existing = snap.operatorReadyAtMs,
-                outgoingRoomKeys = outgoing,
-                returnedRoomKeys = returned,
-                remainingPendingBack = remaining,
-                rooms = snap.rooms,
-                selections = snap.selections,
-                dormRestSeconds = rest,
-                dormFullOperators = full,
-                dormScanOk = scanOk,
-                nowMs = now,
-            )
-            repo.updateOperatorReadyAtMs(nextReadyAt, session.profileId)
-            schedulePendingBack(details, snap.copy(pendingShiftOutRooms = pendingOut, operatorReadyAtMs = nextReadyAt), remaining, rest, now)
+            schedulePendingBack(details, snap.copy(pendingShiftOutRooms = pendingOut), remaining, rest, now)
             if (mode == "shift_out" && outgoing.isNotEmpty()) armFiammettaAfterShiftOutIfNeeded(store, now)
             if (remaining.isEmpty() || pendingOut.isNotEmpty()) scheduleNextShiftOutAfterBack(snap.copy(pendingShiftOutRooms = pendingOut), repo, store, now)
             append("基建换班核验：换下 ${outgoing.size} 间，换回 ${returned.size} 间，待换下 ${pendingOut.size} 间，待核实/换回 ${remaining.size} 间", LogLevel.INFO)
@@ -133,8 +119,7 @@ class RegularInfrastCallbackHandler(
             val deferred = details.getJSONObject("deferred_rooms")
             val items = RegularInfrastShiftPlanner.computeShiftBackSchedule(remaining, snap.rooms, snap.selections,
                 rest, now, dormFullOperators = full, dormScanOk = details.getBooleanValue("dorm_scan_ok") &&
-                    snap.pendingShiftOutRooms.none { it.startsWith("控制中枢") },
-                operatorReadyAtMs = snap.operatorReadyAtMs)
+                    snap.pendingShiftOutRooms.none { it.startsWith("控制中枢") })
                 .map { item ->
                     if (item.roomKeys.any { deferred?.getString(it) == "queue_unverified" })
                         item.copy(actionType = "SHIFT_BACK_RESCAN", triggerAtMs = now + 30 * 60_000L)

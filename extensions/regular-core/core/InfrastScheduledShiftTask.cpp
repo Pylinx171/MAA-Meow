@@ -95,20 +95,6 @@ bool operator_names_match(const std::string& a, const std::string& b)
     return count_cjk_chars(shorter) >= 4 && longer.rfind(shorter, 0) == 0;
 }
 
-// 解析 Android 下发的已确认入宿且已到期的干员名单。
-std::vector<std::string> parse_verified_ready_ops(const json::value& params)
-{
-    std::vector<std::string> result;
-    if (const auto arr = params.find<json::array>("verified_ready_ops")) {
-        for (const auto& item : *arr) {
-            if (item.is_string() && !item.as_string().empty()) {
-                result.emplace_back(item.as_string());
-            }
-        }
-    }
-    return result;
-}
-
 // 从房间标题（如「制造站2贵金属」「发电站3」）直接解析房间序号，未带数字时返回 0
 int parse_room_seq_from_title(const std::string& title, const std::string& base)
 {
@@ -145,12 +131,10 @@ void fill_shift_details(
     out_details["dorm_capacity"] = capacity;
 }
 
-// 全队均明确满心情或已确认入宿到期且当前不在休息时就绪；中枢未就绪则其他房间一并等待。
+// 宿舍扫描成功时，不在休息名单内的干员均视为已满心情/已就绪；中枢未就绪则其他房间一并等待。
 std::vector<InfrastScheduledShiftTask::TargetRoom> filter_ready_rescan_targets(
     const std::vector<InfrastScheduledShiftTask::TargetRoom>& targets,
     const std::map<std::string, int>& rest_seconds,
-    const std::set<std::string>& full_operators,
-    const std::vector<std::string>& verified_ready_ops,
     bool scanned)
 {
     if (!scanned) return {};
@@ -158,17 +142,9 @@ std::vector<InfrastScheduledShiftTask::TargetRoom> filter_ready_rescan_targets(
         return std::any_of(rest_seconds.begin(), rest_seconds.end(),
             [&](const auto& kv) { return operator_names_match(kv.first, op); });
     };
-    const auto is_ready_op = [&](const std::string& op) {
-        if (is_resting(op)) return false;
-        const bool in_full = std::any_of(full_operators.begin(), full_operators.end(),
-            [&](const auto& full_op) { return operator_names_match(full_op, op); });
-        if (in_full) return true;
-        return std::any_of(verified_ready_ops.begin(), verified_ready_ops.end(),
-            [&](const auto& ready_op) { return operator_names_match(ready_op, op); });
-    };
     const auto ready = [&](const auto& target) {
         return !target.primary_ops.empty() &&
-            std::all_of(target.primary_ops.begin(), target.primary_ops.end(), is_ready_op);
+            std::none_of(target.primary_ops.begin(), target.primary_ops.end(), is_resting);
     };
     for (const auto& target : targets) {
         if (target.room_key.rfind("控制中枢", 0) == 0 && !ready(target)) return {};
@@ -201,9 +177,8 @@ bool InfrastScheduledShiftTask::run(
     int capacity = dorm_count * 5;
     scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity, false);
     m_available_slots = m_dorm_scan_ok ? capacity - stationed + static_cast<int>(m_full_operators.size()) : -1;
-    const auto verified_ready_ops = parse_verified_ready_ops(params);
     const auto eligible = mode == "shift_out" ? targets
-        : filter_ready_rescan_targets(targets, rest_seconds, m_full_operators, verified_ready_ops, m_dorm_scan_ok);
+        : filter_ready_rescan_targets(targets, rest_seconds, m_dorm_scan_ok);
     m_ready_rooms.clear();
     for (const auto& target : eligible) m_ready_rooms.insert(target.room_key);
     std::vector<std::string> swapped;

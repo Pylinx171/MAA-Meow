@@ -150,38 +150,36 @@ class RegularInfrastShiftPlannerTest {
         assertEquals(listOf("会客室#1"), schedule[1].roomKeys)
         assertEquals(1_000_000L + 2400 * 1000L + RegularWaitPolicy.BUFFER_MS, schedule[1].triggerAtMs)
     }
-    /** 缺人、模糊包含、非法值及不完整扫描只能重扫；明确全员满心情才允许零秒。 */
-    @Test fun `missing evidence never becomes zero and explicit full mood finishes`() {
+    /** 宿舍扫描成功时未出现在休息名单的干员按 0 秒就绪；仅扫描失败才重扫，模糊短名不误配。 */
+    @Test fun `scan ok treats non resting operators as ready and scan fail rescans`() {
         val room = InfrastRoomTeams("会客室#1", "会客室", listOf(InfrastTeamRecord(1, listOf("夜刀", "伺夜"))))
-        val cases = listOf(emptyMap(), mapOf("夜刀" to 60), mapOf("麒麟R夜刀" to 60, "伺夜" to 60),
-            mapOf("夜刀" to 0, "伺夜" to 0), mapOf("夜刀" to -1, "伺夜" to 60))
-        for (rest in cases) {
-            val item = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
-                emptyMap(), rest, 1000L).single()
-            assertEquals("SHIFT_BACK_RESCAN", item.actionType)
-            assertEquals(1_801_000L, item.triggerAtMs)
-        }
-        val full = setOf(" 夜刀 ", "伺夜")
-        val done = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
-            emptyMap(), emptyMap(), 1000L, dormFullOperators = full).single()
-        assertEquals("SHIFT_BACK", done.actionType)
-        assertEquals(121_000L, done.triggerAtMs)
+        val ready = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
+            emptyMap(), emptyMap(), 1000L).single()
+        assertEquals("SHIFT_BACK" to 121_000L, ready.actionType to ready.triggerAtMs)
+        val noFalseMatch = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
+            emptyMap(), mapOf("麒麟R夜刀" to 600), 1000L).single()
+        assertEquals("SHIFT_BACK" to 121_000L, noFalseMatch.actionType to noFalseMatch.triggerAtMs)
         val invalid = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
-            emptyMap(), emptyMap(), 1000L, dormFullOperators = full, dormScanOk = false).single()
-        assertEquals("SHIFT_BACK_RESCAN", invalid.actionType)
+            emptyMap(), emptyMap(), 1000L, dormScanOk = false).single()
+        assertEquals("SHIFT_BACK_RESCAN" to 1_801_000L, invalid.actionType to invalid.triggerAtMs)
         val mixed = RegularInfrastShiftPlanner.computeShiftBackSchedule(listOf(room.roomKey), listOf(room),
-            emptyMap(), mapOf("夜刀" to 600), 1000L, dormFullOperators = setOf("伺夜")).single()
+            emptyMap(), mapOf("夜刀" to 600), 1000L).single()
         assertEquals(721_000L, mixed.triggerAtMs)
     }
 
-    /** 中枢任一有效主力缺证据时，其他已满心情的房间仍不能越过底线。 */
-    @Test fun `unknown control center blocks otherwise ready rooms`() {
+    /** 控制中枢仍在休息或扫描失败时，其他已就绪房间仍不能越过底线。 */
+    @Test fun `resting or unscanned control center blocks otherwise ready rooms`() {
         val rooms = listOf(controlRoom, mfg1)
-        val full = setOf("阿罗玛", "清流", "至简")
-        val items = RegularInfrastShiftPlanner.computeShiftBackSchedule(rooms.map { it.roomKey }, rooms,
-            rooms.associate { it.roomKey to InfrastRoomSelection(1) }, emptyMap(), 0L, dormFullOperators = full)
-        assertEquals(listOf("SHIFT_BACK_RESCAN"), items.map { it.actionType })
-        assertEquals(rooms.map { it.roomKey }, items.single().roomKeys)
+        val sels = rooms.associate { it.roomKey to InfrastRoomSelection(1) }
+        val scanFail = RegularInfrastShiftPlanner.computeShiftBackSchedule(rooms.map { it.roomKey }, rooms,
+            sels, emptyMap(), 0L, dormScanOk = false)
+        assertEquals(listOf("SHIFT_BACK_RESCAN"), scanFail.map { it.actionType })
+        assertEquals(rooms.map { it.roomKey }, scanFail.single().roomKeys)
+        val resting = RegularInfrastShiftPlanner.computeShiftBackSchedule(rooms.map { it.roomKey }, rooms,
+            sels, mapOf("三角初华" to 900), 0L, dormScanOk = true)
+        assertEquals(listOf("SHIFT_BACK"), resting.map { it.actionType })
+        assertEquals(rooms.map { it.roomKey }, resting.single().roomKeys)
+        assertEquals(900 * 1000L + RegularWaitPolicy.BUFFER_MS, resting.single().triggerAtMs)
     }
 
     /** OCR 脏前缀与 >=4 汉字截断可匹配，短名 夜刀 绝不误配 麒麟R夜刀。 */
@@ -195,48 +193,33 @@ class RegularInfrastShiftPlannerTest {
         assertEquals("12F", RegularInfrastShiftPlanner.normalizeOperatorName("12F"))
     }
 
-    /** 已确认入宿且回满时间已到的干员离宿后放行换回；未到期/缺记录/扫描失败仍重扫。 */
-    @Test fun `verified ready operators unblock shift back after leaving dorm`() {
-        val room = InfrastRoomTeams("会客室#1", "会客室", listOf(InfrastTeamRecord(1, listOf("伊内丝", "伺夜"))))
-        val sel = mapOf(room.roomKey to InfrastRoomSelection(1))
-        val readyAt = mapOf("伊内丝" to 1000L, "伺夜" to 2000L)
-        val early = RegularInfrastShiftPlanner.computeShiftBackSchedule(
-            listOf(room.roomKey), listOf(room), sel, emptyMap(), 1500L, operatorReadyAtMs = readyAt,
-        ).single()
-        assertEquals("SHIFT_BACK_RESCAN", early.actionType)
-        val due = RegularInfrastShiftPlanner.computeShiftBackSchedule(
-            listOf(room.roomKey), listOf(room), sel, emptyMap(), 2000L, operatorReadyAtMs = readyAt,
-        ).single()
-        assertEquals("SHIFT_BACK", due.actionType)
-        assertEquals(2000L + RegularWaitPolicy.BUFFER_MS, due.triggerAtMs)
-        val scanFail = RegularInfrastShiftPlanner.computeShiftBackSchedule(
-            listOf(room.roomKey), listOf(room), sel, emptyMap(), 2000L,
-            dormScanOk = false, operatorReadyAtMs = readyAt,
-        ).single()
-        assertEquals("SHIFT_BACK_RESCAN", scanFail.actionType)
-    }
-
-    /** buildShiftParamsJson 在换回模式携带已到期的 verified_ready_ops。 */
-    @Test fun `buildShiftParamsJson emits verified_ready_ops on shift back`() {
-        val rooms = listOf(controlRoom, mfg1)
-        val snap = InfrastTeamSnapshot(
-            dormCount = 4,
-            dormCapacity = 20,
+    /** 扫描成功且部分队友已离宿、另一房间仍在休息（含 OCR 噪声名）时，不产生待核实重扫。 */
+    @Test fun `evicted ready team schedules shift back without rescan loop`() {
+        val trade3 = InfrastRoomTeams(
+            roomKey = "贸易站#3",
+            displayName = "贸易站 3",
+            teams = listOf(InfrastTeamRecord(2, listOf("古米", "ESISL月见夜", "空爆"))),
+        )
+        val rooms = listOf(mfg1, trade3)
+        val sels = mapOf(
+            "制造站#1" to InfrastRoomSelection(primaryQueueIndex = 1),
+            "贸易站#3" to InfrastRoomSelection(primaryQueueIndex = 2),
+        )
+        val now = 10_000L
+        val items = RegularInfrastShiftPlanner.computeShiftBackSchedule(
+            swappedRoomKeys = listOf("制造站#1", "贸易站#3"),
             rooms = rooms,
-            selections = mapOf("控制中枢#1" to InfrastRoomSelection(1)),
-            operatorReadyAtMs = mapOf("三角初华" to 1000L, "若叶睦" to 1000L, "丰川祥子" to 3000L),
+            selections = sels,
+            dormRestSeconds = mapOf("月见夜" to 6904),
+            nowMs = now,
+            dormScanOk = true,
         )
-        val task = RegularInfrastTask(com.aliothmoon.maameow.data.model.InfrastConfig())
-        val json = task.buildShiftParamsJson(
-            "shift_back",
-            snap,
-            listOf(ShiftTarget("控制中枢#1", "控制中枢", 1, 2)),
-            nowMs = 2000L,
-        )
-        assertEquals(
-            "[\"三角初华\",\"若叶睦\"]",
-            json["verified_ready_ops"].toString(),
-        )
+        assertTrue(items.none { it.actionType == "SHIFT_BACK_RESCAN" })
+        assertEquals(2, items.size)
+        assertEquals(listOf("制造站#1"), items[0].roomKeys)
+        assertEquals(now + RegularWaitPolicy.BUFFER_MS, items[0].triggerAtMs)
+        assertEquals(listOf("贸易站#3"), items[1].roomKeys)
+        assertEquals(now + 6904 * 1000L + RegularWaitPolicy.BUFFER_MS, items[1].triggerAtMs)
     }
 
 }

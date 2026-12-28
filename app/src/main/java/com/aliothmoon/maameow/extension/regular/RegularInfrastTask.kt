@@ -244,23 +244,12 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         mode: String,
         snap: InfrastTeamSnapshot,
         targets: List<ShiftTarget>,
-        nowMs: Long = System.currentTimeMillis(),
     ) = buildJsonObject {
         put("scheduled_shift_mode", mode)
         put("dorm_count", snap.dormCount.coerceIn(1, 4))
         put("wait_bell_seconds", 30)
         put("facility", buildJsonArray { })
         if (mode != "shift_out") {
-            val readyOps = RegularInfrastShiftPlanner.collectVerifiedReadyOperators(
-                rooms = snap.rooms,
-                selections = snap.selections,
-                targetRoomKeys = targets.mapTo(HashSet()) { it.roomKey },
-                operatorReadyAtMs = snap.operatorReadyAtMs,
-                nowMs = nowMs,
-            )
-            if (readyOps.isNotEmpty()) {
-                put("verified_ready_ops", buildJsonArray { readyOps.forEach { add(JsonPrimitive(it)) } })
-            }
             put("candidate_targets", buildJsonArray {
                 snap.pendingShiftOutRooms.distinct().forEach { key ->
                     val room = snap.rooms.firstOrNull { it.roomKey == key } ?: return@forEach

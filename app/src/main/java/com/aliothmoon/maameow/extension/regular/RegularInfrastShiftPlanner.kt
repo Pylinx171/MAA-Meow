@@ -190,7 +190,7 @@ object RegularInfrastShiftPlanner {
      * 根据宿舍 OCR 到的剩余休息秒数，计算已换下房间的分批换回倒计时列表：
      * - 去交集后取队内最大剩余秒数（木桶原理）；
      * - 应用控制中枢底线（早于控制中枢的推迟至与控制中枢同批换回）；
-     * - 完整证据附加 2 分钟缓冲，缺证据则 30 分钟后重扫。
+     * - 宿舍扫描成功时，未出现在休息名单的干员视为已满心情（0 秒）；扫描失败才 30 分钟后重扫。
      */
     fun computeShiftBackSchedule(
         swappedRoomKeys: List<String>,
@@ -199,26 +199,20 @@ object RegularInfrastShiftPlanner {
         dormRestSeconds: Map<String, Int>,
         nowMs: Long,
         idPrefix: String = "INFRAST_SHIFT_BACK",
-        dormFullOperators: Set<String> = emptySet(),
+        @Suppress("UNUSED_PARAMETER") dormFullOperators: Set<String> = emptySet(),
         dormScanOk: Boolean = true,
-        operatorReadyAtMs: Map<String, Long> = emptyMap(),
     ): List<RegularCountdownItem> {
         if (swappedRoomKeys.isEmpty()) return emptyList()
         val roomByKey = rooms.associateBy { it.roomKey }
         val roomSecMap = linkedMapOf<String, Int>()
-        val fullNames = dormFullOperators.map(::cleanName).toSet()
         for (key in swappedRoomKeys) {
             val room = roomByKey[key] ?: continue
             val primaryIdx = selections[key]?.primaryQueueIndex?.takeIf { it > 0 }
                 ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
             val ops = removeIntersectionOperators(room, primaryIdx, rooms)
-            val seconds = ops.map { op ->
-                findRestSeconds(op, dormRestSeconds)
-                    ?: 0.takeIf { hasFullMoodMatch(op, fullNames) || isVerifiedReady(op, operatorReadyAtMs, nowMs) }
-            }
-            // 缺少任一有效主力证据时只能重扫，不能用零秒补齐。
-            roomSecMap[key] = if (dormScanOk && seconds.isNotEmpty() && seconds.none { it == null })
-                seconds.filterNotNull().max() else -1
+            // 扫描成功即拿到完整在休名单：不在休息名单内的干员直接按 0 秒就绪，避免满心情离宿后死锁。
+            roomSecMap[key] = if (dormScanOk && ops.isNotEmpty())
+                ops.maxOf { op -> findRestSeconds(op, dormRestSeconds) ?: 0 } else -1
         }
         if (roomSecMap.isEmpty()) return emptyList()
 
@@ -376,66 +370,6 @@ object RegularInfrastShiftPlanner {
         label = "礼尚往来·开启交流",
     )
 
-    /** 合并已确认入宿干员的预计回满时间戳，换下/换回时清理对应旧记录，待换回清空时整体归零。 */
-    fun mergeOperatorReadyAtMs(
-        existing: Map<String, Long>,
-        outgoingRoomKeys: List<String>,
-        returnedRoomKeys: List<String>,
-        remainingPendingBack: List<String>,
-        rooms: List<InfrastRoomTeams>,
-        selections: Map<String, InfrastRoomSelection>,
-        dormRestSeconds: Map<String, Int>,
-        dormFullOperators: Set<String>,
-        dormScanOk: Boolean,
-        nowMs: Long,
-    ): Map<String, Long> {
-        if (remainingPendingBack.isEmpty()) return emptyMap()
-        val merged = existing.toMutableMap()
-        val roomByKey = rooms.associateBy { it.roomKey }
-        for (key in outgoingRoomKeys + returnedRoomKeys) {
-            val room = roomByKey[key] ?: continue
-            val primaryIdx = selections[key]?.primaryQueueIndex?.takeIf { it > 0 }
-                ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
-            val ops = removeIntersectionOperators(room, primaryIdx, rooms)
-            ops.forEach { op ->
-                merged.keys.filter { operatorNamesMatch(it, op) }.forEach { merged.remove(it) }
-            }
-        }
-        if (dormScanOk) {
-            dormRestSeconds.forEach { (name, sec) ->
-                if (sec > 0) merged[normalizeOperatorName(name)] = nowMs + sec * 1000L
-            }
-            dormFullOperators.forEach { name ->
-                val normalized = normalizeOperatorName(name)
-                if (normalized.isNotEmpty()) merged[normalized] = nowMs
-            }
-        }
-        return merged
-    }
-
-    /** 收集目标房间主队中已确认入宿且预计回满时间已到的干员名单，供 C++ 核心解除离宿死锁。 */
-    fun collectVerifiedReadyOperators(
-        rooms: List<InfrastRoomTeams>,
-        selections: Map<String, InfrastRoomSelection>,
-        targetRoomKeys: Set<String>,
-        operatorReadyAtMs: Map<String, Long>,
-        nowMs: Long,
-    ): List<String> {
-        if (operatorReadyAtMs.isEmpty()) return emptyList()
-        val ready = linkedSetOf<String>()
-        for (room in rooms) {
-            if (room.roomKey !in targetRoomKeys) continue
-            val primaryIdx = selections[room.roomKey]?.primaryQueueIndex?.takeIf { it > 0 }
-                ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
-            removeIntersectionOperators(room, primaryIdx, rooms).forEach { op ->
-                if (isVerifiedReady(op, operatorReadyAtMs, nowMs)) {
-                    ready += normalizeOperatorName(op)
-                }
-            }
-        }
-        return ready.toList()
-    }
-
     /** 先尝试清洗精确唯一命中，否则仅按归一化前缀规则唯一命中，且秒数必须为正。 */
     private fun findRestSeconds(operatorName: String, restMap: Map<String, Int>): Int? {
         val target = cleanName(operatorName)
@@ -443,25 +377,5 @@ object RegularInfrastShiftPlanner {
         val exact = restMap.entries.singleOrNull { cleanName(it.key) == target }
         if (exact != null) return exact.value.takeIf { it > 0 }
         return restMap.entries.singleOrNull { operatorNamesMatch(it.key, operatorName) }?.value?.takeIf { it > 0 }
-    }
-
-    /** 判断干员是否命中宿舍满心情名单（支持 OCR 脏前缀与 >=4 汉字截断）。 */
-    private fun hasFullMoodMatch(operatorName: String, fullNames: Set<String>): Boolean {
-        val cleaned = cleanName(operatorName)
-        return cleaned in fullNames || fullNames.any { operatorNamesMatch(it, operatorName) }
-    }
-
-    /** 判断干员是否已确认入宿且预计回满时间戳唯一命中并已到期。 */
-    private fun isVerifiedReady(
-        operatorName: String,
-        operatorReadyAtMs: Map<String, Long>,
-        nowMs: Long,
-    ): Boolean {
-        if (operatorReadyAtMs.isEmpty()) return false
-        val cleaned = cleanName(operatorName)
-        val matched = operatorReadyAtMs.entries.singleOrNull { cleanName(it.key) == cleaned }
-            ?: operatorReadyAtMs.entries.singleOrNull { operatorNamesMatch(it.key, operatorName) }
-            ?: return false
-        return matched.value > 0L && matched.value <= nowMs
     }
 }
