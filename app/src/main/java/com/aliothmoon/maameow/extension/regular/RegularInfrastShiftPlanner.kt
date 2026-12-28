@@ -37,6 +37,27 @@ object RegularInfrastShiftPlanner {
     /** 清洗干员名称空白字符用于匹配。 */
     fun cleanName(raw: String): String = raw.filterNot(Char::isWhitespace)
 
+    /** 去空白；含汉字且以 ASCII 噪声开头时剥离前导 ASCII（如 L至简 -> 至简、1苍苔 -> 苍苔）。 */
+    fun normalizeOperatorName(raw: String): String {
+        val cleaned = cleanName(raw)
+        val firstCjk = cleaned.indexOfFirst { it in '\u4E00'..'\u9FFF' }
+        if (firstCjk > 0 && cleaned.substring(0, firstCjk).all { it.code < 0x80 }) {
+            return cleaned.substring(firstCjk)
+        }
+        return cleaned
+    }
+
+    /** 归一化后相等，或较短方含 >=4 汉字且为较长方前缀时视为同一干员（防止 夜刀 误配 麒麟R夜刀）。 */
+    fun operatorNamesMatch(a: String, b: String): Boolean {
+        val na = normalizeOperatorName(a)
+        val nb = normalizeOperatorName(b)
+        if (na.isEmpty() || nb.isEmpty()) return false
+        if (na == nb) return true
+        val shorter = if (na.length <= nb.length) na else nb
+        val longer = if (na.length <= nb.length) nb else na
+        return shorter.count { it in '\u4E00'..'\u9FFF' } >= 4 && longer.startsWith(shorter)
+    }
+
     /** 判断某设施的指定主力一队去除交集后的有效干员名单；若全员重合则退化保留全队。 */
     fun removeIntersectionOperators(
         room: InfrastRoomTeams,
@@ -180,6 +201,7 @@ object RegularInfrastShiftPlanner {
         idPrefix: String = "INFRAST_SHIFT_BACK",
         dormFullOperators: Set<String> = emptySet(),
         dormScanOk: Boolean = true,
+        operatorReadyAtMs: Map<String, Long> = emptyMap(),
     ): List<RegularCountdownItem> {
         if (swappedRoomKeys.isEmpty()) return emptyList()
         val roomByKey = rooms.associateBy { it.roomKey }
@@ -190,8 +212,10 @@ object RegularInfrastShiftPlanner {
             val primaryIdx = selections[key]?.primaryQueueIndex?.takeIf { it > 0 }
                 ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
             val ops = removeIntersectionOperators(room, primaryIdx, rooms)
-            val seconds = ops.map { op -> findRestSeconds(op, dormRestSeconds)
-                ?: 0.takeIf { cleanName(op) in fullNames } }
+            val seconds = ops.map { op ->
+                findRestSeconds(op, dormRestSeconds)
+                    ?: 0.takeIf { hasFullMoodMatch(op, fullNames) || isVerifiedReady(op, operatorReadyAtMs, nowMs) }
+            }
             // 缺少任一有效主力证据时只能重扫，不能用零秒补齐。
             roomSecMap[key] = if (dormScanOk && seconds.isNotEmpty() && seconds.none { it == null })
                 seconds.filterNotNull().max() else -1
@@ -352,10 +376,92 @@ object RegularInfrastShiftPlanner {
         label = "礼尚往来·开启交流",
     )
 
-    /** 准确姓名唯一命中且秒数为正才表示恢复中；重复清洗键、模糊包含及非法值均未知。 */
+    /** 合并已确认入宿干员的预计回满时间戳，换下/换回时清理对应旧记录，待换回清空时整体归零。 */
+    fun mergeOperatorReadyAtMs(
+        existing: Map<String, Long>,
+        outgoingRoomKeys: List<String>,
+        returnedRoomKeys: List<String>,
+        remainingPendingBack: List<String>,
+        rooms: List<InfrastRoomTeams>,
+        selections: Map<String, InfrastRoomSelection>,
+        dormRestSeconds: Map<String, Int>,
+        dormFullOperators: Set<String>,
+        dormScanOk: Boolean,
+        nowMs: Long,
+    ): Map<String, Long> {
+        if (remainingPendingBack.isEmpty()) return emptyMap()
+        val merged = existing.toMutableMap()
+        val roomByKey = rooms.associateBy { it.roomKey }
+        for (key in outgoingRoomKeys + returnedRoomKeys) {
+            val room = roomByKey[key] ?: continue
+            val primaryIdx = selections[key]?.primaryQueueIndex?.takeIf { it > 0 }
+                ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
+            val ops = removeIntersectionOperators(room, primaryIdx, rooms)
+            ops.forEach { op ->
+                merged.keys.filter { operatorNamesMatch(it, op) }.forEach { merged.remove(it) }
+            }
+        }
+        if (dormScanOk) {
+            dormRestSeconds.forEach { (name, sec) ->
+                if (sec > 0) merged[normalizeOperatorName(name)] = nowMs + sec * 1000L
+            }
+            dormFullOperators.forEach { name ->
+                val normalized = normalizeOperatorName(name)
+                if (normalized.isNotEmpty()) merged[normalized] = nowMs
+            }
+        }
+        return merged
+    }
+
+    /** 收集目标房间主队中已确认入宿且预计回满时间已到的干员名单，供 C++ 核心解除离宿死锁。 */
+    fun collectVerifiedReadyOperators(
+        rooms: List<InfrastRoomTeams>,
+        selections: Map<String, InfrastRoomSelection>,
+        targetRoomKeys: Set<String>,
+        operatorReadyAtMs: Map<String, Long>,
+        nowMs: Long,
+    ): List<String> {
+        if (operatorReadyAtMs.isEmpty()) return emptyList()
+        val ready = linkedSetOf<String>()
+        for (room in rooms) {
+            if (room.roomKey !in targetRoomKeys) continue
+            val primaryIdx = selections[room.roomKey]?.primaryQueueIndex?.takeIf { it > 0 }
+                ?: if (room.teams.any { it.queueIndex == 1 }) 1 else continue
+            removeIntersectionOperators(room, primaryIdx, rooms).forEach { op ->
+                if (isVerifiedReady(op, operatorReadyAtMs, nowMs)) {
+                    ready += normalizeOperatorName(op)
+                }
+            }
+        }
+        return ready.toList()
+    }
+
+    /** 先尝试清洗精确唯一命中，否则仅按归一化前缀规则唯一命中，且秒数必须为正。 */
     private fun findRestSeconds(operatorName: String, restMap: Map<String, Int>): Int? {
         val target = cleanName(operatorName)
         if (target.isEmpty()) return null
-        return restMap.entries.singleOrNull { cleanName(it.key) == target }?.value?.takeIf { it > 0 }
+        val exact = restMap.entries.singleOrNull { cleanName(it.key) == target }
+        if (exact != null) return exact.value.takeIf { it > 0 }
+        return restMap.entries.singleOrNull { operatorNamesMatch(it.key, operatorName) }?.value?.takeIf { it > 0 }
+    }
+
+    /** 判断干员是否命中宿舍满心情名单（支持 OCR 脏前缀与 >=4 汉字截断）。 */
+    private fun hasFullMoodMatch(operatorName: String, fullNames: Set<String>): Boolean {
+        val cleaned = cleanName(operatorName)
+        return cleaned in fullNames || fullNames.any { operatorNamesMatch(it, operatorName) }
+    }
+
+    /** 判断干员是否已确认入宿且预计回满时间戳唯一命中并已到期。 */
+    private fun isVerifiedReady(
+        operatorName: String,
+        operatorReadyAtMs: Map<String, Long>,
+        nowMs: Long,
+    ): Boolean {
+        if (operatorReadyAtMs.isEmpty()) return false
+        val cleaned = cleanName(operatorName)
+        val matched = operatorReadyAtMs.entries.singleOrNull { cleanName(it.key) == cleaned }
+            ?: operatorReadyAtMs.entries.singleOrNull { operatorNamesMatch(it.key, operatorName) }
+            ?: return false
+        return matched.value > 0L && matched.value <= nowMs
     }
 }

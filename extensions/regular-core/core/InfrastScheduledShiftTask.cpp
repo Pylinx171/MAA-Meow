@@ -45,6 +45,70 @@ std::vector<InfrastScheduledShiftTask::TargetRoom> parse_targets(const json::val
     return result;
 }
 
+// 去除空白；含汉字且以 ASCII 噪声开头时剥离前导 ASCII（如 L至简 -> 至简、1苍苔 -> 苍苔）。
+std::string normalize_operator_name(std::string text)
+{
+    std::erase_if(text, [](unsigned char ch) { return std::isspace(ch) != 0; });
+    size_t first_cjk = std::string::npos;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (static_cast<unsigned char>(text[i]) >= 0xE4) {
+            first_cjk = i;
+            break;
+        }
+    }
+    if (first_cjk != std::string::npos && first_cjk > 0) {
+        bool ascii_prefix = true;
+        for (size_t i = 0; i < first_cjk; ++i) {
+            if (static_cast<unsigned char>(text[i]) >= 0x80) {
+                ascii_prefix = false;
+                break;
+            }
+        }
+        if (ascii_prefix) {
+            text.erase(0, first_cjk);
+        }
+    }
+    return text;
+}
+
+// 统计 UTF-8 中文字符数（首字节 >= 0xE4）。
+int count_cjk_chars(const std::string& text)
+{
+    int count = 0;
+    for (unsigned char ch : text) {
+        if (ch >= 0xE4 && ch <= 0xEF) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// 归一化后相等，或较短方含 >=4 汉字且为较长方前缀时视为同一干员（避免 夜刀 误配 麒麟R夜刀）。
+bool operator_names_match(const std::string& a, const std::string& b)
+{
+    const auto na = normalize_operator_name(a);
+    const auto nb = normalize_operator_name(b);
+    if (na.empty() || nb.empty()) return false;
+    if (na == nb) return true;
+    const auto& shorter = na.size() <= nb.size() ? na : nb;
+    const auto& longer = na.size() <= nb.size() ? nb : na;
+    return count_cjk_chars(shorter) >= 4 && longer.rfind(shorter, 0) == 0;
+}
+
+// 解析 Android 下发的已确认入宿且已到期的干员名单。
+std::vector<std::string> parse_verified_ready_ops(const json::value& params)
+{
+    std::vector<std::string> result;
+    if (const auto arr = params.find<json::array>("verified_ready_ops")) {
+        for (const auto& item : *arr) {
+            if (item.is_string() && !item.as_string().empty()) {
+                result.emplace_back(item.as_string());
+            }
+        }
+    }
+    return result;
+}
+
 // 从房间标题（如「制造站2贵金属」「发电站3」）直接解析房间序号，未带数字时返回 0
 int parse_room_seq_from_title(const std::string& title, const std::string& base)
 {
@@ -81,16 +145,30 @@ void fill_shift_details(
     out_details["dorm_capacity"] = capacity;
 }
 
-// 全队均明确满心情才就绪；中枢缺证据或仍恢复时，其他房间一并等待。
+// 全队均明确满心情或已确认入宿到期且当前不在休息时就绪；中枢未就绪则其他房间一并等待。
 std::vector<InfrastScheduledShiftTask::TargetRoom> filter_ready_rescan_targets(
     const std::vector<InfrastScheduledShiftTask::TargetRoom>& targets,
     const std::map<std::string, int>& rest_seconds,
-    const std::set<std::string>& full_operators, bool scanned)
+    const std::set<std::string>& full_operators,
+    const std::vector<std::string>& verified_ready_ops,
+    bool scanned)
 {
     if (!scanned) return {};
+    const auto is_resting = [&](const std::string& op) {
+        return std::any_of(rest_seconds.begin(), rest_seconds.end(),
+            [&](const auto& kv) { return operator_names_match(kv.first, op); });
+    };
+    const auto is_ready_op = [&](const std::string& op) {
+        if (is_resting(op)) return false;
+        const bool in_full = std::any_of(full_operators.begin(), full_operators.end(),
+            [&](const auto& full_op) { return operator_names_match(full_op, op); });
+        if (in_full) return true;
+        return std::any_of(verified_ready_ops.begin(), verified_ready_ops.end(),
+            [&](const auto& ready_op) { return operator_names_match(ready_op, op); });
+    };
     const auto ready = [&](const auto& target) {
-        return !target.primary_ops.empty() && std::all_of(target.primary_ops.begin(), target.primary_ops.end(),
-            [&](const auto& op) { return full_operators.contains(op) && !rest_seconds.contains(op); });
+        return !target.primary_ops.empty() &&
+            std::all_of(target.primary_ops.begin(), target.primary_ops.end(), is_ready_op);
     };
     for (const auto& target : targets) {
         if (target.room_key.rfind("控制中枢", 0) == 0 && !ready(target)) return {};
@@ -123,8 +201,9 @@ bool InfrastScheduledShiftTask::run(
     int capacity = dorm_count * 5;
     scan_non_work_area(true, dorm_count, rest_seconds, stationed, capacity, false);
     m_available_slots = m_dorm_scan_ok ? capacity - stationed + static_cast<int>(m_full_operators.size()) : -1;
+    const auto verified_ready_ops = parse_verified_ready_ops(params);
     const auto eligible = mode == "shift_out" ? targets
-        : filter_ready_rescan_targets(targets, rest_seconds, m_full_operators, m_dorm_scan_ok);
+        : filter_ready_rescan_targets(targets, rest_seconds, m_full_operators, verified_ready_ops, m_dorm_scan_ok);
     m_ready_rooms.clear();
     for (const auto& target : eligible) m_ready_rooms.insert(target.room_key);
     std::vector<std::string> swapped;

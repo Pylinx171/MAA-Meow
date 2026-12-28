@@ -184,4 +184,59 @@ class RegularInfrastShiftPlannerTest {
         assertEquals(rooms.map { it.roomKey }, items.single().roomKeys)
     }
 
+    /** OCR 脏前缀与 >=4 汉字截断可匹配，短名 夜刀 绝不误配 麒麟R夜刀。 */
+    @Test fun `operatorNamesMatch handles ocr noise and prevents short-name false match`() {
+        assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("L至简", "至简"))
+        assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("1苍苔", "苍苔"))
+        assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("ESISL月见夜", "月见夜"))
+        assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("承曦格雷", "承曦格雷伊"))
+        assertEquals(false, RegularInfrastShiftPlanner.operatorNamesMatch("夜刀", "麒麟R夜刀"))
+        assertEquals("THRM-EX", RegularInfrastShiftPlanner.normalizeOperatorName("THRM-EX"))
+        assertEquals("12F", RegularInfrastShiftPlanner.normalizeOperatorName("12F"))
+    }
+
+    /** 已确认入宿且回满时间已到的干员离宿后放行换回；未到期/缺记录/扫描失败仍重扫。 */
+    @Test fun `verified ready operators unblock shift back after leaving dorm`() {
+        val room = InfrastRoomTeams("会客室#1", "会客室", listOf(InfrastTeamRecord(1, listOf("伊内丝", "伺夜"))))
+        val sel = mapOf(room.roomKey to InfrastRoomSelection(1))
+        val readyAt = mapOf("伊内丝" to 1000L, "伺夜" to 2000L)
+        val early = RegularInfrastShiftPlanner.computeShiftBackSchedule(
+            listOf(room.roomKey), listOf(room), sel, emptyMap(), 1500L, operatorReadyAtMs = readyAt,
+        ).single()
+        assertEquals("SHIFT_BACK_RESCAN", early.actionType)
+        val due = RegularInfrastShiftPlanner.computeShiftBackSchedule(
+            listOf(room.roomKey), listOf(room), sel, emptyMap(), 2000L, operatorReadyAtMs = readyAt,
+        ).single()
+        assertEquals("SHIFT_BACK", due.actionType)
+        assertEquals(2000L + RegularWaitPolicy.BUFFER_MS, due.triggerAtMs)
+        val scanFail = RegularInfrastShiftPlanner.computeShiftBackSchedule(
+            listOf(room.roomKey), listOf(room), sel, emptyMap(), 2000L,
+            dormScanOk = false, operatorReadyAtMs = readyAt,
+        ).single()
+        assertEquals("SHIFT_BACK_RESCAN", scanFail.actionType)
+    }
+
+    /** buildShiftParamsJson 在换回模式携带已到期的 verified_ready_ops。 */
+    @Test fun `buildShiftParamsJson emits verified_ready_ops on shift back`() {
+        val rooms = listOf(controlRoom, mfg1)
+        val snap = InfrastTeamSnapshot(
+            dormCount = 4,
+            dormCapacity = 20,
+            rooms = rooms,
+            selections = mapOf("控制中枢#1" to InfrastRoomSelection(1)),
+            operatorReadyAtMs = mapOf("三角初华" to 1000L, "若叶睦" to 1000L, "丰川祥子" to 3000L),
+        )
+        val task = RegularInfrastTask(com.aliothmoon.maameow.data.model.InfrastConfig())
+        val json = task.buildShiftParamsJson(
+            "shift_back",
+            snap,
+            listOf(ShiftTarget("控制中枢#1", "控制中枢", 1, 2)),
+            nowMs = 2000L,
+        )
+        assertEquals(
+            "[\"三角初华\",\"若叶睦\"]",
+            json["verified_ready_ops"].toString(),
+        )
+    }
+
 }

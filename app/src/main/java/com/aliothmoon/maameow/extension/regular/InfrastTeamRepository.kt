@@ -50,6 +50,7 @@ data class InfrastTeamSnapshot(
     val fiammettaNextIndex: Int = 0,
     val fiammettaRecoverAtMs: Long = 0L,
     val fiammettaDeferred: Boolean = false,
+    val operatorReadyAtMs: Map<String, Long> = emptyMap(),
     val syncTimeMillis: Long = 0L,
 ) {
     val hasSynced: Boolean get() = syncTimeMillis > 0L
@@ -120,6 +121,7 @@ class InfrastTeamRepository(
                 fiammettaNextIndex = prev.fiammettaNextIndex,
                 fiammettaRecoverAtMs = prev.fiammettaRecoverAtMs,
                 fiammettaDeferred = prev.fiammettaDeferred,
+                operatorReadyAtMs = prev.operatorReadyAtMs,
                 syncTimeMillis = System.currentTimeMillis(),
             )
         }
@@ -213,6 +215,17 @@ class InfrastTeamRepository(
     ) {
         val transform: (InfrastTeamSnapshot) -> InfrastTeamSnapshot = { prev ->
             prev.copy(fiammettaRecoverAtMs = recoverAtMs, fiammettaDeferred = deferred)
+        }
+        if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
+    }
+
+    /** 保存已确认入宿干员的预计回满时间戳（用于离宿后防死锁放行换回）。 */
+    fun updateOperatorReadyAtMs(
+        readyAtMs: Map<String, Long>,
+        profileId: String? = null,
+    ) {
+        val transform: (InfrastTeamSnapshot) -> InfrastTeamSnapshot = { prev ->
+            prev.copy(operatorReadyAtMs = readyAtMs)
         }
         if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
     }

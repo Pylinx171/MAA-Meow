@@ -146,4 +146,52 @@ class RegularInfrastCallbackHandlerTest {
         assertTrue(shiftItems.values.all { it.isEmpty() })
     }
 
+    /** 复现中枢剩 110s -> 2 分钟后离开宿舍：放行换回并在确认回岗后清空 readyAtMs。 */
+    @Test fun leftDormAfterVerifiedRestUnblocksShiftBackAndClearsState() = runTest {
+        val center = InfrastRoomTeams("控制中枢#1", "控制中枢",
+            listOf(InfrastTeamRecord(1, listOf("三角初华", "若叶睦"))))
+        shiftSnapshot = InfrastTeamSnapshot(
+            rooms = listOf(center),
+            selections = mapOf(center.roomKey to InfrastRoomSelection(1)),
+            pendingShiftBackRooms = listOf(center.roomKey),
+        )
+        every { repo.snapshotOf("regular") } answers { shiftSnapshot }
+        every { repo.updatePendingShiftOutRooms(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(pendingShiftOutRooms = firstArg())
+        }
+        every { repo.updatePendingShiftBackRooms(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(pendingShiftBackRooms = firstArg())
+        }
+        every { repo.updateOperatorReadyAtMs(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(operatorReadyAtMs = firstArg())
+        }
+        coEvery { store.replaceModuleActionItems(any(), any(), any(), "regular") } coAnswers {
+            shiftItems[secondArg()] = thirdArg()
+        }
+        coEvery { store.upsertItems(any()) } coAnswers {
+            firstArg<List<RegularCountdownItem>>().groupBy { it.actionType }.forEach { (action, items) -> shiftItems[action] = items }
+        }
+        val scan1 = com.alibaba.fastjson2.JSON.parseObject("""{"mode":"shift_back_rescan","shift_evidence_version":1,
+            "dorm_scan_ok":true,"dorm_rest_times":{"三角初华":110,"若叶睦":110},"dorm_full_operators":[],
+            "swapped_rooms":[],"candidate_swapped_rooms":[]}""")
+        handler.handle("RegularInfrastShiftResult", scan1, shiftSession)
+        assertEquals(now + 110_000L, shiftSnapshot.operatorReadyAtMs["三角初华"])
+        assertEquals(now + 110_000L + RegularWaitPolicy.BUFFER_MS, shiftItems.getValue("SHIFT_BACK").single().triggerAtMs)
+
+        // 2 分钟后菲亚清出宿舍：既不在 resting 也不在 full，但到期时间已到
+        now += 120_000L
+        val scan2 = com.alibaba.fastjson2.JSON.parseObject("""{"mode":"shift_back","shift_evidence_version":1,
+            "dorm_scan_ok":true,"dorm_rest_times":{},"dorm_full_operators":[],
+            "swapped_rooms":[],"candidate_swapped_rooms":[]}""")
+        handler.handle("RegularInfrastShiftResult", scan2, shiftSession)
+        assertEquals(now + RegularWaitPolicy.BUFFER_MS, shiftItems.getValue("SHIFT_BACK").single().triggerAtMs)
+        assertTrue(shiftItems.getValue("SHIFT_BACK_RESCAN").isEmpty())
+
+        // 确认换回后清空待办与到期记录
+        scan2["swapped_rooms"] = listOf(center.roomKey)
+        handler.handle("RegularInfrastShiftResult", scan2, shiftSession)
+        assertTrue(shiftSnapshot.pendingShiftBackRooms.isEmpty())
+        assertTrue(shiftSnapshot.operatorReadyAtMs.isEmpty())
+    }
+
 }
