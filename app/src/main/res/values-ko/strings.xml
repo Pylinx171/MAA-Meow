@@ -3239,6 +3239,7 @@
     <string name="regular_recruit_countdown_summary">활성 공개모집 카운트다운 %1$d개 (+2분 버퍼)</string>
     <string name="regular_recruit_countdown_clear">초기화</string>
     <string name="regular_recruit_countdown_item">슬롯 %1$d · 남은 시간 %2$s (약 %3$s 실행)</string>
+    <string name="regular_recruit_refresh_fallback_item">새로고침 점검 대체 · 남은 시간 %1$s (약 %2$s 실행)</string>
     <string name="regular_btn_scheduled_active">정기 실행...</string>
     <string name="regular_btn_launch_game">게임 실행</string>
     <string name="regular_launch_game_imminent_title">예약 작업 임박</string>
@@ -3348,6 +3349,7 @@
     <string name="home_regular_recruit_grid_title">공개모집</string>
     <string name="home_regular_recruit_slot_title">슬롯 %1$d</string>
     <string name="home_regular_recruit_slot_star">모집 %1$d번 (%2$d★)</string>
+    <string name="home_regular_recruit_refresh_fallback">공개모집 새로고침 점검 (대체)</string>
     <string name="home_regular_recruit_idle">대기 중</string>
     <string name="home_regular_infrast_title">기반시설 카운트다운</string>
     <string name="home_regular_infrast_empty">기반시설 카운트다운 없음</string>

@@ -3241,6 +3241,7 @@
     <string name="regular_recruit_countdown_summary">当前共有 %1$d 个公招倒计时（含 2 分钟缓冲）</string>
     <string name="regular_recruit_countdown_clear">清空倒计时</string>
     <string name="regular_recruit_countdown_item">栏位 %1$d · 剩余 %2$s（预计 %3$s 触发）</string>
+    <string name="regular_recruit_refresh_fallback_item">刷新巡检兜底 · 剩余 %1$s（预计 %2$s 触发）</string>
     <string name="regular_btn_scheduled_active">定期执行...</string>
     <string name="regular_btn_launch_game">启动游戏</string>
     <string name="regular_launch_game_imminent_title">即将执行定时任务</string>
@@ -3350,6 +3351,7 @@
     <string name="home_regular_recruit_grid_title">自动公招</string>
     <string name="home_regular_recruit_slot_title">招募位 %1$d</string>
     <string name="home_regular_recruit_slot_star">公招 %1$d 号位（%2$d★）</string>
+    <string name="home_regular_recruit_refresh_fallback">公招刷新巡检（兜底）</string>
     <string name="home_regular_recruit_idle">空闲</string>
     <string name="home_regular_infrast_title">基建任务倒计时</string>
     <string name="home_regular_infrast_empty">暂无基建倒计时</string>

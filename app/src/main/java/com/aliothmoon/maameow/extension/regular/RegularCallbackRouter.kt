@@ -140,7 +140,7 @@ class RegularCallbackRouter(
         logger.appendToFileOnly("[RegularDrone] product $facility#${index + 1}=$product")
     }
 
-    /** 公招四栏位统一加缓冲；只有定期页才替换本模块倒计时。 */
+    /** 公招四栏位统一加缓冲；全空时写入 5 小时刷新巡检兜底，只有定期页才替换本模块倒计时。 */
     private suspend fun recruit(details: JSONObject?, bound: Session) {
         val slots = details?.getJSONArray("slots") ?: return
         val now = nowMillis()
@@ -153,7 +153,8 @@ class RegularCallbackRouter(
                 starLevel = obj.getIntValue("star").takeIf { it in 3..5 } ?: 3,
                 triggerAtMs = RegularWaitPolicy.computeTriggerAtMs(now, remaining), recordedAtMs = now, profileId = bound.profileId)
         }
-        store.replaceModuleItems(RegularCountdownModule.RECRUIT, items, bound.profileId)
+        val nextItems = items.ifEmpty { listOf(buildRecruitRefreshFallbackItem(now, bound.profileId)) }
+        store.replaceModuleItems(RegularCountdownModule.RECRUIT, nextItems, bound.profileId)
     }
 
     /** 收菜与无人机共用一次完成时刻，最小十分钟，不重建其他模块条目。 */

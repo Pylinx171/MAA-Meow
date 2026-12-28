@@ -3183,6 +3183,7 @@
     <string name="regular_recruit_countdown_summary">%1$d active recruit countdown(s) (+2 min buffer)</string>
     <string name="regular_recruit_countdown_clear">Clear</string>
     <string name="regular_recruit_countdown_item">Slot %1$d · %2$s left (triggers ~%3$s)</string>
+    <string name="regular_recruit_refresh_fallback_item">Refresh check fallback · %1$s left (triggers ~%2$s)</string>
     <string name="regular_btn_scheduled_active">Scheduled...</string>
     <string name="regular_btn_launch_game">Launch Game</string>
     <string name="regular_launch_game_imminent_title">Scheduled Task Imminent</string>
@@ -3292,6 +3293,7 @@
     <string name="home_regular_recruit_grid_title">Auto Recruit</string>
     <string name="home_regular_recruit_slot_title">Slot %1$d</string>
     <string name="home_regular_recruit_slot_star">Recruit Slot %1$d (%2$d★)</string>
+    <string name="home_regular_recruit_refresh_fallback">Recruit Refresh Check (Fallback)</string>
     <string name="home_regular_recruit_idle">Idle</string>
     <string name="home_regular_infrast_title">Base Task Countdowns</string>
     <string name="home_regular_infrast_empty">No base countdowns</string>

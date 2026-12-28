@@ -26,6 +26,7 @@ import com.aliothmoon.maameow.extension.regular.belongsToProfile
 import com.aliothmoon.maameow.extension.regular.RegularCountdownItem
 import com.aliothmoon.maameow.extension.regular.RegularCountdownModule
 import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
+import com.aliothmoon.maameow.extension.regular.isRecruitRefreshFallback
 import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
 import com.aliothmoon.maameow.presentation.components.INumericField
 import com.aliothmoon.maameow.presentation.components.RecruitTimeSelector
@@ -47,6 +48,8 @@ fun RegularRecruitConfigPanel(
     val recruitItems = remember(allItems, profileId) {
         allItems.filter { it.module == RegularCountdownModule.RECRUIT && it.belongsToProfile(profileId) }.sortedBy { it.triggerAtMs }
     }
+    val fallbackItems = remember(recruitItems) { recruitItems.filter { it.isRecruitRefreshFallback() } }
+    val slotItems = remember(recruitItems) { recruitItems.filterNot { it.isRecruitRefreshFallback() } }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(recruitItems.isNotEmpty()) {
         while (recruitItems.isNotEmpty()) {
@@ -67,6 +70,13 @@ fun RegularRecruitConfigPanel(
                 )
             }
         }
+        if (fallbackItems.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    fallbackItems.forEach { item -> RegularCountdownBadge(item = item, nowMs = nowMs) }
+                }
+            }
+        }
         item { CheckBoxWithLabel(config.refreshLevel3,
             { onConfigChange(config.copy(refreshLevel3 = it)) },
             stringResource(R.string.regular_recruit_refresh)) }
@@ -77,9 +87,9 @@ fun RegularRecruitConfigPanel(
             { onConfigChange(config.copy(useExpedited = it)) },
             stringResource(R.string.regular_recruit_expedited)) }
         item { RegularRecruitCount(config, onConfigChange) }
-        item { RegularRecruitLevel(config, onConfigChange, 3, recruitItems.filter { it.starLevel == 3 }, nowMs) }
-        item { RegularRecruitLevel(config, onConfigChange, 4, recruitItems.filter { it.starLevel == 4 }, nowMs) }
-        item { RegularRecruitLevel(config, onConfigChange, 5, recruitItems.filter { it.starLevel == 5 }, nowMs) }
+        item { RegularRecruitLevel(config, onConfigChange, 3, slotItems.filter { it.starLevel == 3 }, nowMs) }
+        item { RegularRecruitLevel(config, onConfigChange, 4, slotItems.filter { it.starLevel == 4 }, nowMs) }
+        item { RegularRecruitLevel(config, onConfigChange, 5, slotItems.filter { it.starLevel == 5 }, nowMs) }
     }
 }
 
@@ -162,8 +172,13 @@ private fun RegularCountdownBadge(item: RegularCountdownItem, nowMs: Long) {
             .atZone(ZoneId.systemDefault())
             .format(DateTimeFormatter.ofPattern("HH:mm"))
     }
+    val badgeText = if (item.isRecruitRefreshFallback()) {
+        stringResource(R.string.regular_recruit_refresh_fallback_item, remainText, triggerText)
+    } else {
+        stringResource(R.string.regular_recruit_countdown_item, item.slotIndex + 1, remainText, triggerText)
+    }
     Text(
-        text = stringResource(R.string.regular_recruit_countdown_item, item.slotIndex + 1, remainText, triggerText),
+        text = badgeText,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier

@@ -36,6 +36,7 @@ import com.aliothmoon.maameow.extension.regular.RegularCountdownItem
 import com.aliothmoon.maameow.extension.regular.RegularCountdownModule
 import com.aliothmoon.maameow.extension.regular.RegularFiammettaPlanner
 import com.aliothmoon.maameow.extension.regular.groupInfrastCountdowns
+import com.aliothmoon.maameow.extension.regular.isRecruitRefreshFallback
 import com.aliothmoon.maameow.extension.regular.mapRecruitSlotCountdowns
 import com.aliothmoon.maameow.extension.regular.upcomingCountdownsWithin
 import com.aliothmoon.maameow.presentation.view.panel.ClueLedgerListsRow
@@ -61,11 +62,12 @@ internal fun HomeRegularDashboard(
 ) {
     val upcoming = remember(items, nowMs) { upcomingCountdownsWithin(items, nowMs) }
     val recruitSlots = remember(items) { mapRecruitSlotCountdowns(items) }
+    val recruitFallback = remember(items) { items.firstOrNull { it.isRecruitRefreshFallback() } }
     val infrastGroups = remember(items) { groupInfrastCountdowns(items) }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         HomeDroneWarning(infrastConfig, teamSnap, depotSnap, clientType)
         HomeUpcomingCard(upcoming = upcoming, isPaused = isPaused, nowMs = nowMs)
-        HomeRecruitGridCard(slots = recruitSlots, isPaused = isPaused, nowMs = nowMs)
+        HomeRecruitGridCard(slots = recruitSlots, fallbackItem = recruitFallback, isPaused = isPaused, nowMs = nowMs)
         HomeDashboardCard(title = stringResource(R.string.maa_fight)) {
             val fight = items.filter { it.module == RegularCountdownModule.FIGHT }
             if (fight.isEmpty()) Text(stringResource(R.string.home_regular_recruit_idle), style = MaterialTheme.typography.bodySmall)
@@ -179,7 +181,11 @@ private fun HomeUpcomingCard(upcoming: List<RegularCountdownItem>, isPaused: Boo
 @Composable
 private fun HomeUpcomingRow(item: RegularCountdownItem, isPaused: Boolean, nowMs: Long) {
     val title = when (item.module) {
-        RegularCountdownModule.RECRUIT -> stringResource(R.string.home_regular_recruit_slot_star, item.slotIndex + 1, item.starLevel)
+        RegularCountdownModule.RECRUIT -> if (item.isRecruitRefreshFallback()) {
+            stringResource(R.string.home_regular_recruit_refresh_fallback)
+        } else {
+            stringResource(R.string.home_regular_recruit_slot_star, item.slotIndex + 1, item.starLevel)
+        }
         RegularCountdownModule.FIGHT -> item.label.ifBlank { stringResource(R.string.maa_fight) }
         // 每日槽位标签持久化为旧中文值，展示时按当前界面语言解析，避免把历史数据直接当文案。
         RegularCountdownModule.MALL -> stringResource(R.string.regular_mall_schedule_time_slot, item.slotIndex)
@@ -214,9 +220,14 @@ private fun HomeUpcomingRow(item: RegularCountdownItem, isPaused: Boolean, nowMs
         )
     }
 }
-/** 四个招募位固定映射为田字格，空位不挤占其他栏位。 */
+/** 四个招募位固定映射为田字格，空位不挤占其他栏位；全空时在底部展示 5 小时刷新巡检兜底。 */
 @Composable
-private fun HomeRecruitGridCard(slots: List<RegularCountdownItem?>, isPaused: Boolean, nowMs: Long) {
+private fun HomeRecruitGridCard(
+    slots: List<RegularCountdownItem?>,
+    fallbackItem: RegularCountdownItem?,
+    isPaused: Boolean,
+    nowMs: Long,
+) {
     HomeDashboardCard(title = stringResource(R.string.home_regular_recruit_grid_title)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -226,6 +237,9 @@ private fun HomeRecruitGridCard(slots: List<RegularCountdownItem?>, isPaused: Bo
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeRecruitSlotCell(slotIndex = 2, item = slots[2], isPaused = isPaused, nowMs = nowMs, modifier = Modifier.weight(1f))
                 HomeRecruitSlotCell(slotIndex = 3, item = slots[3], isPaused = isPaused, nowMs = nowMs, modifier = Modifier.weight(1f))
+            }
+            if (fallbackItem != null) {
+                HomeUpcomingRow(item = fallbackItem, isPaused = isPaused, nowMs = nowMs)
             }
         }
     }

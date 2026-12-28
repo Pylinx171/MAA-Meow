@@ -1,5 +1,6 @@
 package com.aliothmoon.maameow.extension.regular
 
+import com.alibaba.fastjson2.JSONObject
 import com.aliothmoon.maameow.data.model.InfrastConfig
 import com.aliothmoon.maameow.data.model.TaskProfile
 import com.aliothmoon.maameow.data.model.TaskChainNode
@@ -93,6 +94,46 @@ class RegularCallbackRouterTest {
         router.onExtraInfo("RegularInfrastHarvestDone", null)
         runCurrent()
         coVerify { store.upsertItems(match { it.single().triggerAtMs == 1000L + 17 * 60_000L }) }
+    }
+
+    /** 公招四栏均无招募中干员时写入 5 小时刷新巡检兜底；有真实招募栏位时直接替换为栏位倒计时。 */
+    @Test fun emptyRecruitSlotsScheduleFiveHourFallbackAndActiveSlotsReplaceIt() = runTest {
+        val store = mockk<RegularCountdownStore>(relaxed = true)
+        val router = RegularCallbackRouter(mockk(), mockk<TaskChainState>(), store, mockk(), handler, logger,
+            scope = backgroundScope, nowMillis = { 10_000L })
+        router.bindSession(RegularCallbackRouter.Session("A", true, null))
+
+        router.onExtraInfo("RegularRecruitCountdowns", JSONObject.parseObject("""{"slots":[]}"""))
+        runCurrent()
+        coVerify {
+            store.replaceModuleItems(
+                RegularCountdownModule.RECRUIT,
+                match { list ->
+                    val item = list.singleOrNull() ?: return@match false
+                    item.isRecruitRefreshFallback() &&
+                        item.slotIndex == -1 &&
+                        item.triggerAtMs == 10_000L + RECRUIT_REFRESH_FALLBACK_INTERVAL_MS &&
+                        mapRecruitSlotCountdowns(list).all { it == null }
+                },
+                "A",
+            )
+        }
+
+        router.onExtraInfo(
+            "RegularRecruitCountdowns",
+            JSONObject.parseObject("""{"slots":[{"slot":2,"star":4,"remaining_sec":600}]}"""),
+        )
+        runCurrent()
+        coVerify {
+            store.replaceModuleItems(
+                RegularCountdownModule.RECRUIT,
+                match { list ->
+                    val item = list.singleOrNull() ?: return@match false
+                    !item.isRecruitRefreshFallback() && item.slotIndex == 2 && item.starLevel == 4
+                },
+                "A",
+            )
+        }
     }
 
 }

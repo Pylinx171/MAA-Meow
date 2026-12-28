@@ -164,6 +164,32 @@ fun upcomingCountdownsWithin(
     .filter { it.triggerAtMs - nowMs <= windowMs }
     .sortedBy { it.triggerAtMs }
 
+/** 公招空栏刷新巡检兜底的唯一键。 */
+const val RECRUIT_REFRESH_FALLBACK_ID = "RECRUIT_REFRESH_FALLBACK"
+
+/** 公招空栏刷新巡检兜底的动作类型标识。 */
+const val RECRUIT_REFRESH_FALLBACK_ACTION = "REFRESH_FALLBACK"
+
+/** 公招四栏全空时用于检查办公室刷新次数的兜底间隔：5 小时。 */
+const val RECRUIT_REFRESH_FALLBACK_INTERVAL_MS = 5 * 60 * 60_000L
+
+/** 判断条目是否为公招四栏全空时的刷新巡检兜底倒计时。 */
+fun RegularCountdownItem.isRecruitRefreshFallback(): Boolean =
+    module == RegularCountdownModule.RECRUIT && actionType == RECRUIT_REFRESH_FALLBACK_ACTION
+
+/** 构造公招四栏全空时的 5 小时刷新巡检兜底条目，不占用 1~4 号招募位。 */
+fun buildRecruitRefreshFallbackItem(nowMs: Long, profileId: String): RegularCountdownItem =
+    RegularCountdownItem(
+        id = RECRUIT_REFRESH_FALLBACK_ID,
+        module = RegularCountdownModule.RECRUIT,
+        slotIndex = -1,
+        starLevel = 0,
+        triggerAtMs = nowMs + RECRUIT_REFRESH_FALLBACK_INTERVAL_MS,
+        recordedAtMs = nowMs,
+        actionType = RECRUIT_REFRESH_FALLBACK_ACTION,
+        profileId = profileId,
+    )
+
 /** 将自动公招倒计时映射到 1~4 号招募位（索引 0..3），空闲位为 null。 */
 fun mapRecruitSlotCountdowns(items: List<RegularCountdownItem>): List<RegularCountdownItem?> {
     val bySlot = items
