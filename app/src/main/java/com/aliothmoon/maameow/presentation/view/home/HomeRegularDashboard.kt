@@ -228,7 +228,11 @@ private fun HomeRecruitGridCard(
     isPaused: Boolean,
     nowMs: Long,
 ) {
-    HomeDashboardCard(title = stringResource(R.string.home_regular_recruit_grid_title)) {
+    HomeDashboardCard(
+        title = stringResource(R.string.home_regular_recruit_grid_title),
+        badgeText = if (isPaused && fallbackItem != null) stringResource(R.string.home_regular_paused_badge) else null,
+        isPausedBadge = isPaused,
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeRecruitSlotCell(slotIndex = 0, item = slots[0], isPaused = isPaused, nowMs = nowMs, modifier = Modifier.weight(1f))
@@ -239,7 +243,19 @@ private fun HomeRecruitGridCard(
                 HomeRecruitSlotCell(slotIndex = 3, item = slots[3], isPaused = isPaused, nowMs = nowMs, modifier = Modifier.weight(1f))
             }
             if (fallbackItem != null) {
-                HomeUpcomingRow(item = fallbackItem, isPaused = isPaused, nowMs = nowMs)
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(8.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(stringResource(R.string.home_regular_recruit_refresh_fallback),
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    val remaining = if (isPaused && fallbackItem.triggerAtMs <= nowMs) {
+                        stringResource(R.string.home_regular_due_waiting_resume)
+                    } else formatHomeRemainHms(fallbackItem.triggerAtMs - nowMs)
+                    Text(stringResource(R.string.home_regular_recruit_fallback_time, remaining, formatHomeClockHm(fallbackItem.triggerAtMs)),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
             }
         }
     }

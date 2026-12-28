@@ -3349,7 +3349,7 @@
     <string name="home_regular_recruit_grid_title">공개모집</string>
     <string name="home_regular_recruit_slot_title">슬롯 %1$d</string>
     <string name="home_regular_recruit_slot_star">모집 %1$d번 (%2$d★)</string>
-    <string name="home_regular_recruit_refresh_fallback">공개모집 새로고침 점검 (대체)</string>
+    <string name="home_regular_recruit_refresh_fallback">모집 새로고침 점검 (5시간 보조)</string>
     <string name="home_regular_recruit_idle">대기 중</string>
     <string name="home_regular_infrast_title">기반시설 카운트다운</string>
     <string name="home_regular_infrast_empty">기반시설 카운트다운 없음</string>
@@ -3399,4 +3399,5 @@
     <string name="home_assets_web_title">이튤리우 모집 계산기</string>
     <string name="home_assets_refresh">계산기 새로고침</string>
     <string name="home_assets_close">계산기 닫기</string>
+    <string name="home_regular_recruit_fallback_time">남은 시간 %1$s · 예정 %2$s</string>
 </resources>

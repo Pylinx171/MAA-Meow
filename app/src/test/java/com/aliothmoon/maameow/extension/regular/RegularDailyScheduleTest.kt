@@ -26,6 +26,62 @@ class RegularDailyScheduleTest {
         every { it.filesDir } returns directory.newFolder()
     }
 
+    /** 未启动、每日自动补挂及其他档案均不能激活公招；真实运行后只补一次并持久化。 */
+    @Test fun recruitFallbackRequiresActiveProfileAndSurvivesReload() = runTest {
+        val context = context()
+        val store = RegularCountdownStore(context)
+        store.clearAll()
+        store.reconcileDaily(profileId, resume = true) { emptyList() }
+        store.reconcileRecruit(profileId, now) { true }
+        assertTrue(store.items.value.isEmpty())
+        store.upsertItems(RegularDailySchedule.buildItems(listOf(mall), now, profileId))
+        store.upsertItems(listOf(buildRecruitRefreshFallbackItem(now, "other")))
+        store.reconcileRecruit(profileId, now) { true }
+        assertFalse(store.items.value.any { it.profileId == profileId && it.isRecruitRefreshFallback() })
+        store.reconcileRecruit(profileId, now, started = true) { true }
+        val fallback = store.items.value.first { it.profileId == profileId && it.isRecruitRefreshFallback() }
+        assertEquals(now + 18_000_000L, fallback.triggerAtMs)
+        store.setPausedAndAwait(true)
+        val restored = RegularCountdownStore(context)
+        restored.reconcileRecruit(profileId, now + 60_000L) { true }
+        assertTrue(restored.isPaused.value)
+        assertTrue(fallback in restored.items.value)
+        restored.reconcileRecruit(profileId, now + 120_000L, started = true) { true }
+        assertTrue(fallback in restored.items.value)
+        restored.clearAll()
+        restored.reconcileDaily(profileId, resume = true) { emptyList() }
+    }
+
+    /** 老运行队列缺公招时补挂；真实栏位、执行中、取消勾选及清空均不得错误补挂。 */
+    @Test fun recruitReconcilePreservesRealSlotsInFlightAndClear() = runTest {
+        val store = RegularCountdownStore(context())
+        store.clearAll()
+        store.reconcileDaily(profileId, resume = true) { emptyList() }
+        val harvest = RegularCountdownItem("harvest", RegularCountdownModule.INFRAST, 0,
+            triggerAtMs = now + 60_000L, recordedAtMs = now, profileId = profileId)
+        store.upsertItems(listOf(harvest))
+        store.reconcileRecruit(profileId, now) { false }
+        assertEquals(listOf(harvest), store.items.value)
+        store.reconcileRecruit(profileId, now) { true }
+        val fallback = store.items.value.first { it.isRecruitRefreshFallback() }
+        store.consumeToInFlight(setOf(fallback.id), profileId)
+        store.reconcileRecruit(profileId, now + 1_000L) { true }
+        assertEquals(listOf(harvest), store.items.value)
+        store.clearInFlight()
+        val slot = fallback.copy(id = "RECRUIT_2", slotIndex = 2, actionType = "", starLevel = 4)
+        store.replaceModuleItems(RegularCountdownModule.RECRUIT, listOf(slot), profileId)
+        store.reconcileRecruit(profileId, now + 2_000L) { true }
+        assertEquals(listOf(harvest, slot), store.items.value)
+        store.replaceModuleItems(RegularCountdownModule.RECRUIT, listOf(fallback), profileId)
+        store.reconcileRecruit(profileId, now) { false }
+        assertEquals(listOf(harvest), store.items.value)
+        store.clearAll()
+        store.reconcileRecruit(profileId, now, started = true) { true }
+        store.replaceModuleItems(RegularCountdownModule.RECRUIT, listOf(fallback), profileId)
+        assertTrue(store.items.value.isEmpty())
+        store.reconcileDaily(profileId, resume = true) { emptyList() }
+    }
+
     /** 初次补齐四槽位，反复对账不移动失败重试或暂停积压。 */
     @Test fun initialReconcileAndTimeEditPreserveOtherSlots() = runTest {
         val store = RegularCountdownStore(context())

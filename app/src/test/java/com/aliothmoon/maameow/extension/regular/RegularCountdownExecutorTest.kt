@@ -147,6 +147,18 @@ class RegularCountdownExecutorTest {
             RegularCountdownItem(id, module, 0, triggerAtMs = at, recordedAtMs = now)
     }
 
+    /** 公招成功却没有回调时仍调用持久化补挂；调用发生在清除在途记录之后。 */
+    @Test fun successfulRecruitWithoutCallbackReconcilesAfterInFlightCleared() = runTest {
+        val f = Fixture()
+        f.items.value = listOf(f.item("RECRUIT_0"))
+        f.executor().execute(RegularCountdownModule.RECRUIT, 0L)
+        coVerifyOrder {
+            f.store.clearInFlight()
+            f.store.reconcileRecruit("regular-profile", any(), true, any())
+        }
+        assertEquals(listOf("recruit"), f.started)
+    }
+
     /** 消费后取消节点必须阻止启动；执行中取消每日开关必须阻止续挂。 */
     @Test fun dailyCancellationIsCheckedBeforeStartAndRearm() = runTest {
         for (cancelBeforeStart in listOf(true, false)) {

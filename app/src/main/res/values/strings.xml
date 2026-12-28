@@ -3351,7 +3351,7 @@
     <string name="home_regular_recruit_grid_title">自动公招</string>
     <string name="home_regular_recruit_slot_title">招募位 %1$d</string>
     <string name="home_regular_recruit_slot_star">公招 %1$d 号位（%2$d★）</string>
-    <string name="home_regular_recruit_refresh_fallback">公招刷新巡检（兜底）</string>
+    <string name="home_regular_recruit_refresh_fallback">公招刷新巡检（5 小时兜底）</string>
     <string name="home_regular_recruit_idle">空闲</string>
     <string name="home_regular_infrast_title">基建任务倒计时</string>
     <string name="home_regular_infrast_empty">暂无基建倒计时</string>
@@ -3401,4 +3401,5 @@
     <string name="home_assets_web_title">一图流攒抽计算器</string>
     <string name="home_assets_refresh">刷新计算器</string>
     <string name="home_assets_close">关闭计算器</string>
+    <string name="home_regular_recruit_fallback_time">剩余 %1$s · 预计 %2$s</string>
 </resources>

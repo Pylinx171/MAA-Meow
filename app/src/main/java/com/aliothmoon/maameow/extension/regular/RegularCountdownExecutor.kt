@@ -208,6 +208,9 @@ class RegularCountdownExecutor(
             retryConsumedItems(consumedItems.ifEmpty { listOf(item) }, profile.id, TASK_ERROR_RETRY_DELAY_MS)
         }
         store.clearInFlight()
+        if (ok && item.module == RegularCountdownModule.RECRUIT) {
+            syncRegularRecruitFallback(store, regularChainState, profile.id, nowMillis())
+        }
         store.activeInfrastTrigger = null
         store.activeFightTrigger = null
         store.activeDailyTrigger = null

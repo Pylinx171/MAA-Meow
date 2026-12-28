@@ -4,6 +4,7 @@ import com.aliothmoon.maameow.data.model.*
 import com.aliothmoon.maameow.maa.task.MaaTaskParams
 import com.aliothmoon.maameow.maa.task.MaaTaskType
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.flow.first
 
 import com.aliothmoon.maameow.domain.models.putReportFields
 
@@ -43,5 +44,24 @@ class RegularRecruitTask(private val config: RecruitConfig) {
             putReportFields(ctx.report)
         }
         listOf(MaaTaskParams(MaaTaskType.RECRUIT, params.toString()))
+    }
+}
+
+/** 调度与任务完成共用公招对账入口；只读定期档案，不自动启用从未运行的配置。 */
+suspend fun syncRegularRecruitFallback(
+    store: RegularCountdownStore,
+    state: com.aliothmoon.maameow.data.preferences.TaskChainState,
+    startedProfileId: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
+) {
+    store.awaitLoaded()
+    state.isLoaded.first { it }
+    val profiles = (store.items.value.map { it.profileId } + listOfNotNull(startedProfileId))
+        .map { it.takeUnless { id -> id.isBlank() || id == "default" } ?: state.profileId.value }.distinct()
+    for (profileId in profiles) {
+        store.reconcileRecruit(profileId, nowMs, startedProfileId == profileId) {
+            state.isRegularWeeding && state.profiles.value.firstOrNull { it.id == profileId }?.chain
+                .orEmpty().any { it.enabled && it.config is RecruitConfig }
+        }
     }
 }

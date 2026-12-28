@@ -176,6 +176,8 @@ class RegularCountdownStore(
     ) {
         awaitLoaded()
         val snapshot = mutex.withLock {
+            // 用户清空后拒绝旧公招回调复活队列；显式开始会先解除抑制。
+            if (module == RegularCountdownModule.RECRUIT && dailyAutoArmSuppressed) return
             val merged = (_items.value.filterNot { it.module == module && (profileId == null || it.belongsToProfile(profileId)) } + newModuleItems)
                 .sortedBy { it.triggerAtMs }
             _items.value = merged
@@ -183,6 +185,39 @@ class RegularCountdownStore(
             merged
         }
         Timber.i("定期除草更新倒计时 module=%s count=%d total=%d", module, newModuleItems.size, snapshot.size)
+        onItemsChanged?.invoke(snapshot)
+    }
+
+    /** 仅给已运行档案补公招兜底；锁内重查配置与在途状态，绝不刷新已有倒计时。 */
+    suspend fun reconcileRecruit(
+        profileId: String, nowMs: Long, started: Boolean = false, enabled: () -> Boolean,
+    ) {
+        awaitLoaded()
+        clearJob?.join()
+        val snapshot = mutex.withLock {
+            val current = _items.value
+            val owned = current.filter { it.belongsToProfile(profileId) }
+            val inFlight = inFlightItems.filter { it.belongsToProfile(profileId) }
+            val recruitEnabled = enabled()
+            val active = started || (owned + inFlight).any { !it.isDailySchedule() }
+            val next = when {
+                !recruitEnabled -> current.filterNot { it.belongsToProfile(profileId) && it.isRecruitRefreshFallback() }
+                dailyAutoArmSuppressed || !active -> return@withLock null
+                (owned + inFlight).any { it.module == RegularCountdownModule.RECRUIT } -> return@withLock null
+                else -> current + buildRecruitRefreshFallbackItem(nowMs, profileId)
+            }.sortedBy { it.triggerAtMs }
+            if (next == current) return@withLock null
+            _items.value = next
+            persistItems(next)
+            // 正式包也留有界证据，区分冷启动补挂、执行后补挂与取消勾选。
+            runCatching {
+                val file = File(context.getExternalFilesDir(null) ?: context.filesDir, "Maa/debug/regular_recruit.log")
+                file.parentFile?.mkdirs()
+                if (file.length() > 65_536L) file.writeText("")
+                file.appendText("actual=$nowMs profile=$profileId enabled=$recruitEnabled started=$started fallback=${next.firstOrNull { it.belongsToProfile(profileId) && it.isRecruitRefreshFallback() }?.triggerAtMs}\n")
+            }.onFailure { Timber.w(it, "记录公招兜底对账失败") }
+            next
+        } ?: return
         onItemsChanged?.invoke(snapshot)
     }
 

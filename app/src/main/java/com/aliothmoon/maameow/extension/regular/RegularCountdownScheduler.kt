@@ -64,6 +64,7 @@ class RegularCountdownScheduler(
     /** 等待加载并串行读取最新快照；旧通知不携带状态，避免异步重排回滚新状态。 */
     suspend fun sync(forceRecompute: Boolean = false, resumeDailyProfileId: String? = null) = syncMutex.withLock {
         store.awaitLoaded()
+        syncRegularRecruitFallback(store, regularChainState)
         RegularDailySchedule.sync(store, regularChainState, forceRecompute, resumeDailyProfileId)
         RegularCloseGameReceiver.sync(context, store)
         syncInternal()

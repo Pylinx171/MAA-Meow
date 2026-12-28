@@ -3293,7 +3293,7 @@
     <string name="home_regular_recruit_grid_title">Auto Recruit</string>
     <string name="home_regular_recruit_slot_title">Slot %1$d</string>
     <string name="home_regular_recruit_slot_star">Recruit Slot %1$d (%2$d★)</string>
-    <string name="home_regular_recruit_refresh_fallback">Recruit Refresh Check (Fallback)</string>
+    <string name="home_regular_recruit_refresh_fallback">Recruit refresh check (5-hour fallback)</string>
     <string name="home_regular_recruit_idle">Idle</string>
     <string name="home_regular_infrast_title">Base Task Countdowns</string>
     <string name="home_regular_infrast_empty">No base countdowns</string>
@@ -3343,4 +3343,5 @@
     <string name="home_assets_web_title">Yituliu pull calculator</string>
     <string name="home_assets_refresh">Refresh calculator</string>
     <string name="home_assets_close">Close calculator</string>
+    <string name="home_regular_recruit_fallback_time">Remaining %1$s · Expected %2$s</string>
 </resources>

@@ -93,7 +93,7 @@ class RegularWeedingViewModel(
                 chainState.setNodeEnabled(nodeId, enabled)
                 val target = chainState.chain.value.firstOrNull { it.id == nodeId }?.config
                 val profileId = chainState.profileId.value
-                if (target is MallConfig || target is AwardConfig) {
+                if (target is MallConfig || target is AwardConfig || target is com.aliothmoon.maameow.data.model.RecruitConfig) {
                     syncDaily(profileId.takeIf { enabled })
                 }
                 if (!enabled) {
@@ -432,6 +432,7 @@ class RegularWeedingViewModel(
         if (result is MaaCompositionService.StartResult.Success) {
             // 会话已建立后再记黑匣子，确保正式包也能核验独立配置档。
             sessionLogger.appendToFileOnly("[RegularWeeding] profile=${plan.profileId} tasks=${plan.params.size}")
+            countdownStore?.let { syncRegularRecruitFallback(it, chainState, plan.profileId) }
             sideTaskRunner.launch(plan.sideTasks)
             achievementReporter.reportTaskStarted(
                 taskCount = plan.params.size, launchesGame = plan.launchesGame,
