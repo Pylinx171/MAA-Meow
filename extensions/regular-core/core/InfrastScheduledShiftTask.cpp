@@ -295,11 +295,13 @@ InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_d
     return status;
 }
 
+// 导航成功不代表回岗成功，必须在视觉确认列表中找到目标房间。
 bool InfrastScheduledShiftTask::reapply_room_queue(const TargetRoom& target)
 {
     if (target.room_key.empty() || target.primary_queue <= 0) return false;
     std::vector<std::string> swapped;
-    return execute_room_swaps("reapply", { target }, swapped);
+    return execute_room_swaps("reapply", { target }, swapped) &&
+        std::find(swapped.begin(), swapped.end(), target.room_key) != swapped.end();
 }
 
 // 逐房间确认结果；未找到、导航失败和点击未生效均保留可重试原因。

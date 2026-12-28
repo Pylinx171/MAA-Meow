@@ -99,6 +99,19 @@ class RegularFiammettaPlannerTest {
     }
 
     @Test
+    /** 二队目标回岗时以原主队作为源队列，主队目标仍沿用原二队。 */
+    fun secondaryTargetUsesOriginalPrimaryAsSourceQueue() {
+        val snap = teamSnap.copy(selections = mapOf("贸易站#1" to InfrastRoomSelection(1, 2)))
+        val secondary = RegularFiammettaPlanner.resolveTargetRoomAndQueue("海沫", snap)!!
+        assertEquals("贸易站#1", secondary.roomKey)
+        assertEquals(2, secondary.primaryQueue)
+        assertEquals(1, secondary.secondaryQueue)
+        val primary = RegularFiammettaPlanner.resolveTargetRoomAndQueue("德克萨斯", snap)!!
+        assertEquals(1, primary.primaryQueue)
+        assertEquals(2, primary.secondaryQueue)
+    }
+
+    @Test
     /** 恢复时刻接近换班时顺延，避免短时间内冲突。 */
     fun `computeNextFiammettaTriggerMs avoids next shift within 10 minutes`() {
         val zone = ZoneId.of("Asia/Shanghai")

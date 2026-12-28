@@ -45,7 +45,7 @@ int InfrastScheduledShiftTask::queue_button_state(int queue)
     return -1;
 }
 
-// 切后连续两次确认同一房间、目标在岗且源队列可切；最多取三轮新帧。
+// 切后连续两次确认同一房间及目标在岗；菲亚回岗传入无源队列，其余模式仍复核源队列可切。
 bool InfrastScheduledShiftTask::confirm_room_queue(int desired, int source, const std::string& title)
 {
     int stable = 0;
@@ -79,7 +79,7 @@ bool InfrastScheduledShiftTask::rotate_current_queue(const TargetRoom& target, b
     return swap_current_room_if_matched("rotate", next, out_swapped);
 }
 
-/** 目标到位先幂等确认，再校验源队列、容量或满心情证据；菲亚保护队列保持优先。 */
+/** 菲亚回岗仅要求目标可切或已在岗；普通换班仍校验源队列、容量及心情，保护队列保持优先。 */
 bool InfrastScheduledShiftTask::swap_current_room_if_matched(
     const std::string& mode, const TargetRoom& target, bool& out_swapped)
 {
@@ -90,31 +90,42 @@ bool InfrastScheduledShiftTask::swap_current_room_if_matched(
     const int source = leaving ? target.primary_queue : target.secondary_queue;
     std::string title;
     for (const auto& word : read_ocr(ctrler()->get_image(), RoomTitleRoi)) title += word.text;
-    if (title.empty()) return false;
+    const int desired_state = title.empty() ? -1 : queue_button_state(desired);
+    const int source_state = title.empty() || source <= 0 ? -1 : queue_button_state(source);
+    auto finish = [&](bool confirmed, const char* reason) {
+        out_swapped = confirmed;
+        LogInfo << "InfrastScheduledShiftTask| mode=" << mode << " room_key=" << target.room_key
+                << " desired=" << desired << " desired_state=" << desired_state
+                << " source=" << source << " source_state=" << source_state
+                << " swapped=" << confirmed << " reason=" << reason;
+        return confirmed;
+    };
+    if (title.empty()) return finish(false, "room_unknown");
     if (mode == "reapply" && target.protect_queue > 0 && target.protect_queue != desired &&
-        queue_button_state(target.protect_queue) != 0) return false;
-    const int desired_state = queue_button_state(desired);
+        queue_button_state(target.protect_queue) != 0) return finish(false, "protected_queue");
+    // 菲亚回岗无需源队列在岗，切后也不能要求其变蓝；普通换班保留原复核。
+    const int confirm_source = mode == "reapply" ? 0 : source;
     if (desired_state == 1) {
-        out_swapped = confirm_room_queue(desired, source, title);
-        return out_swapped;
+        return finish(confirm_room_queue(desired, confirm_source, title), "already_active");
     }
     if (!leaving && mode != "reapply" && !m_ready_rooms.contains(target.room_key)) {
         m_deferred_rooms[target.room_key] = "rest_unverified";
-        return false;
+        return finish(false, "rest_unverified");
     }
-    if (desired_state != 0 || (source > 0 && queue_button_state(source) != 1)) return false;
+    if (desired_state != 0 || (mode != "reapply" && source > 0 && source_state != 1)) {
+        return finish(false, "queue_not_ready");
+    }
     if (mode == "shift_out") {
         if (m_available_slots < 0 || target.op_count <= 0 || target.op_count > m_available_slots) {
             m_deferred_rooms[target.room_key] = m_available_slots < 0 ? "scan_unknown" : "capacity_insufficient";
-            return false;
+            return finish(false, "capacity_insufficient");
         }
         m_available_slots -= target.op_count;
     }
-    if (queue_button_state(desired) != 0) return false;
+    if (queue_button_state(desired) != 0) return finish(false, "desired_changed");
     const int button_y = desired == 1 ? Queue1BtnY : (desired == 2 ? Queue2BtnY : Queue3BtnY);
-    if (!tap_and_wait(QueueBtnX, button_y, 1200)) return false;
-    out_swapped = confirm_room_queue(desired, source, title);
-    return out_swapped;
+    if (!tap_and_wait(QueueBtnX, button_y, 1200)) return finish(false, "tap_failed");
+    return finish(confirm_room_queue(desired, confirm_source, title), "after_tap");
 }
 
 // 有界等待休整提示，只返回实际识别、点击并确认提示消失的结果。

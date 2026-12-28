@@ -92,7 +92,11 @@ object RegularFiammettaPlanner {
         val (room, team) = findMatchedRoomAndTeam(operatorName, teamSnap) ?: return null
         val sel = teamSnap.selections[room.roomKey] ?: InfrastRoomSelection(primaryQueueIndex = team.queueIndex)
         val sec = RegularInfrastShiftPlanner.resolveSecondaryQueue(room, sel)
-        return ShiftTarget(room.roomKey, room.displayName, team.queueIndex, sec)
+        // 二队目标会成为本次协议主队，源队列回退到原主队，避免同号导致 Core 拒收。
+        val sourceQueue = if (sec == team.queueIndex) {
+            sel.primaryQueueIndex.takeIf { it != team.queueIndex } ?: 0
+        } else sec
+        return ShiftTarget(room.roomKey, room.displayName, team.queueIndex, sourceQueue)
     }
 
     /** 返回同一优先队列的队友，用于宿舍休息阻挡判断，排除目标自身。 */

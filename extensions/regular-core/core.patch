@@ -534,7 +534,7 @@
  #include "Task/Infrast/InfrastRecycleTask.h"
  #include "Task/Infrast/InfrastRewardRecycleProductTaskPlugin.h"
  #include "Task/Infrast/InfrastTradeTask.h"
-@@ -79,12 +81,314 @@
+@@ -79,12 +81,321 @@
      // 上一轮已进驻的编组本轮将永远匹配不到；写入空集让首个编组房间重新收集。
      // 默认模式（无编组）不读该键，无条件清空无影响
      status()->set_str(Status::InfrastAvailableOpersForGroup, json::array().dumps());
@@ -701,21 +701,24 @@
 +}
 +} // 候选辅助逻辑仅在本文件可见
 +
-+// 进宿舍前过滤休息队列；成功后以实际候选回岗并上报。
++// 进宿舍前过滤休息队列；仅任务完整成功且确认回岗后才休整、补位并上报成功。
 +bool asst::InfrastTask::run_regular_fiammetta_swap()
 +{
 +    const auto candidates = parse_fiammetta_candidates(m_scheduled_shift_params);
 +    const int dorm_count = std::clamp(m_scheduled_shift_params.get("dorm_count", 4), 1, 4);
-+    auto emit = [&](const std::string& status, int rest_sec, const std::string& op) {
++    auto emit = [&](const std::string& status, int rest_sec, const FiammettaCandidate& cand) {
 +        json::value info = basic_info_with_what("RegularFiammettaSwapResult");
 +        info["details"]["status"] = status;
-+        info["details"]["target_operator"] = op;
++        info["details"]["target_operator"] = cand.target_operator;
 +        info["details"]["fiammetta_rest_seconds"] = rest_sec;
++        info["details"]["room_key"] = cand.target_room.room_key;
++        info["details"]["display_name"] = cand.target_room.display_name;
++        info["details"]["primary_queue"] = cand.target_room.primary_queue;
 +        callback(AsstMsg::SubTaskExtraInfo, info);
 +    };
 +    pylinx::InfrastScheduledShiftTask helper(*this);
 +    const auto pre = helper.scan_dorm_status_for_fiammetta(dorm_count);
-+    const auto& first = candidates.front().target_operator;
++    const auto& first = candidates.front();
 +    if (pre.fiammetta_rest_seconds > 0) { emit("resting", pre.fiammetta_rest_seconds, first); return true; }
 +    if (!pre.has_available_slot()) { emit("dorm_full", 0, first); return true; }
 +    std::vector<FiammettaCandidate> eligible;
@@ -739,20 +742,24 @@
 +        if (need_exit()) return false;
 +        m_dorm_task_ptr->set_preferred_dorm_index(pre.preferred_dorm_index);
 +        m_dorm_task_ptr->set_fiammetta_targets({ cand.target_operator });
-+        m_info_task_ptr->run();
-+        m_dorm_task_ptr->run();
++        // 子任务中途可能已置配对标记，运行失败时必须先停止，不能继续回岗。
++        if (!m_info_task_ptr->run() || !m_dorm_task_ptr->run()) return false;
 +        if (!m_dorm_task_ptr->fiammetta_paired()) continue;
-+        if (!cand.target_room.room_key.empty() && !need_exit()) helper.reapply_room_queue(cand.target_room);
++        const bool reapplied = !need_exit() && helper.reapply_room_queue(cand.target_room);
++        if (!reapplied) {
++            emit("reapply_failed", pre.fiammetta_rest_seconds, cand);
++            return true;
++        }
 +        if (!need_exit()) helper.wait_bell_and_rest_operators(6);
 +        const auto post = helper.scan_dorm_status_for_fiammetta(dorm_count);
 +        // 仅存在物理空位时才重填宿舍，避免 20/20 满员时洗掉刚休满待换回的一队干员。
 +        if (!need_exit() && post.scanned && post.capacity > 0 && post.stationed < post.capacity) {
 +            fill_regular_dorm_slots();
 +        }
-+        emit("swapped", post.fiammetta_rest_seconds, cand.target_operator);
++        emit("swapped", post.fiammetta_rest_seconds, cand);
 +        return true;
 +    }
-+    emit("not_found", 0, eligible.front().target_operator);
++    emit("not_found", 0, eligible.front());
 +    return true;
 +}
 +// 队伍扫描结束或按钮轻量扫描都复用同一产物识别路径，避免触碰历史排班配置。
