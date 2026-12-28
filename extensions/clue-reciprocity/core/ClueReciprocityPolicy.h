@@ -50,11 +50,19 @@ struct PruneResult
     size_t removed_sent = 0;
 };
 
+// 礼尚往来纯策略：回赠优先，满库批次仅补足本轮赠送目标。
 class ClueReciprocityPolicy
 {
 public:
     static constexpr int MinimumOwnStockForFallback = 9;
+    static constexpr int FallbackTotalSendTarget = 6;
     static constexpr int RecordExpiryDays = 180;
+
+    // 满库只负责激活批次，后续库存下降仍可补足目标；回赠不受此额度限制。
+    static bool can_send_fallback(int own_stock, bool fallback_batch_armed, int total_sent_this_run)
+    {
+        return own_stock > 0 && fallback_batch_armed && total_sent_this_run < FallbackTotalSendTarget;
+    }
 
     /** 解析 YYYY-MM-DD 格式日期为天级时间戳，非法或空字符串返回空。 */
     static std::optional<std::chrono::sys_days> parse_iso_date_days(std::string_view iso_date)
@@ -254,8 +262,8 @@ public:
      * 规则 4/5/6：
      * 1. 优先回赠收礼未回赠（gifts 中仍有欠账）的好友；同轮内优先避开已送过同号线索的好友。
      * 2. 若全页扫完无其他未回赠好友，再回退给同轮已送过但仍有欠账的好友。
-     * 3. 满 10 条（>= 9）且全页扫完无未回赠好友时，兜底赠送给「今日」上线且未欠账的好友，
-     *    并按 sent_pending 未回赠次数升序降权（0 次最优先，避免反复送给未回赠好友）。
+     * 3. 库存 >= 9 或已获本轮批次额度，且全页扫完无未回赠好友时，兜底选今日上线的不同好友，
+     *    排除 exclude_fallback，并按 sent_pending 未回赠次数升序降权（0 次最优先）。
      */
     static std::optional<SendDecision> choose_recipient(
         const std::vector<Recipient>& candidates,
@@ -263,7 +271,9 @@ public:
         const std::vector<SentRecord>& sent_pending,
         int own_stock,
         bool checked_all_pages,
-        const std::vector<std::string>& exclude_reciprocate = {})
+        const std::vector<std::string>& exclude_reciprocate = {},
+        const std::vector<std::string>& exclude_fallback = {},
+        bool allow_fallback_batch = false)
     {
         std::optional<size_t> repeat_reciprocate;
         std::optional<size_t> best_fallback;
@@ -286,7 +296,10 @@ public:
                 }
                 continue;
             }
-            if (candidate.online_today) {
+            const bool sent_before = std::ranges::any_of(exclude_fallback, [&](const auto& name) {
+                return same_player(name, candidate.name);
+            });
+            if (candidate.online_today && !sent_before) {
                 const size_t pending = unreciprocated_count(candidate.name, sent_pending);
                 if (!best_fallback || pending < best_fallback_pending) {
                     best_fallback = index;
@@ -298,7 +311,8 @@ public:
         if (checked_all_pages && repeat_reciprocate) {
             return SendDecision { SendDecisionKind::Reciprocate, *repeat_reciprocate };
         }
-        if (checked_all_pages && own_stock >= MinimumOwnStockForFallback && best_fallback) {
+        const bool fallback_allowed = own_stock > 0 && (own_stock >= MinimumOwnStockForFallback || allow_fallback_batch);
+        if (checked_all_pages && fallback_allowed && best_fallback) {
             return SendDecision { SendDecisionKind::FallbackOnlineToday, *best_fallback };
         }
         return std::nullopt;

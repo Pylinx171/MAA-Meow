@@ -1267,7 +1267,8 @@ std::optional<ClueReciprocityTask::PickedGift> ClueReciprocityTask::pick_gift_ca
     const Ledger& ledger,
     bool allow_fallback,
     int stock,
-    const std::vector<std::string>& exclude_reciprocate)
+    const std::vector<std::string>& exclude_reciprocate,
+    const std::vector<std::string>& exclude_fallback)
 {
     std::vector<SendCandidate> candidates;
     int page = 0;
@@ -1301,7 +1302,8 @@ std::optional<ClueReciprocityTask::PickedGift> ClueReciprocityTask::pick_gift_ca
     std::vector<Recipient> recipients;
     for (const auto& candidate : candidates) recipients.push_back(candidate.recipient);
     const auto decision = ClueReciprocityPolicy::choose_recipient(
-        recipients, ledger.gifts, ledger.sent_pending, allow_fallback ? stock : 0, true, exclude_reciprocate);
+        recipients, ledger.gifts, ledger.sent_pending, allow_fallback ? stock : 0, true,
+        exclude_reciprocate, exclude_fallback, allow_fallback);
     if (!decision) {
         return PickedGift { std::nullopt, SendDecisionKind::None, page };
     }
@@ -1346,18 +1348,21 @@ std::optional<bool> ClueReciprocityTask::confirm_gift(
     return std::nullopt;
 }
 
+// 每次确认成功后，同时记录同号回赠避重与跨线索号的兜底避重名单。
 std::optional<bool> ClueReciprocityTask::send_one(
     const std::filesystem::path& path,
     Ledger& ledger,
     bool allow_fallback,
     int stock,
-    std::array<std::vector<std::string>, 8>& sent_this_run)
+    std::array<std::vector<std::string>, 8>& sent_this_run,
+    std::vector<std::string>& sent_recipients_this_run)
 {
     for (int clue = 1; clue <= 7 && !need_exit(); ++clue) {
         const auto ready = prepare_gift_clue(clue);
         if (!ready) return std::nullopt;
         if (!*ready) continue;
-        const auto picked = pick_gift_candidate(clue, ledger, allow_fallback, stock, sent_this_run[clue]);
+        const auto picked = pick_gift_candidate(
+            clue, ledger, allow_fallback, stock, sent_this_run[clue], sent_recipients_this_run);
         if (!picked) return std::nullopt;
         if (!picked->selected) {
             for (int current = picked->current_page; current > 0; --current) {
@@ -1379,6 +1384,7 @@ std::optional<bool> ClueReciprocityTask::send_one(
         const auto ok = confirm_gift(path, ledger, clue, selected.recipient, picked->kind, stock);
         if (ok && *ok) {
             sent_this_run[clue].push_back(selected.recipient.name);
+            sent_recipients_this_run.push_back(selected.recipient.name);
         }
         return ok;
     }
@@ -1393,6 +1399,7 @@ bool ClueReciprocityTask::run_send_step(const std::string& name, std::vector<std
     return task.override_next(name, std::move(next)) && task.run() && !need_exit();
 }
 
+// 观测到库存满 9 后激活兜底批次；优先正常回赠，再把本轮成功总数补至 6。
 bool ClueReciprocityTask::send_own_gifts(const std::filesystem::path& path, Ledger& ledger)
 {
     if (!match(ctrler()->get_image(), "SendClues")) {
@@ -1403,6 +1410,9 @@ bool ClueReciprocityTask::send_own_gifts(const std::filesystem::path& path, Ledg
     }
 
     std::array<std::vector<std::string>, 8> sent_this_run;
+    std::vector<std::string> sent_recipients_this_run;
+    bool fallback_batch_armed = false;
+    int total_sent_this_run = 0;
     for (int attempt = 0; attempt < 10 && !need_exit(); ++attempt) {
         const auto stock = wait_for_own_stock();
         if (!stock) {
@@ -1410,6 +1420,7 @@ bool ClueReciprocityTask::send_own_gifts(const std::filesystem::path& path, Ledg
             break;
         }
         LogInfo << LogTag << "own clue stock" << *stock;
+        fallback_batch_armed |= *stock >= ClueReciprocityPolicy::MinimumOwnStockForFallback;
         if (*stock == 0) {
             break;
         }
@@ -1417,9 +1428,10 @@ bool ClueReciprocityTask::send_own_gifts(const std::filesystem::path& path, Ledg
             LogWarn << LogTag << "failed to rewind friend pages";
             break;
         }
-        auto result = send_one(path, ledger, false, *stock, sent_this_run);
-        if (result && !*result && *stock >= ClueReciprocityPolicy::MinimumOwnStockForFallback) {
-            result = send_one(path, ledger, true, *stock, sent_this_run);
+        auto result = send_one(path, ledger, false, *stock, sent_this_run, sent_recipients_this_run);
+        if (result && !*result && ClueReciprocityPolicy::can_send_fallback(
+                *stock, fallback_batch_armed, total_sent_this_run)) {
+            result = send_one(path, ledger, true, *stock, sent_this_run, sent_recipients_this_run);
         }
         if (!result) {
             LogWarn << LogTag << "gift scan incomplete";
@@ -1428,6 +1440,9 @@ bool ClueReciprocityTask::send_own_gifts(const std::filesystem::path& path, Ledg
         if (!*result) {
             break;
         }
+        ++total_sent_this_run;
+        Log.info(LogTag, "gift batch progress", "total_sent", total_sent_this_run,
+                 "fallback_batch_armed", fallback_batch_armed);
     }
     return !need_exit() && run_send_step("CloseSendClue", { "ReceptionFlag" });
 }

@@ -2,9 +2,11 @@
 
 #include <cassert>
 
-int main()
+using namespace asst::clue_reciprocity;
+
+// 校验库存门槛、回赠优先与兜底欠账降权。
+void check_recipient_selection()
 {
-    using namespace asst::clue_reciprocity;
     const std::vector<Gift> gifts { { "Doctor#1234", {} } };
     const std::vector<Recipient> recipients {
         { "Online#5678", true, true },
@@ -23,7 +25,6 @@ int main()
     assert(!ClueReciprocityPolicy::recipient(without_sender, gifts, 9, false));
     assert(ClueReciprocityPolicy::recipient(without_sender, gifts, 9, true) == 2);
     assert(!ClueReciprocityPolicy::same_player("Doctor#1234", "Doctor#7777"));
-
     // 规则 6：已赠送未回赠记录消账（2 条收到 1 条回赠后剩 1 条）与兜底降权
     std::vector<SentRecord> pending {
         { "FriendA#1001", "2026-12-01" },
@@ -50,7 +51,16 @@ int main()
     const auto decision2 = ClueReciprocityPolicy::choose_recipient(fallback_candidates, {}, pending, 9, true);
     assert(decision2.has_value());
     assert(decision2->index == 0);
+}
 
+// 校验正常回赠避重、重复回赠及逐条收礼结算。
+void check_reciprocate_spread()
+{
+    const std::vector<Recipient> recipients {
+        { "Online#5678", true, true },
+        { "Doctor#1234", true, false },
+        { "Doctor#7777", true, true },
+    };
     // 未回赠欠账消账与同轮避重：送完 1 条后减 1，同轮优先分给另一位未回赠好友
     std::vector<Gift> owed {
         { "Doctor#1234", {} },
@@ -70,7 +80,6 @@ int main()
         { { "Doctor#1234", true, false } }, owed, {}, 5, true, { "Doctor#1234" });
     assert(repeat_ok.has_value());
     assert(repeat_ok->index == 0);
-
     // 同一好友同一天连送多条线索：先逐条销账 sent_pending，多余部分逐条记入 gifts
     const auto same_day = std::chrono::sys_seconds(std::chrono::days(20800));
     {
@@ -90,6 +99,12 @@ int main()
         assert(ClueReciprocityPolicy::unreciprocated_count("FriendA#1001", sent_one) == 0);
         assert(ClueReciprocityPolicy::unreturned_gift_count("FriendA#1001", recv_gifts) == 2);
     }
+}
+
+// 校验翻页重叠去重与欠账有效期。
+void check_overlap_and_expiry()
+{
+    const auto same_day = std::chrono::sys_seconds(std::chrono::days(20800));
     {
         // 翻页滚动重叠去重：上一页末尾与下一页开头同好友同日且 y 上移则去重，同页多张保留
         const std::vector<std::pair<Gift, int>> prev_page {
@@ -131,4 +146,73 @@ int main()
         assert(ClueReciprocityPolicy::unreturned_gift_count("FriendB#1002", aging_gifts) == 1);
         assert(ClueReciprocityPolicy::unreciprocated_count("FriendC#1003", aging_sent) == 1);
     }
+}
+
+// 纯内存回放本轮策略：正常回赠优先，库存满 9 激活后仅补足成功总数。
+void check_fallback_batch(int initial_stock, int owed_count, int friend_count, int expected_sent)
+{
+    std::vector<Recipient> candidates;
+    std::vector<Gift> gifts;
+    std::vector<SentRecord> pending;
+    std::vector<std::string> sent;
+    for (int i = 0; i < friend_count; ++i) {
+        const auto name = "Friend#" + std::to_string(i);
+        candidates.push_back({ name, true, true });
+        if (i < owed_count) gifts.push_back({ name, {} });
+    }
+    // 不同页或不同线索号读到同一好友时，仍按规范化名称排除。
+    candidates.push_back({ " Friend＃0 ", true, true });
+    bool armed = false;
+    int stock = initial_stock;
+    int total_sent = 0;
+    while (stock > 0) {
+        armed |= stock >= ClueReciprocityPolicy::MinimumOwnStockForFallback;
+        auto decision = ClueReciprocityPolicy::choose_recipient(candidates, gifts, pending, 0, true, {}, sent);
+        if (!decision && ClueReciprocityPolicy::can_send_fallback(stock, armed, total_sent)) {
+            decision = ClueReciprocityPolicy::choose_recipient(candidates, gifts, pending, stock, true, {}, sent, true);
+        }
+        if (!decision) break;
+        const auto& name = candidates.at(decision->index).name;
+        if (decision->kind == SendDecisionKind::Reciprocate) {
+            assert(ClueReciprocityPolicy::consume_one_gift(gifts, name));
+        }
+        else {
+            assert(total_sent < ClueReciprocityPolicy::FallbackTotalSendTarget);
+            for (const auto& previous : sent) assert(!ClueReciprocityPolicy::same_player(previous, name));
+            pending.push_back({ name, "2026-12-28" });
+        }
+        sent.push_back(name);
+        ++total_sent;
+        --stock;
+    }
+    assert(total_sent == expected_sent);
+    assert(gifts.empty());
+    assert(pending.size() == static_cast<size_t>(expected_sent - owed_count));
+}
+
+// 校验批次额度边界、跨号排除，以及正常回赠不受 6 条上限限制。
+void check_batch_boundaries()
+{
+    for (int sent = 0; sent < 6; ++sent) {
+        assert(ClueReciprocityPolicy::can_send_fallback(9 - sent, true, sent));
+    }
+    assert(!ClueReciprocityPolicy::can_send_fallback(9, true, 6));
+    assert(!ClueReciprocityPolicy::can_send_fallback(0, true, 2));
+    const std::vector<Recipient> candidates { { " Friend＃0 ", true, true } };
+    assert(!ClueReciprocityPolicy::choose_recipient(candidates, {}, {}, 4, true, {}, { "Friend#0" }, true));
+    check_fallback_batch(8, 0, 8, 0);
+    check_fallback_batch(8, 2, 8, 2);
+    check_fallback_batch(9, 0, 8, 6);
+    check_fallback_batch(10, 0, 8, 6);
+    check_fallback_batch(9, 2, 8, 6);
+    check_fallback_batch(9, 0, 3, 3);
+    check_fallback_batch(9, 7, 8, 7);
+}
+
+int main()
+{
+    check_recipient_selection();
+    check_reciprocate_spread();
+    check_overlap_and_expiry();
+    check_batch_boundaries();
 }

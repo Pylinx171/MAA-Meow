@@ -108,7 +108,8 @@ private:
         const Ledger& ledger,
         bool allow_fallback,
         int stock,
-        const std::vector<std::string>& exclude_reciprocate);
+        const std::vector<std::string>& exclude_reciprocate,
+        const std::vector<std::string>& exclude_fallback);
     std::optional<bool> confirm_gift(
         const std::filesystem::path& path, Ledger& ledger, int clue, const Recipient& recipient,
         SendDecisionKind kind, int stock);
@@ -117,7 +118,8 @@ private:
         Ledger& ledger,
         bool allow_fallback,
         int stock,
-        std::array<std::vector<std::string>, 8>& sent_this_run);
+        std::array<std::vector<std::string>, 8>& sent_this_run,
+        std::vector<std::string>& sent_recipients_this_run);
     std::vector<SendCandidate> send_candidates(const cv::Mat& image, int page, bool& had_unreadable_row);
     bool turn_page(bool forward);
     bool rewind_friend_pages();
