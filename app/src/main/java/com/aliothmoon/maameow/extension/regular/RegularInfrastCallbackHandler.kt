@@ -202,6 +202,8 @@ class RegularInfrastCallbackHandler(
             if (!session.isRegular) return
             val cfg = session.config ?: return
             if (!cfg.regularClueReciprocityEnabled) return
+            // 明确回报失败时直接退出，避免写入常规周期覆盖执行器的 5 分钟错误重试。
+            if (subDetails?.containsKey("ok") == true && !subDetails.getBooleanValue("ok")) return
 
             val allowUnlock = subDetails?.getBooleanValue("allow_unlock") == true
             val intervalMin = cfg.regularCluePollIntervalMinutes.coerceAtLeast(10)

@@ -181,4 +181,16 @@ class RegularInfrastCallbackHandlerTest {
         assertTrue(shiftSnapshot.pendingShiftBackRooms.isEmpty())
     }
 
+    /** 礼尚往来明确失败（ok=false）时不得写入常规轮询，保留执行器的 5 分钟错误重试。 */
+    @Test fun failedClueReciprocityDoesNotOverwriteRetrySchedule() = runTest {
+        val cfg = InfrastConfig(regularClueReciprocityEnabled = true, regularCluePollIntervalMinutes = 180)
+        val session = RegularCallbackRouter.Session("regular", true, cfg)
+        handler.handle(
+            "RegularClueReciprocityDone",
+            JSONObject.of("allow_unlock", false, "ok", false),
+            session,
+        )
+        coVerify(exactly = 0) { store.upsertItems(any()) }
+    }
+
 }

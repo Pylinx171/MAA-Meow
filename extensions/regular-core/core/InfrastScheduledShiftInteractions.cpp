@@ -195,15 +195,16 @@ bool InfrastScheduledShiftTask::handle_harvest_queue_rotation_and_rest()
         rested = tap_and_wait(action->x + action->width / 2, action->y + action->height / 2, 700);
         if (!rested || need_exit()) return rotated;
         if (find_harvest_action("干员休整")) {
-            LogWarn << "InfrastScheduledShiftTask| 休整点击后仍有提示，停止重复操作 rotated=" << rotated;
-            return rotated;
+            LogWarn << "InfrastScheduledShiftTask| 休整点击后仍有提示，尝试安全收栏后停止 rotated=" << rotated;
         }
     }
-    // 仅在仍可确认基建铃铛时关闭底栏，避免未知页面上的坐标点击。
-    Matcher after(ctrler()->get_image());
-    after.set_task_info("InfrastNotification");
-    if (!after.analyze() || need_exit()) return rotated;
-    tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
+    // 用“待办事项”确认底栏仍处于展开态后再点空白收起，避免未收栏干扰后续非工作区导航。
+    if (!need_exit() && find_harvest_action("待办事项")) {
+        tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
+        if (!need_exit() && find_harvest_action("待办事项")) {
+            LogWarn << "InfrastScheduledShiftTask| 点击空白后待办底栏仍未关闭";
+        }
+    }
     LogInfo << "InfrastScheduledShiftTask| 收菜待办完成 rotated=" << rotated << " rest_clicked=" << rested;
     return rotated;
 }
@@ -231,14 +232,19 @@ bool InfrastScheduledShiftTask::scan_non_work_area(
     }
     std::string progress;
     for (const auto& word : read_ocr(image, DormStationRoi)) progress += word.text;
-    bool complete = parse_room_progress(progress, out_stationed, out_capacity) &&
+    const bool entered_non_work = parse_room_progress(progress, out_stationed, out_capacity) &&
         out_capacity == dorm_count * 5 && out_stationed >= 0 && out_stationed <= out_capacity;
+    bool complete = entered_non_work;
     for (int index = 0; complete && scan_rest_times && index < dorm_count; ++index) {
         complete = scan_single_dorm(index, out_rest_seconds);
     }
     m_dorm_scan_ok = complete && !need_exit() &&
         (!scan_rest_times || static_cast<int>(m_dorm_seen.size()) == out_stationed);
-    tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
+    if (entered_non_work) {
+        tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
+    } else {
+        LogWarn << "InfrastScheduledShiftTask| 未确认进入非工作区，跳过返回点击避免触发离开基建弹窗 progress=" << progress;
+    }
     return m_dorm_scan_ok;
 }
 
