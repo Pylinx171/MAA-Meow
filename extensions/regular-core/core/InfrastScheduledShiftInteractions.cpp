@@ -31,11 +31,18 @@ int InfrastScheduledShiftTask::queue_button_state(int queue)
     if (!swipe_and_wait(640, queue == 3 ? 590 : 360, 640, queue == 3 ? 360 : 590, 600)) return -1;
     const auto image = ctrler()->get_image();
     std::string label;
-    for (const auto& word : read_ocr(image, Rect { 265, queue == 1 ? 350 : 500, 160, 45 })) label += word.text;
-    if (clean_text(label) != "队列" + std::to_string(queue)) return -1;
-    const auto& roi = queue == 1 ? Queue1BtnRoi : Queue2BtnRoi;
+    // 队列三滚到底后标签下移，不能复用队列二的裁剪区域。
+    const int label_y = queue == 1 ? 355 : (queue == 2 ? 505 : 525);
+    for (const auto& word : read_ocr(image, Rect { 265, label_y, 160, 45 })) label += word.text;
+    if (clean_text(label) != "队列" + std::to_string(queue)) {
+        LogWarn << "InfrastScheduledShiftTask| queue label mismatch queue=" << queue << " ocr=" << label;
+        return -1;
+    }
+    const auto& roi = queue == 1 ? Queue1BtnRoi : (queue == 2 ? Queue2BtnRoi : Queue3BtnRoi);
     if (is_button_gray(image, roi)) return 1;
-    return is_button_blue(image, roi) ? 0 : -1;
+    if (is_button_blue(image, roi)) return 0;
+    LogWarn << "InfrastScheduledShiftTask| queue button unknown queue=" << queue << " ocr=" << label;
+    return -1;
 }
 
 // 切后连续两次确认同一房间、目标在岗且源队列可切；最多取三轮新帧。
@@ -104,7 +111,8 @@ bool InfrastScheduledShiftTask::swap_current_room_if_matched(
         m_available_slots -= target.op_count;
     }
     if (queue_button_state(desired) != 0) return false;
-    if (!tap_and_wait(QueueBtnX, desired == 1 ? Queue1BtnY : Queue2BtnY, 1200)) return false;
+    const int button_y = desired == 1 ? Queue1BtnY : (desired == 2 ? Queue2BtnY : Queue3BtnY);
+    if (!tap_and_wait(QueueBtnX, button_y, 1200)) return false;
     out_swapped = confirm_room_queue(desired, source, title);
     return out_swapped;
 }
@@ -130,14 +138,24 @@ bool InfrastScheduledShiftTask::wait_bell_and_rest_operators(int wait_seconds)
     return rested && !need_exit();
 }
 
-// 休整文字必须唯一且高置信，点击后仍有提示不能报告成功。
+// 休整文字必须唯一且高置信；有界轮询等待网络动画结束，仅在底栏仍展开时收起。
 bool InfrastScheduledShiftTask::click_bell_and_rest_once()
 {
     if (!tap_and_wait(BellPoint.x, BellPoint.y, 700)) return false;
     const auto action = find_harvest_action("干员休整");
-    const bool clicked = action && tap_and_wait(action->x + action->width / 2, action->y + action->height / 2, 700);
-    const bool rested = clicked && !find_harvest_action("干员休整");
-    tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
+    const bool clicked = action && tap_and_wait(action->x + action->width / 2, action->y + action->height / 2, 1200);
+    bool rested = false;
+    for (int attempt = 0; clicked && attempt < 3 && !need_exit(); ++attempt) {
+        if (!find_harvest_action("干员休整")) {
+            rested = true;
+            break;
+        }
+        if (attempt < 2) sleep(800);
+    }
+    // 底栏自动关闭后禁止再点空白，避免点击穿透进入建筑。
+    if (!need_exit() && find_harvest_action("待办事项")) {
+        tap_and_wait(BlankDismissPoint.x, BlankDismissPoint.y, 500);
+    }
     return rested;
 }
 
@@ -224,15 +242,23 @@ bool InfrastScheduledShiftTask::scan_non_work_area(
     return m_dorm_scan_ok;
 }
 
-// 真实样本选中宿舍的顶边连续白色占比100%，未选中低于8%；据此拒绝点击吞掉后的旧详情。
+// 真实样本选中宿舍顶边白色占比100%，未选中最高8.8%；容忍顶边中心上下2px偏移。
 bool InfrastScheduledShiftTask::scan_single_dorm(int index, std::map<std::string, int>& rest_seconds)
 {
     if (!tap_and_wait(480, DormTabY[index], 600)) return false;
     const auto image = ctrler()->get_image();
     if (image.cols < 1280 || image.rows < 720 || image.type() != CV_8UC3) return false;
     cv::Mat white;
-    cv::inRange(image(cv::Rect(450, 119 + index * 160, 750, 1)), cv::Scalar(240, 240, 240), cv::Scalar(255, 255, 255), white);
-    if (cv::countNonZero(white) < white.total() * 0.95) return false;
+    double max_white_ratio = 0.0;
+    const int center_y = DormTopBorderY[index];
+    for (int y = center_y - 2; y <= center_y + 2; ++y) {
+        cv::inRange(image(cv::Rect(450, y, 750, 1)), cv::Scalar(240, 240, 240), cv::Scalar(255, 255, 255), white);
+        max_white_ratio = std::max(max_white_ratio, cv::countNonZero(white) / static_cast<double>(white.total()));
+    }
+    if (max_white_ratio < 0.95) {
+        LogWarn << "InfrastScheduledShiftTask| dorm border unverified index=" << index << " max_white_ratio=" << max_white_ratio;
+        return false;
+    }
     return read_single_dorm_rest_times(rest_seconds) && !need_exit();
 }
 

@@ -98,7 +98,7 @@ private:
     inline static const Rect BellCheckRoi { 1170, 65, 100, 60 };
 // 铃铛展开后的通知操作按钮位于屏幕底部栏
     inline static const Rect BellListRoi { 0, 640, 1100, 80 };
-    inline static const Rect BlankDismissPoint { 640, 100, 1, 1 };
+    inline static const Rect BlankDismissPoint { 120, 340, 1, 1 };
 
     inline static const Rect RoomTitleRoi { 245, 32, 340, 68 };
     inline static const Rect RoomProgressRoi { 910, 32, 180, 68 };
@@ -107,11 +107,16 @@ private:
 // 编辑队列右侧切换按钮（实测青蓝色 RGB=(10,105,130)）
     inline static const Rect Queue1BtnRoi { 1030, 385, 32, 60 };
     inline static const Rect Queue2BtnRoi { 1030, 535, 32, 60 };
+    // 队列三上滑到底后比队列二下移20px，识别与点击均使用实际位置。
+    inline static const Rect Queue3BtnRoi { 1030, 555, 32, 60 };
     inline static constexpr int QueueBtnX = 1046;
     inline static constexpr int Queue1BtnY = 415;
     inline static constexpr int Queue2BtnY = 565;
+    inline static constexpr int Queue3BtnY = 585;
 
     inline static constexpr std::array<int, 4> DormTabY = { 155, 315, 475, 635 };
+    // K60实测选中框顶边中心，宿舍间距为159px。
+    inline static constexpr std::array<int, 4> DormTopBorderY = { 118, 277, 436, 595 };
     inline static constexpr std::array<std::string_view, 7> SupportedFacilities = {
     "控制中枢", "会客室", "制造站", "贸易站", "发电站", "办公室", "回收站",
 };
