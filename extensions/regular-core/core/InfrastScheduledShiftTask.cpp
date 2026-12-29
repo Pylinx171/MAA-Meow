@@ -95,6 +95,17 @@ bool operator_names_match(const std::string& a, const std::string& b)
     return count_cjk_chars(shorter) >= 4 && longer.rfind(shorter, 0) == 0;
 }
 
+// 必须逐行识别为满心情或空床；保护名单按现有 OCR 容错匹配，未知住户禁止清空。
+bool can_clear_fiammetta_dorm(const std::set<std::string>& names, const std::set<std::string>& full,
+    int empty_slots, const std::vector<std::string>& protected_ops)
+{
+    return names.size() + empty_slots == 5 && names == full &&
+        std::none_of(names.begin(), names.end(), [&](const auto& name) {
+            return std::any_of(protected_ops.begin(), protected_ops.end(),
+                [&](const auto& op) { return operator_names_match(name, op); });
+        });
+}
+
 // 从房间标题（如「制造站2贵金属」「发电站3」）直接解析房间序号，未带数字时返回 0
 int parse_room_seq_from_title(const std::string& title, const std::string& base)
 {
@@ -190,7 +201,8 @@ bool InfrastScheduledShiftTask::run(
     }
     const auto candidates = mode != "shift_out" && m_dorm_scan_ok
         ? swap_candidates(params, dorm_count, rest_seconds, stationed, capacity) : std::vector<std::string> {};
-    out_need_dorm_fill = m_dorm_scan_ok && stationed < capacity;
+    // 休息名单不完整只阻止回岗；已确认的物理空床仍允许保留住户补位。
+    out_need_dorm_fill = m_dorm_occupancy_ok && stationed < capacity;
     fill_shift_details(mode, swapped, rest_seconds, stationed, capacity, out_details, candidates);
     fill_shift_evidence(out_details);
     LogInfo << "InfrastScheduledShiftTask| 换班核验" << out_details;
@@ -233,13 +245,20 @@ bool InfrastScheduledShiftTask::run_secondary(
     return true;
 }
 
-bool InfrastScheduledShiftTask::has_empty_dorm_slot(int dorm_count)
+// 补前与补后复用轻量扫描，避免完整休息名单失败误拦空床补位。
+bool InfrastScheduledShiftTask::read_dorm_occupancy(int dorm_count, int& stationed, int& capacity)
 {
     std::map<std::string, int> dummy_rest;
+    return scan_non_work_area(false, std::clamp(dorm_count, 1, 4), dummy_rest, stationed, capacity, false);
+}
+
+// 收菜仅在总览可靠且实际未满时补位，未知人数不作为空床。
+bool InfrastScheduledShiftTask::has_empty_dorm_slot(int dorm_count)
+{
     int stationed = 0;
     const int safe_dorms = std::clamp(dorm_count, 1, 4);
     int capacity = safe_dorms * 5;
-    const bool scanned = scan_non_work_area(false, safe_dorms, dummy_rest, stationed, capacity);
+    const bool scanned = read_dorm_occupancy(safe_dorms, stationed, capacity);
     LogInfo << "InfrastScheduledShiftTask| 收菜宿舍空位检查 scanned=" << scanned
             << " dorm=" << stationed << "/" << capacity;
     return scanned && capacity > 0 && stationed < capacity;
@@ -262,11 +281,11 @@ std::vector<std::string> InfrastScheduledShiftTask::swap_candidates(
 }
 
 // 扫描真实宿舍恢复时间，同时保留目标与队友的休息证据。
-InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_dorm_status_for_fiammetta(int dorm_count)
+InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_dorm_status_for_fiammetta(
+    int dorm_count, const std::vector<std::string>& protected_ops)
 {
     FiammettaDormStatus status;
     const int safe_dorms = std::clamp(dorm_count, 1, 4);
-    status.preferred_dorm_index = safe_dorms;
     status.capacity = safe_dorms * 5;
     if (!tap_and_wait(OverviewEnterPoint.x, OverviewEnterPoint.y, 1200) ||
         !tap_and_wait(NonWorkAreaTabBtn.x, NonWorkAreaTabBtn.y, 900)) {
@@ -274,13 +293,18 @@ InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_d
     }
     std::string stat_text;
     for (const auto& w : read_ocr(ctrler()->get_image(), DormStationRoi)) stat_text += w.text;
-    parse_room_progress(stat_text, status.stationed, status.capacity);
-    for (int i = 0; i < safe_dorms && !need_exit(); ++i) {
-        if (!tap_and_wait(480, DormTabY[i], 600)) continue;
+    bool complete = parse_room_progress(stat_text, status.stationed, status.capacity) &&
+        status.capacity == safe_dorms * 5 && status.stationed >= 0 && status.stationed <= status.capacity;
+    std::set<std::string> seen;
+    for (int i = 0; complete && i < safe_dorms && !need_exit(); ++i) {
+        m_dorm_seen.clear();
+        m_full_operators.clear();
+        m_dorm_empty_slots = 0;
         std::map<std::string, int> dorm_rest;
-        read_single_dorm_rest_times(dorm_rest);
+        complete = scan_single_dorm(i, dorm_rest);
+        seen.insert(m_dorm_seen.begin(), m_dorm_seen.end());
         status.active_resting += static_cast<int>(dorm_rest.size());
-        if (dorm_rest.empty()) {
+        if (complete && can_clear_fiammetta_dorm(m_dorm_seen, m_full_operators, m_dorm_empty_slots, protected_ops)) {
             status.preferred_dorm_index = i + 1;
         }
         for (const auto& [name, sec] : dorm_rest) {
@@ -291,7 +315,8 @@ InfrastScheduledShiftTask::FiammettaDormStatus InfrastScheduledShiftTask::scan_d
         }
     }
     tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
-    status.scanned = true;
+    status.scanned = complete && !need_exit() && static_cast<int>(seen.size()) == status.stationed;
+    LogInfo << "菲亚宿舍核验 scanned=" << status.scanned << " safe_dorm=" << status.preferred_dorm_index;
     return status;
 }
 

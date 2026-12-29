@@ -14,6 +14,13 @@
 
 namespace asst::pylinx
 {
+// K60 空床姓名栏显示“--”；纯符号不计为干员，数字或字母姓名仍保留核验。
+bool is_dorm_placeholder(const std::string& text)
+{
+    static const std::regex placeholder(R"((\s|[[:punct:]]|—|–|－|：|·|…)+)");
+    return std::regex_match(text, placeholder);
+}
+
 // 真实按钮样本灰底为 RGB=105，HSV 的 S=0、V=105；保守覆盖抗锯齿且排除白色图标。
 bool InfrastScheduledShiftTask::is_button_gray(const cv::Mat& image, const Rect& roi) const
 {
@@ -226,6 +233,8 @@ bool InfrastScheduledShiftTask::scan_non_work_area(
     int& out_stationed, int& out_capacity, bool allow_rest)
 {
     m_dorm_scan_ok = false;
+    m_dorm_occupancy_ok = false;
+    m_dorm_empty_slots = 0;
     m_full_operators.clear();
     m_dorm_seen.clear();
     out_rest_seconds.clear();
@@ -245,12 +254,15 @@ bool InfrastScheduledShiftTask::scan_non_work_area(
     for (const auto& word : read_ocr(image, DormStationRoi)) progress += word.text;
     const bool entered_non_work = parse_room_progress(progress, out_stationed, out_capacity) &&
         out_capacity == dorm_count * 5 && out_stationed >= 0 && out_stationed <= out_capacity;
+    m_dorm_occupancy_ok = entered_non_work;
     bool complete = entered_non_work;
     for (int index = 0; complete && scan_rest_times && index < dorm_count; ++index) {
         complete = scan_single_dorm(index, out_rest_seconds);
     }
     m_dorm_scan_ok = complete && !need_exit() &&
         (!scan_rest_times || static_cast<int>(m_dorm_seen.size()) == out_stationed);
+    LogInfo << "宿舍扫描 overview=" << out_stationed << " names=" << m_dorm_seen.size()
+            << " empty=" << m_dorm_empty_slots << " complete=" << m_dorm_scan_ok;
     if (entered_non_work) {
         tap_and_wait(DetailBackBtn.x, DetailBackBtn.y, 700);
     } else {
@@ -295,6 +307,10 @@ bool InfrastScheduledShiftTask::read_single_dorm_rest_times(std::map<std::string
         for (const auto& w : read_ocr(img, Rect { 20, y, 138, 32 })) name += w.text;
         name = clean_text(std::move(name));
         if (name.empty()) continue;
+        if (is_dorm_placeholder(name)) {
+            ++m_dorm_empty_slots;
+            continue;
+        }
         m_dorm_seen.insert(name);
 
         std::string time_str;

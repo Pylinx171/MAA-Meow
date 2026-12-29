@@ -77,8 +77,7 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         )
         val paramsJson = buildJsonObject {
             put("harvest_only", true)
-            if (snap?.pendingShiftBackRooms?.isNotEmpty() == true || snap?.pendingFiammettaReapply != null)
-                put("skip_dorm_refill", true)
+            put("fill_empty_only", true)
             put("facility", buildJsonArray { })
             if (droneTarget != null) {
                 put("drone_assist", buildJsonObject {
@@ -104,6 +103,7 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         if (rooms.isEmpty()) return emptyList()
         val paramsJson = buildJsonObject {
             put("scheduled_shift_mode", "secondary_shift")
+            put("fill_empty_only", true)
             put("dorm_count", snap.dormCount.coerceIn(1, 4))
             put("wait_bell_seconds", 15)
             put("facility", buildJsonArray { })
@@ -220,7 +220,10 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         }
         val paramsJson = buildJsonObject {
             put("scheduled_shift_mode", "fiammetta_swap")
-            if (snap.pendingShiftBackRooms.isNotEmpty()) put("skip_dorm_refill", true)
+            put("fill_empty_only", true)
+            put("protected_dorm_ops", buildJsonArray {
+                protectedDormOperators(snap).forEach { add(JsonPrimitive(it)) }
+            })
             put("dorm_count", snap.dormCount.coerceIn(1, 4))
             put("target_operator", picked.first)
             put("facility", buildJsonArray { })
@@ -231,10 +234,19 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
     }
 
+    /** 从待回岗房间提取完整主队，保护范围包含休满但尚未切回的住户。 */
+    internal fun protectedDormOperators(snap: InfrastTeamSnapshot): List<String> =
+        snap.pendingShiftBackRooms.flatMap { key ->
+            val room = snap.rooms.firstOrNull { it.roomKey == key } ?: return@flatMap emptyList()
+            val queue = snap.selections[key]?.primaryQueueIndex?.takeIf { it > 0 } ?: 1
+            room.teams.firstOrNull { it.queueIndex == queue }?.operators.orEmpty()
+        }.map(RegularInfrastShiftPlanner::cleanName).filter { it.isNotEmpty() }.distinct()
+
     /** 仅恢复已配对目标，不下发候选或执行宿舍配对；保护队列随待办固定保存。 */
     private fun buildFiammettaReapplyParams(pending: PendingFiammettaReapply): List<MaaTaskParams> {
         val params = buildJsonObject {
             put("scheduled_shift_mode", "fiammetta_reapply")
+            put("fill_empty_only", true)
             put("facility", buildJsonArray { })
             put("target_room", buildJsonObject {
                 put("room_key", pending.roomKey)
@@ -267,6 +279,7 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         targets: List<ShiftTarget>,
     ) = buildJsonObject {
         put("scheduled_shift_mode", mode)
+        put("fill_empty_only", true)
         put("dorm_count", snap.dormCount.coerceIn(1, 4))
         put("wait_bell_seconds", 30)
         put("facility", buildJsonArray { })

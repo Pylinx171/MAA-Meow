@@ -48,16 +48,16 @@ public:
         // 汇总各宿舍仍在恢复的干员，供候选队列避让。
         std::map<std::string, int> resting_operators;
         int fiammetta_rest_seconds = 0;
-        int preferred_dorm_index = 4;
+        int preferred_dorm_index = 0;
         int stationed = 0;
         int capacity = 0;
         int active_resting = 0;
         bool scanned = false;
 
-        /** 只要未全员休息中（存在物理空位或满心情可替换位）即视为有空位。 */
+        /** 只有已完整核验且不含待回岗主队、在休干员的宿舍才允许配对清空。 */
         bool has_available_slot() const
         {
-            return scanned && capacity > 0 && (stationed < capacity || active_resting < capacity);
+            return scanned && capacity > 0 && preferred_dorm_index > 0;
         }
     };
 
@@ -66,7 +66,10 @@ public:
     /** 执行定时换班，输出 [out_details] 并通过 [out_need_dorm_fill] 指示宿舍是否仍有空位。 */
     bool run(const json::value& params, json::value& out_details, bool& out_need_dorm_fill);
     /** 扫描非工作区宿舍：返回菲亚梅塔剩余休息秒数、空位状态及优先配对宿舍编号（1-based）。 */
-    FiammettaDormStatus scan_dorm_status_for_fiammetta(int dorm_count);
+    FiammettaDormStatus scan_dorm_status_for_fiammetta(
+        int dorm_count, const std::vector<std::string>& protected_ops = {});
+    /** 只核验总览物理人数，不读取休息名单，也不触发游戏休整。 */
+    bool read_dorm_occupancy(int dorm_count, int& stationed, int& capacity);
     /** 重套目标设施的主力队列，将刚换满心情的目标干员立即送回上班。 */
     bool reapply_room_queue(const TargetRoom& target);
     /** 等待并点击基建主页铃铛「干员休整」。 */
@@ -78,6 +81,8 @@ public:
 
 private:
     bool m_dorm_scan_ok = false;
+    bool m_dorm_occupancy_ok = false;
+    int m_dorm_empty_slots = 0;
     int m_available_slots = -1;
     std::set<std::string> m_full_operators;
     std::set<std::string> m_dorm_seen;

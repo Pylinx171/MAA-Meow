@@ -195,7 +195,7 @@ class RegularComprehensivePolicyTest {
         assertFalse(RegularDailySchedule.shouldDeferToSchedule(RegularCountdownModule.MALL, false, null))
     }
 
-    /** 两类待回岗均禁止收菜重排宿舍；菲亚待办仅生成回岗参数，不再下发配对候选。 */
+    /** 待回岗期间仍安全补床；菲亚待办只恢复队列，不重复配对。 */
     @Test fun pendingReturnsProtectDormsAndPrioritizeReapply() {
         val repo = mockk<InfrastTeamRepository>()
         val ctx = mockk<TaskParamContext>(relaxed = true)
@@ -210,14 +210,17 @@ class RegularComprehensivePolicyTest {
             base.copy(pendingFiammettaReapply = pending))) {
             every { repo.snapshotOf("regular") } returns snap
             val harvest = com.alibaba.fastjson2.JSON.parseObject(task.buildHarvestWithOptionalDroneParams(ctx).params)
-            assertEquals(snap != base, harvest.getBooleanValue("skip_dorm_refill"))
+            assertTrue(harvest.getBooleanValue("fill_empty_only"))
+            assertFalse(harvest.getBooleanValue("skip_dorm_refill"))
             val fiammetta = com.alibaba.fastjson2.JSON.parseObject(task.buildFiammettaSwapParams(ctx).single().params)
             if (snap.pendingFiammettaReapply == null) {
                 assertEquals("fiammetta_swap", fiammetta.getString("scheduled_shift_mode"))
-                assertEquals(snap != base, fiammetta.getBooleanValue("skip_dorm_refill"))
+                assertTrue(fiammetta.getBooleanValue("fill_empty_only"))
+                assertFalse(fiammetta.getBooleanValue("skip_dorm_refill"))
                 assertTrue(task.buildFiammettaSwapParams(ctx, reapplyOnly = true).isEmpty())
             } else {
                 assertEquals("fiammetta_reapply", fiammetta.getString("scheduled_shift_mode"))
+                assertTrue(fiammetta.getBooleanValue("fill_empty_only"))
                 assertFalse(fiammetta.containsKey("candidates"))
                 val target = fiammetta.getJSONObject("target_room")
                 assertEquals(pending.roomKey, target.getString("room_key"))
@@ -226,6 +229,25 @@ class RegularComprehensivePolicyTest {
                 assertEquals(task.buildFiammettaSwapParams(ctx), task.buildFiammettaSwapParams(ctx, reapplyOnly = true))
             }
         }
+    }
+
+    /** K60 18:30 宿舍2住户属于待回岗主队；按所选主队保护，不误用默认队列。 */
+    @Test fun pendingPrimaryOperatorsAreProtectedDuringFiammettaPairing() {
+        val room = InfrastRoomTeams("制造站#2", "制造站2",
+            listOf(InfrastTeamRecord(1, listOf("娜仁图亚")), InfrastTeamRecord(2, listOf("砾", "1苍苔", "夜烟"))))
+        val snap = InfrastTeamSnapshot(rooms = listOf(room), pendingShiftBackRooms = listOf(room.roomKey),
+            selections = mapOf(room.roomKey to InfrastRoomSelection(primaryQueueIndex = 2)))
+        val task = RegularInfrastTask(InfrastConfig(regularFiammettaTarget1 = "砾"))
+        assertEquals(listOf("砾", "1苍苔", "夜烟"), task.protectedDormOperators(snap))
+        assertTrue(task.protectedDormOperators(snap.copy(pendingShiftBackRooms = emptyList())).isEmpty())
+        val ctx = mockk<TaskParamContext>(relaxed = true) {
+            every { profileId } returns "regular"
+            every { infrastTeamRepository } returns mockk { every { snapshotOf("regular") } returns snap }
+        }
+        val pairing = com.alibaba.fastjson2.JSON.parseObject(task.buildFiammettaSwapParams(ctx).single().params)
+        assertEquals(listOf("砾", "1苍苔", "夜烟"), pairing.getJSONArray("protected_dorm_ops").toList())
+        val shift = task.buildShiftParamsJson("shift_back", snap, listOf(ShiftTarget(room.roomKey, room.displayName, 2, 1)))
+        assertTrue(com.alibaba.fastjson2.JSON.parseObject(shift.toString()).getBooleanValue("fill_empty_only"))
     }
 
     /** 独立动作与旧配对动作均优先读取待回岗；已清待办的独立触发不能重新配对。 */
