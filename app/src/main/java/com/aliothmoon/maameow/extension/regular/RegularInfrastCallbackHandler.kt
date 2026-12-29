@@ -45,6 +45,7 @@ class RegularInfrastCallbackHandler(
             when (what) {
                 "RegularInfrastShiftResult" -> handleRegularInfrastShiftResult(details)
                 "RegularFiammettaSwapResult" -> handleRegularFiammettaSwapResult(details)
+                "RegularFiammettaReapplyResult" -> handleRegularFiammettaReapplyResult(details)
                 "RegularClueReciprocityDone" -> handleRegularClueReciprocityDone(details)
                 "RegularSecondaryShiftDone" -> handleRegularSecondaryShiftDone(details)
             }
@@ -138,6 +139,7 @@ class RegularInfrastCallbackHandler(
             if (!cfg.regularFiammettaEnabled) return
             if (!RegularFiammettaPlanner.hasFiammetta(operBoxRepo.snapshotOf(session.profileId))) return
             val snap = repo.snapshotOf(session.profileId)
+            if (snap.pendingFiammettaReapply != null) return
             val picked = RegularFiammettaPlanner.pickNextTarget(cfg, snap.fiammettaNextIndex) ?: return
             val triggerAt = RegularFiammettaPlanner.computeFallbackAfterShiftMs(cfg, true, now)
             upsert(listOf(RegularFiammettaPlanner.buildCountdownItem(triggerAt, now, picked.first)))
@@ -182,7 +184,7 @@ class RegularInfrastCallbackHandler(
                 )
             }
             // 当天所有一队换回完成后，2 分钟后自动触发首轮菲亚换心情
-            if (cfg.regularFiammettaEnabled) {
+            if (cfg.regularFiammettaEnabled && snap.pendingFiammettaReapply == null) {
                 if (RegularFiammettaPlanner
                         .hasFiammetta(operBoxRepo.snapshotOf(session.profileId))
                 ) {
@@ -263,6 +265,11 @@ class RegularInfrastCallbackHandler(
             val targetOp = subDetails.getString("target_operator").orEmpty()
             val restSec = subDetails.getIntValue("fiammetta_rest_seconds")
             val snap = repo.snapshotOf(session.profileId)
+            if (snap.pendingFiammettaReapply != null) return
+            if (status == "reapply_failed") {
+                recordFiammettaReapply(subDetails, snap, cfg)
+                return
+            }
             val now = nowMillis()
             var nextIndex = snap.fiammettaNextIndex
             if (status == "swapped") {
@@ -300,5 +307,45 @@ class RegularInfrastCallbackHandler(
             append(msg, LogLevel.INFO)
         }
 
+        /** 配对已消耗时仅推进一次游标，并把回岗作为独立持久化待办。 */
+        private suspend fun recordFiammettaReapply(details: JSONObject, snap: InfrastTeamSnapshot, cfg: InfrastConfig) {
+            val target = details.getString("target_operator").orEmpty()
+            val pending = PendingFiammettaReapply(target, details.getString("room_key").orEmpty(),
+                details.getString("display_name").orEmpty(), details.getIntValue("primary_queue"),
+                details.getIntValue("protect_queue", RegularFiammettaPlanner.resolveProtectQueue(target, snap)))
+            repo.updateFiammettaNextIndex(RegularFiammettaPlanner.advanceIndexAfterSwap(cfg, target, snap.fiammettaNextIndex), session.profileId)
+            repo.updatePendingFiammettaReapply(pending, session.profileId)
+            val rest = details.getIntValue("fiammetta_rest_seconds")
+            if (rest > 0) repo.updateFiammettaStatus(nowMillis() + rest * 1000L, false, session.profileId)
+            replaceAction("FIAMMETTA_SWAP", emptyList())
+            replaceAction("FIAMMETTA_REAPPLY", listOf(RegularFiammettaPlanner.buildReapplyItem(nowMillis())))
+            append("菲亚已配对但回岗失败（$target），2 分钟后仅重试回岗", LogLevel.WARNING)
+        }
+
+        /** 只接受本档案同房间结果；失败最多三次，绝不重新执行配对。 */
+        private suspend fun handleRegularFiammettaReapplyResult(details: JSONObject?) {
+            val snap = repo.snapshotOf(session.profileId)
+            val pending = snap.pendingFiammettaReapply ?: return
+            if (details?.getString("room_key") != pending.roomKey || !details.containsKey("ok")) return
+            val ok = details.getBooleanValue("ok")
+            if (!ok && pending.attempts < 3) {
+                repo.updatePendingFiammettaReapply(pending.copy(attempts = pending.attempts + 1), session.profileId)
+                replaceAction("FIAMMETTA_REAPPLY", listOf(RegularFiammettaPlanner.buildReapplyItem(nowMillis(), 300_000L)))
+                append("菲亚回岗未确认（${pending.roomKey}），5 分钟后重试，第 ${pending.attempts + 1}/3 次", LogLevel.WARNING)
+                return
+            }
+            repo.updatePendingFiammettaReapply(null, session.profileId)
+            replaceAction("FIAMMETTA_REAPPLY", emptyList())
+            append(if (ok) "菲亚目标回岗已确认（${pending.roomKey}）" else "菲亚回岗重试已达 3 次上限（${pending.roomKey}），停止自动回岗，请手动核实",
+                if (ok) LogLevel.INFO else LogLevel.WARNING)
+            val cfg = session.config ?: return
+            val now = nowMillis()
+            val next = RegularFiammettaPlanner.pickNextTarget(cfg, snap.fiammettaNextIndex)
+            val trigger = if (cfg.regularFiammettaEnabled && snap.fiammettaRecoverAtMs > 0L)
+                RegularFiammettaPlanner.restoredTriggerMs(cfg, snap, now) else null
+            repo.updateFiammettaStatus(snap.fiammettaRecoverAtMs, trigger == null, session.profileId)
+            replaceAction("FIAMMETTA_SWAP", if (trigger != null && next != null)
+                listOf(RegularFiammettaPlanner.buildCountdownItem(trigger, now, next.first)) else emptyList())
+        }
     }
 }

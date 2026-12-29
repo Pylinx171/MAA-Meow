@@ -4,9 +4,24 @@ import com.aliothmoon.maameow.data.model.*
 import com.aliothmoon.maameow.utils.JsonUtils
 import org.junit.Assert.*
 import org.junit.Test
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import org.junit.Before
+import org.junit.After
 
 /** 综合核对日程滚动、优先级与重启过滤；全部使用内存配置和固定时刻。 */
 class RegularComprehensivePolicyTest {
+    /** 参数测试不执行 Android 日志，只验证确定性的 JSON 协议。 */
+    @Before fun silenceAndroidLogging() {
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.i(any(), any()) } returns 0
+    }
+
+    /** 即使断言失败也恢复静态日志，避免影响其他测试类。 */
+    @After fun restoreAndroidLogging() = unmockkStatic(android.util.Log::class)
+
     /** 仅为人数分区策略构造内存队伍，不模拟真实识别结果。 */
     private fun room(key: String, count: Int) = InfrastRoomTeams(key, key, listOf(
         InfrastTeamRecord(1, (1..count).map { "$key-$it" }),
@@ -178,6 +193,65 @@ class RegularComprehensivePolicyTest {
         assertEquals(RegularCountdownModule.MALL, RegularPriorityPolicy.nextDue(listOf(awardItems[0], mallItems[0]), mallItems[0].triggerAtMs)?.module)
         assertTrue(RegularDailySchedule.shouldDeferToSchedule(RegularCountdownModule.MALL, true, null))
         assertFalse(RegularDailySchedule.shouldDeferToSchedule(RegularCountdownModule.MALL, false, null))
+    }
+
+    /** 两类待回岗均禁止收菜重排宿舍；菲亚待办仅生成回岗参数，不再下发配对候选。 */
+    @Test fun pendingReturnsProtectDormsAndPrioritizeReapply() {
+        val repo = mockk<InfrastTeamRepository>()
+        val ctx = mockk<TaskParamContext>(relaxed = true)
+        every { ctx.infrastTeamRepository } returns repo
+        every { ctx.profileId } returns "regular"
+        every { ctx.clientType } returns "Official"
+        every { ctx.depotRepository.snapshotOf("regular") } returns com.aliothmoon.maameow.data.repository.DepotSnapshot()
+        val task = RegularInfrastTask(InfrastConfig(regularFiammettaTarget1 = "德克萨斯"))
+        val pending = PendingFiammettaReapply("德克萨斯", "贸易站#1", "贸易站1", 2, 1)
+        val base = InfrastTeamSnapshot()
+        for (snap in listOf(base, base.copy(pendingShiftBackRooms = listOf("控制中枢#1")),
+            base.copy(pendingFiammettaReapply = pending))) {
+            every { repo.snapshotOf("regular") } returns snap
+            val harvest = com.alibaba.fastjson2.JSON.parseObject(task.buildHarvestWithOptionalDroneParams(ctx).params)
+            assertEquals(snap != base, harvest.getBooleanValue("skip_dorm_refill"))
+            val fiammetta = com.alibaba.fastjson2.JSON.parseObject(task.buildFiammettaSwapParams(ctx).single().params)
+            if (snap.pendingFiammettaReapply == null) {
+                assertEquals("fiammetta_swap", fiammetta.getString("scheduled_shift_mode"))
+                assertEquals(snap != base, fiammetta.getBooleanValue("skip_dorm_refill"))
+                assertTrue(task.buildFiammettaSwapParams(ctx, reapplyOnly = true).isEmpty())
+            } else {
+                assertEquals("fiammetta_reapply", fiammetta.getString("scheduled_shift_mode"))
+                assertFalse(fiammetta.containsKey("candidates"))
+                val target = fiammetta.getJSONObject("target_room")
+                assertEquals(pending.roomKey, target.getString("room_key"))
+                assertEquals(2, target.getIntValue("primary_queue"))
+                assertEquals(1, target.getIntValue("protect_queue"))
+                assertEquals(task.buildFiammettaSwapParams(ctx), task.buildFiammettaSwapParams(ctx, reapplyOnly = true))
+            }
+        }
+    }
+
+    /** 独立动作与旧配对动作均优先读取待回岗；已清待办的独立触发不能重新配对。 */
+    @Test fun reapplyActionRoutesWithoutPairing() {
+        val store = mockk<RegularCountdownStore>()
+        val repo = mockk<InfrastTeamRepository>()
+        val ctx = mockk<TaskParamContext>(relaxed = true)
+        every { ctx.infrastTeamRepository } returns repo
+        every { ctx.profileId } returns "regular"
+        every { repo.snapshotOf("regular") } returns InfrastTeamSnapshot(
+            pendingFiammettaReapply = PendingFiammettaReapply("德克萨斯", "贸易站#1", "贸易站1", 2))
+        org.koin.core.context.startKoin { modules(org.koin.dsl.module { single { store } }) }
+        try {
+            val task = RegularInfrastTask(InfrastConfig())
+            for (trigger in listOf(RegularFiammettaPlanner.buildReapplyItem(0),
+                RegularFiammettaPlanner.buildCountdownItem(0, 0, "海沫"))) {
+                every { store.activeInfrastTrigger } returns trigger
+                val params = com.alibaba.fastjson2.JSON.parseObject(task.toTaskParams(ctx).single().params)
+                assertEquals("fiammetta_reapply", params.getString("scheduled_shift_mode"))
+            }
+            every { store.activeInfrastTrigger } returns RegularFiammettaPlanner.buildReapplyItem(0)
+            every { repo.snapshotOf("regular") } returns InfrastTeamSnapshot()
+            assertTrue(task.toTaskParams(ctx).isEmpty())
+        } finally {
+            org.koin.core.context.stopKoin()
+        }
     }
 
     /** 主目标与候选均带有效名单及完整队伍预留人数，重扫也不漏发候选。 */

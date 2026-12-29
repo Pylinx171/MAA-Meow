@@ -31,8 +31,9 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         ) {
             return buildScheduledShiftParams(ctx, trigger)
         }
-        if (trigger?.module == RegularCountdownModule.INFRAST && trigger.actionType == "FIAMMETTA_SWAP") {
-            return buildFiammettaSwapParams(ctx)
+        if (trigger?.module == RegularCountdownModule.INFRAST &&
+            trigger.actionType in setOf("FIAMMETTA_SWAP", "FIAMMETTA_REAPPLY")) {
+            return buildFiammettaSwapParams(ctx, trigger.actionType == "FIAMMETTA_REAPPLY")
         }
         if (trigger?.module == RegularCountdownModule.INFRAST && trigger.actionType == "SECONDARY_SHIFT") {
             return buildSecondaryShiftParams(ctx)
@@ -60,7 +61,7 @@ class RegularInfrastTask(private val config: InfrastConfig) {
     }
 
     /** 构造定期除草一键收菜参数；开启「无人机加速」时附带目标房间与主力一队核对参数。 */
-    private fun buildHarvestWithOptionalDroneParams(ctx: TaskParamContext): MaaTaskParams {
+    internal fun buildHarvestWithOptionalDroneParams(ctx: TaskParamContext): MaaTaskParams {
         val snap = ctx.infrastTeamRepository?.snapshotOf(ctx.profileId)
         val depot = ctx.depotRepository.snapshotOf(ctx.profileId)
         val decision = RegularDronePlanner.decide(config, snap?.rooms.orEmpty(), depot,
@@ -76,6 +77,8 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         )
         val paramsJson = buildJsonObject {
             put("harvest_only", true)
+            if (snap?.pendingShiftBackRooms?.isNotEmpty() == true || snap?.pendingFiammettaReapply != null)
+                put("skip_dorm_refill", true)
             put("facility", buildJsonArray { })
             if (droneTarget != null) {
                 put("drone_assist", buildJsonObject {
@@ -190,10 +193,12 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
     }
 
-    /** 构造定期除草「菲亚换心情」下发给 MaaCore 的 JSON 参数。 */
-    private fun buildFiammettaSwapParams(ctx: TaskParamContext): List<MaaTaskParams> {
+    /** 待回岗优先于下一次配对；独立回岗触发但待办已清除时不执行配对。 */
+    internal fun buildFiammettaSwapParams(ctx: TaskParamContext, reapplyOnly: Boolean = false): List<MaaTaskParams> {
         val repo = ctx.infrastTeamRepository ?: return emptyList()
         val snap = repo.snapshotOf(ctx.profileId)
+        snap.pendingFiammettaReapply?.let { return buildFiammettaReapplyParams(it) }
+        if (reapplyOnly) return emptyList()
         val picked = RegularFiammettaPlanner.pickNextTarget(config, snap.fiammettaNextIndex) ?: return emptyList()
         val candidates = RegularFiammettaPlanner.orderedCandidates(config, snap.fiammettaNextIndex).map { op ->
             buildJsonObject {
@@ -215,6 +220,7 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         }
         val paramsJson = buildJsonObject {
             put("scheduled_shift_mode", "fiammetta_swap")
+            if (snap.pendingShiftBackRooms.isNotEmpty()) put("skip_dorm_refill", true)
             put("dorm_count", snap.dormCount.coerceIn(1, 4))
             put("target_operator", picked.first)
             put("facility", buildJsonArray { })
@@ -223,6 +229,21 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         }
         android.util.Log.i("RegularWeeding", "build Infrast fiammetta_swap target=${picked.first}")
         return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
+    }
+
+    /** 仅恢复已配对目标，不下发候选或执行宿舍配对；保护队列随待办固定保存。 */
+    private fun buildFiammettaReapplyParams(pending: PendingFiammettaReapply): List<MaaTaskParams> {
+        val params = buildJsonObject {
+            put("scheduled_shift_mode", "fiammetta_reapply")
+            put("facility", buildJsonArray { })
+            put("target_room", buildJsonObject {
+                put("room_key", pending.roomKey)
+                put("display_name", pending.displayName)
+                put("primary_queue", pending.primaryQueue)
+                if (pending.protectQueue > 0) put("protect_queue", pending.protectQueue)
+            })
+        }
+        return listOf(MaaTaskParams(MaaTaskType.INFRAST, params.toString()))
     }
 
     /** 两类目标共享同一参数构造，避免候选漏发名单；完整主队人数用于保守容量预留。 */

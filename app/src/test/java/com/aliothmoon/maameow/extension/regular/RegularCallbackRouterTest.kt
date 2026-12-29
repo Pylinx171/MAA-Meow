@@ -74,9 +74,10 @@ class RegularCallbackRouterTest {
         router.bindSession(RegularCallbackRouter.Session("A", true, null))
         assertTrue(router.onExtraInfo("RegularInfrastShiftResult", null))
         assertTrue(router.onExtraInfo("RegularFiammettaSwapResult", null))
+        assertTrue(router.onExtraInfo("RegularFiammettaReapplyResult", null))
         assertFalse(router.onExtraInfo("UnrelatedCallback", null))
         runCurrent()
-        assertEquals(listOf("RegularInfrastShiftResult", "RegularFiammettaSwapResult"), seen)
+        assertEquals(listOf("RegularInfrastShiftResult", "RegularFiammettaSwapResult", "RegularFiammettaReapplyResult"), seen)
     }
     /** 预检后切到其他档时，仍按捕获的执行档配置生成收菜倒计时。 */
     @Test fun profileBindingDoesNotReadTheNewlyBrowsedChain() = runTest {

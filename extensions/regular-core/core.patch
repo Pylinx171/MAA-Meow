@@ -534,7 +534,7 @@
  #include "Task/Infrast/InfrastRecycleTask.h"
  #include "Task/Infrast/InfrastRewardRecycleProductTaskPlugin.h"
  #include "Task/Infrast/InfrastTradeTask.h"
-@@ -79,12 +81,321 @@
+@@ -79,12 +81,339 @@
      // 上一轮已进驻的编组本轮将永远匹配不到；写入空集让首个编组房间重新收集。
      // 默认模式（无编组）不读该键，无条件清空无影响
      status()->set_str(Status::InfrastAvailableOpersForGroup, json::array().dumps());
@@ -563,7 +563,7 @@
 +    const bool rotated = helper.handle_harvest_queue_rotation_and_rest();
 +    if (!need_exit() && (rotated || helper.has_empty_dorm_slot())) {
 +        // 队列轮换或宿舍存在空缺时，统一复用默认宿舍补满任务用空闲干员填满
-+        fill_regular_dorm_slots();
++        if (!m_skip_dorm_refill) fill_regular_dorm_slots();
 +        if (rotated) {
 +            callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("RegularHarvestQueueRotated"));
 +        }
@@ -596,6 +596,7 @@
 +    if (m_scheduled_shift_mode == "fiammetta_swap" && ok) {
 +        return run_regular_fiammetta_swap();
 +    }
++    if (m_scheduled_shift_mode == "fiammetta_reapply") return run_regular_fiammetta_reapply(ok);
 +    if (m_scheduled_shift_mode == "clue_reciprocity") {
 +        // 定期除草独立礼尚往来模式完成后通知 Android 端重排轮询与线索交流倒计时
 +        json::value info = basic_info_with_what("RegularClueReciprocityDone");
@@ -701,6 +702,20 @@
 +}
 +} // 候选辅助逻辑仅在本文件可见
 +
++// 独立恢复只切回目标队列；入口或切队失败也回报结果，供 Android 有界重试。
++bool asst::InfrastTask::run_regular_fiammetta_reapply(bool ready)
++{
++    const auto candidates = parse_fiammetta_candidates(m_scheduled_shift_params);
++    const auto& target = candidates.front().target_room;
++    pylinx::InfrastScheduledShiftTask helper(*this);
++    const bool ok = ready && !need_exit() && helper.reapply_room_queue(target);
++    json::value info = basic_info_with_what("RegularFiammettaReapplyResult");
++    info["details"]["ok"] = ok;
++    info["details"]["room_key"] = target.room_key;
++    callback(AsstMsg::SubTaskExtraInfo, info);
++    return !need_exit();
++}
++
 +// 进宿舍前过滤休息队列；仅任务完整成功且确认回岗后才休整、补位并上报成功。
 +bool asst::InfrastTask::run_regular_fiammetta_swap()
 +{
@@ -714,13 +729,13 @@
 +        info["details"]["room_key"] = cand.target_room.room_key;
 +        info["details"]["display_name"] = cand.target_room.display_name;
 +        info["details"]["primary_queue"] = cand.target_room.primary_queue;
++        info["details"]["protect_queue"] = cand.target_room.protect_queue;
 +        callback(AsstMsg::SubTaskExtraInfo, info);
 +    };
 +    pylinx::InfrastScheduledShiftTask helper(*this);
 +    const auto pre = helper.scan_dorm_status_for_fiammetta(dorm_count);
-+    const auto& first = candidates.front();
-+    if (pre.fiammetta_rest_seconds > 0) { emit("resting", pre.fiammetta_rest_seconds, first); return true; }
-+    if (!pre.has_available_slot()) { emit("dorm_full", 0, first); return true; }
++    if (pre.fiammetta_rest_seconds > 0) { emit("resting", pre.fiammetta_rest_seconds, candidates.front()); return true; }
++    if (!pre.has_available_slot()) { emit("dorm_full", 0, candidates.front()); return true; }
 +    std::vector<FiammettaCandidate> eligible;
 +    int min_unlock_sec = 0;
 +    for (const auto& cand : candidates) {
@@ -730,7 +745,7 @@
 +            min_unlock_sec = min_unlock_sec == 0 ? block_sec : std::min(min_unlock_sec, block_sec);
 +        } else eligible.emplace_back(cand);
 +    }
-+    if (eligible.empty()) { emit("targets_resting", min_unlock_sec, first); return true; }
++    if (eligible.empty()) { emit("targets_resting", min_unlock_sec, candidates.front()); return true; }
 +    m_task_data = std::make_shared<infrast::TaskData>();
 +    m_info_task_ptr->set_task_data(m_task_data);
 +    m_dorm_task_ptr->set_task_data(m_task_data);
@@ -753,7 +768,7 @@
 +        if (!need_exit()) helper.wait_bell_and_rest_operators(6);
 +        const auto post = helper.scan_dorm_status_for_fiammetta(dorm_count);
 +        // 仅存在物理空位时才重填宿舍，避免 20/20 满员时洗掉刚休满待换回的一队干员。
-+        if (!need_exit() && post.scanned && post.capacity > 0 && post.stationed < post.capacity) {
++        if (!m_skip_dorm_refill && !need_exit() && post.scanned && post.capacity > 0 && post.stationed < post.capacity) {
 +            fill_regular_dorm_slots();
 +        }
 +        emit("swapped", post.fiammetta_rest_seconds, cand);
@@ -789,6 +804,9 @@
 +
 +    m_harvest_only = params.get("harvest_only", false);
 +    m_scan_teams = params.get("scan_teams", false);
++    // 待回岗干员可能已休满离宿，禁止用全宿舍重排洗掉这批待办。
++    m_skip_dorm_refill = params.get("skip_dorm_refill", false);
++    if (m_skip_dorm_refill) LogInfo << "待回岗保护：跳过全宿舍清空重排";
 +    m_scheduled_shift_mode = params.get("scheduled_shift_mode", std::string {});
 +    m_scheduled_shift_params = params;
 +    m_scheduled_shift_params["mode"] = m_scheduled_shift_mode;
@@ -859,7 +877,7 @@
      // 仅常规模式支持菲亚梅塔配对；关闭时不把前置宿舍步骤纳入子任务序列。
 --- a/src/MaaCore/Task/Interface/InfrastTask.h
 +++ b/src/MaaCore/Task/Interface/InfrastTask.h
-@@ -43,6 +43,13 @@
+@@ -43,6 +43,15 @@
  
  private:
      bool parse_and_set_custom_config(const std::filesystem::path& path, int index);
@@ -868,12 +886,14 @@
 +    void finish_regular_harvest();
 +    void fill_regular_dorm_slots();
 +    bool run_regular_fiammetta_swap();
++    // 独立回岗不重新进入菲亚配对流程。
++    bool run_regular_fiammetta_reapply(bool ready);
 +    // 独立只读扫描，不换班、不消耗无人机。
 +    bool scan_drone_products();
  
      std::shared_ptr<ProcessTask> m_infrast_begin_task_ptr = nullptr;
      std::shared_ptr<ProcessTask> m_queue_rotation_task = nullptr;
-@@ -62,5 +69,12 @@
+@@ -62,5 +69,14 @@
      std::shared_ptr<InfrastAssistantChangeTask> m_assistant_change_task_ptr = nullptr;
      std::shared_ptr<ReplenishOriginiumShardTaskPlugin> m_replenish_task_ptr = nullptr;
      std::shared_ptr<infrast::TaskData> m_task_data;
@@ -881,6 +901,8 @@
 +    bool m_harvest_only = false;
 +    // 更新数据 · 队伍识别模式：进入基建扫描各房间预设队列与宿舍空位
 +    bool m_scan_teams = false;
++    // 收菜或菲亚任务存在待回岗目标时禁用宿舍补位。
++    bool m_skip_dorm_refill = false;
 +    // 定期除草 · 定时换班模式（"shift_out" / "shift_back"）与下发参数
 +    std::string m_scheduled_shift_mode;
 +    json::value m_scheduled_shift_params;

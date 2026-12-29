@@ -2,6 +2,8 @@ package com.aliothmoon.maameow.extension.regular
 
 import com.alibaba.fastjson2.JSONObject
 import com.aliothmoon.maameow.data.model.InfrastConfig
+import com.aliothmoon.maameow.data.model.LogItem
+import com.aliothmoon.maameow.data.model.LogLevel
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
 import com.aliothmoon.maameow.domain.service.MaaSessionLogger
 import io.mockk.Called
@@ -11,6 +13,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import com.aliothmoon.maameow.utils.JsonUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,7 +33,7 @@ class RegularInfrastCallbackHandlerTest {
         val unreadable = mockk<JSONObject>()
         val session = RegularCallbackRouter.Session("ordinary", false, InfrastConfig())
         for (what in listOf("RegularInfrastShiftResult", "RegularFiammettaSwapResult",
-            "RegularClueReciprocityDone", "RegularSecondaryShiftDone")) {
+            "RegularClueReciprocityDone", "RegularSecondaryShiftDone", "RegularFiammettaReapplyResult")) {
             handler.handle(what, unreadable, session)
         }
         verify { listOf(store, repo, unreadable) wasNot Called }
@@ -96,6 +101,78 @@ class RegularInfrastCallbackHandlerTest {
         coEvery { store.upsertItems(any()) } coAnswers {
             firstArg<List<RegularCountdownItem>>().groupBy { it.actionType }.forEach { (action, items) -> shiftItems[action] = items }
         }
+    }
+
+    private val paired = PendingFiammettaReapply("德克萨斯", "贸易站#3", "贸易站3", 2, 1)
+    private val fiammettaSession = RegularCallbackRouter.Session("regular", true,
+        InfrastConfig(regularFiammettaEnabled = true, regularFiammettaTarget1 = "德克萨斯", regularFiammettaTarget2 = "海沫"))
+
+    /** 仓库与倒计时只模拟内存状态写入，序列化使用真实快照协议。 */
+    private fun arrangeFiammettaState(pending: PendingFiammettaReapply? = paired) {
+        arrangeShiftState()
+        shiftSnapshot = shiftSnapshot.copy(pendingFiammettaReapply = pending,
+            fiammettaNextIndex = if (pending == null) 0 else 1, fiammettaRecoverAtMs = now + 3_600_000L)
+        every { repo.updatePendingFiammettaReapply(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(pendingFiammettaReapply = firstArg())
+        }
+        every { repo.updateFiammettaNextIndex(any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(fiammettaNextIndex = firstArg())
+        }
+        every { repo.updateFiammettaStatus(any(), any(), "regular") } answers {
+            shiftSnapshot = shiftSnapshot.copy(fiammettaRecoverAtMs = firstArg(), fiammettaDeferred = secondArg())
+        }
+    }
+
+    /** 配对失败落盘完整回岗协议，重复回调不再推进游标或重置重试次数。 */
+    @Test fun pairedButNotReappliedPersistsIndependentRecovery() = runTest {
+        arrangeFiammettaState(null)
+        val details = JSONObject.of("status", "reapply_failed", "target_operator", paired.targetOperator,
+            "room_key", paired.roomKey, "display_name", paired.displayName, "primary_queue", 2,
+            "protect_queue", 1, "fiammetta_rest_seconds", 1200)
+        repeat(2) { handler.handle("RegularFiammettaSwapResult", details, fiammettaSession) }
+        assertEquals(paired, shiftSnapshot.pendingFiammettaReapply)
+        assertEquals(1, shiftSnapshot.fiammettaNextIndex)
+        assertEquals(now + 1_200_000L, shiftSnapshot.fiammettaRecoverAtMs)
+        assertEquals(shiftSnapshot, JsonUtils.common.decodeFromString<InfrastTeamSnapshot>(JsonUtils.common.encodeToString(shiftSnapshot)))
+        assertTrue(shiftItems.getValue("FIAMMETTA_SWAP").isEmpty())
+        val retry = shiftItems.getValue("FIAMMETTA_REAPPLY").single()
+        assertEquals("INFRAST_FIAMMETTA_REAPPLY", retry.id)
+        assertEquals(now + 120_000L, retry.triggerAtMs)
+        assertEquals("regular", retry.profileId)
+        verify(exactly = 1) { repo.updateFiammettaNextIndex(1, "regular") }
+    }
+
+    /** 只接受同房间结果；回岗成功清待办并按剩余真实冷却预约下一名。 */
+    @Test fun reappliedTargetClearsPendingAndRestoresSwap() = runTest {
+        arrangeFiammettaState()
+        handler.handle("RegularFiammettaReapplyResult", JSONObject.of("ok", true, "room_key", "会客室#1"), fiammettaSession)
+        assertEquals(paired, shiftSnapshot.pendingFiammettaReapply)
+        repeat(2) { handler.handle("RegularFiammettaReapplyResult", JSONObject.of("ok", true, "room_key", paired.roomKey), fiammettaSession) }
+        assertEquals(null, shiftSnapshot.pendingFiammettaReapply)
+        assertTrue(shiftItems.getValue("FIAMMETTA_REAPPLY").isEmpty())
+        val next = shiftItems.getValue("FIAMMETTA_SWAP").single()
+        assertEquals(now + 3_600_000L + RegularWaitPolicy.BUFFER_MS, next.triggerAtMs)
+        assertTrue(next.label.contains("海沫"))
+        verify(exactly = 0) { repo.updateFiammettaNextIndex(any(), any()) }
+    }
+
+    /** 三次独立回岗失败后封顶，清待办并明确警告，不重复消耗配对。 */
+    @Test fun reapplyFailuresStopAfterThreeAttempts() = runTest {
+        arrangeFiammettaState()
+        for (attempt in 1..3) {
+            handler.handle("RegularFiammettaReapplyResult", JSONObject.of("ok", false, "room_key", paired.roomKey), fiammettaSession)
+            if (attempt < 3) {
+                assertEquals(attempt + 1, shiftSnapshot.pendingFiammettaReapply?.attempts)
+                assertEquals(now + 300_000L, shiftItems.getValue("FIAMMETTA_REAPPLY").single().triggerAtMs)
+                assertTrue(shiftItems["FIAMMETTA_SWAP"].isNullOrEmpty())
+            }
+            now += 300_000L
+        }
+        assertEquals(null, shiftSnapshot.pendingFiammettaReapply)
+        assertTrue(shiftItems.getValue("FIAMMETTA_REAPPLY").isEmpty())
+        assertEquals(1, shiftItems.getValue("FIAMMETTA_SWAP").size)
+        verify { logger.append(match<LogItem> { it.level == LogLevel.WARNING && it.content.contains("3 次上限") }) }
+        verify(exactly = 0) { repo.updateFiammettaNextIndex(any(), any()) }
     }
 
     /** 部分成功与候选成功都只迁移已确认房间；扫描失败时生成重扫而不是丢待办。 */

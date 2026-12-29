@@ -30,10 +30,12 @@ object RegularInfrastSchedule {
         val snap = repo.snapshotOf(profileId)
         val now = System.currentTimeMillis()
         val toUpsert = periodicItems(cfg, now).toMutableList()
-        if (!RegularInfrastShiftPlanner.hasValidPrimaryTeams(
+        if (snap.pendingFiammettaReapply == null && !RegularInfrastShiftPlanner.hasValidPrimaryTeams(
                 snap.rooms, snap.selections, requireSecondary = cfg.regularShiftEnabled)) return null
         if (cfg.regularShiftEnabled) toUpsert += buildPrimaryItems(context, cfg, snap, store, now, profileId.orEmpty())
         armFiammettaFallbackIfEnabled(cfg, snap, profileId, now)?.let { toUpsert += it }
+        if (snap.pendingFiammettaReapply != null) store.replaceModuleActionItems(
+            RegularCountdownModule.INFRAST, "FIAMMETTA_SWAP", emptyList(), profileId.orEmpty())
         armClueExchangeIfEnabled(context, cfg, now)?.let { toUpsert += it }
         if (cfg.regularSecondaryShiftEnabled && collectSecondaryShiftRooms(snap.rooms, snap.selections).isNotEmpty()) {
             toUpsert += buildSecondaryShiftItems(cfg, now)
@@ -122,6 +124,8 @@ object RegularInfrastSchedule {
         now: Long,
     ): RegularCountdownItem? {
         if (!cfg.regularFiammettaEnabled) return null
+        // 重启丢失倒计时时先恢复回岗；已有回岗条目的时间戳仍由入口保留。
+        if (snap.pendingFiammettaReapply != null) return RegularFiammettaPlanner.buildReapplyItem(now)
         val operBoxRepo = org.koin.core.context.GlobalContext.getOrNull()
             ?.getOrNull<com.aliothmoon.maameow.data.repository.OperBoxRepository>() ?: return null
         operBoxRepo.isLoaded.first { it }

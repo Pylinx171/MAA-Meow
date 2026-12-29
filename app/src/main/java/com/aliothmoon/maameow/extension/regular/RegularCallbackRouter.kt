@@ -173,6 +173,7 @@ class RegularCallbackRouter(
     private companion object {
         val EVENTS = setOf("ClueReciprocitySent", "ProductOfFacility", "RegularHarvestQueueRotated",
             "RegularRecruitCountdowns", "RegularInfrastHarvestDone", "RegularInfrastTeamsScanned",
-            "RegularInfrastShiftResult", "RegularFiammettaSwapResult", "RegularClueReciprocityDone", "RegularSecondaryShiftDone")
+            "RegularInfrastShiftResult", "RegularFiammettaSwapResult", "RegularFiammettaReapplyResult",
+            "RegularClueReciprocityDone", "RegularSecondaryShiftDone")
     }
 }

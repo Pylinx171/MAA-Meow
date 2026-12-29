@@ -34,6 +34,17 @@ data class InfrastRoomSelection(
     val secondaryQueueIndex: Int = 0,
 )
 
+/** 已消耗菲亚配对但尚未确认回岗的目标；独立重试，禁止再次配对。 */
+@Serializable
+data class PendingFiammettaReapply(
+    val targetOperator: String,
+    val roomKey: String,
+    val displayName: String,
+    val primaryQueue: Int,
+    val protectQueue: Int = 0,
+    val attempts: Int = 1,
+)
+
 /** 单个 Profile 下的基建队伍与宿舍空位识别快照。 */
 @Serializable
 data class InfrastTeamSnapshot(
@@ -50,6 +61,7 @@ data class InfrastTeamSnapshot(
     val fiammettaNextIndex: Int = 0,
     val fiammettaRecoverAtMs: Long = 0L,
     val fiammettaDeferred: Boolean = false,
+    val pendingFiammettaReapply: PendingFiammettaReapply? = null,
     val syncTimeMillis: Long = 0L,
 ) {
     val hasSynced: Boolean get() = syncTimeMillis > 0L
@@ -120,6 +132,7 @@ class InfrastTeamRepository(
                 fiammettaNextIndex = prev.fiammettaNextIndex,
                 fiammettaRecoverAtMs = prev.fiammettaRecoverAtMs,
                 fiammettaDeferred = prev.fiammettaDeferred,
+                pendingFiammettaReapply = prev.pendingFiammettaReapply,
                 syncTimeMillis = System.currentTimeMillis(),
             )
         }
@@ -214,6 +227,12 @@ class InfrastTeamRepository(
         val transform: (InfrastTeamSnapshot) -> InfrastTeamSnapshot = { prev ->
             prev.copy(fiammettaRecoverAtMs = recoverAtMs, fiammettaDeferred = deferred)
         }
+        if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
+    }
+
+    /** 按档案保存或清除待回岗目标，沿用分片持久化以跨重启恢复。 */
+    fun updatePendingFiammettaReapply(pending: PendingFiammettaReapply?, profileId: String? = null) {
+        val transform: (InfrastTeamSnapshot) -> InfrastTeamSnapshot = { it.copy(pendingFiammettaReapply = pending) }
         if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
     }
 

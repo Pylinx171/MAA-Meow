@@ -212,6 +212,12 @@ object RegularFiammettaPlanner {
         }
     }
 
+    /** 配对已完成后的独立回岗倒计时；不受下一名目标或菲亚冷却影响。 */
+    fun buildReapplyItem(nowMs: Long, delayMs: Long = 120_000L): RegularCountdownItem =
+        RegularCountdownItem("INFRAST_FIAMMETTA_REAPPLY", RegularCountdownModule.INFRAST, 99,
+            triggerAtMs = nowMs + delayMs, recordedAtMs = nowMs,
+            actionType = "FIAMMETTA_REAPPLY", label = "菲亚目标待回岗")
+
     /** 构建写入 [RegularCountdownStore] 的菲亚换心情倒计时条目。 */
     fun buildCountdownItem(triggerAtMs: Long, nowMs: Long, targetName: String): RegularCountdownItem =
         RegularCountdownItem(
