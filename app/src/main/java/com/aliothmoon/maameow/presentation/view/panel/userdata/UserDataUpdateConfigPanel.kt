@@ -28,6 +28,8 @@ import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.UserDataUpdateConfig
 import com.aliothmoon.maameow.data.repository.DepotRepository
 import com.aliothmoon.maameow.data.repository.OperBoxRepository
+import com.aliothmoon.maameow.extension.assets.GachaAssetsSnapshot
+import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
 import com.aliothmoon.maameow.domain.models.UserDataUpdateTriggerInterval
 import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
@@ -44,16 +46,23 @@ fun UserDataUpdateConfigPanel(
     depotRepository: DepotRepository = koinInject(),
     operBoxRepository: OperBoxRepository = koinInject(),
     infrastTeamRepository: InfrastTeamRepository = koinInject(),
+    gachaAssetsStore: GachaAssetsStore = koinInject(),
 ) {
     val depotSnap by depotRepository.snapshot.collectAsStateWithLifecycle()
     val operSnap by operBoxRepository.snapshot.collectAsStateWithLifecycle()
     val allInfrastSnaps by infrastTeamRepository.allSnapshots.collectAsStateWithLifecycle()
+    val allAssetsSnaps by gachaAssetsStore.allSnapshots.collectAsStateWithLifecycle()
     val activeChainState = LocalTaskChainState.current
     val activeProfileId = activeChainState?.profileId?.collectAsStateWithLifecycle()?.value
     val infrastSnap = if (activeProfileId != null) {
         allInfrastSnaps[activeProfileId] ?: com.aliothmoon.maameow.extension.regular.InfrastTeamSnapshot()
     } else {
         infrastTeamRepository.snapshot.collectAsStateWithLifecycle().value
+    }
+    val assetsSnap = if (activeProfileId != null) {
+        allAssetsSnaps[activeProfileId] ?: GachaAssetsSnapshot()
+    } else {
+        gachaAssetsStore.snapshot.collectAsStateWithLifecycle().value
     }
 
     val neverSynced = stringResource(R.string.panel_toolbox_never_synced)
@@ -81,6 +90,17 @@ fun UserDataUpdateConfigPanel(
             infrastSnap.dormCapacity,
             infrastSnap.rooms.size,
         )
+    } else {
+        neverSynced
+    }
+
+    val monthlySyncText = if (assetsSnap.monthlyCardUpdatedAtMs > 0L) {
+        stringResource(R.string.panel_toolbox_last_sync, formatToolboxSyncTime(assetsSnap.monthlyCardUpdatedAtMs))
+    } else {
+        neverSynced
+    }
+    val idPackSyncText = if (assetsSnap.idInfoPackUpdatedAtMs > 0L) {
+        stringResource(R.string.panel_toolbox_last_sync, formatToolboxSyncTime(assetsSnap.idInfoPackUpdatedAtMs))
     } else {
         neverSynced
     }
@@ -121,6 +141,24 @@ fun UserDataUpdateConfigPanel(
             onCheckedChange = { onConfigChange(config.copy(updateInfrastTeams = it)) },
             label = stringResource(R.string.panel_userdata_update_infrast_teams),
             subtitle = infrastSyncText,
+            inlineSubtitle = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        CheckBoxWithLabel(
+            checked = config.updateMonthlyCard,
+            onCheckedChange = { onConfigChange(config.copy(updateMonthlyCard = it)) },
+            label = stringResource(R.string.panel_userdata_update_monthly_card),
+            subtitle = monthlySyncText,
+            inlineSubtitle = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        CheckBoxWithLabel(
+            checked = config.updateIdInfoPack,
+            onCheckedChange = { onConfigChange(config.copy(updateIdInfoPack = it)) },
+            label = stringResource(R.string.panel_userdata_update_id_info_pack),
+            subtitle = idPackSyncText,
             inlineSubtitle = true,
             modifier = Modifier.fillMaxWidth(),
         )

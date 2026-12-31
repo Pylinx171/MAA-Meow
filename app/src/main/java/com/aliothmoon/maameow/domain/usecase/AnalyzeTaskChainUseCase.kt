@@ -44,6 +44,7 @@ class AnalyzeTaskChainUseCase(
     private val vfs: MaaVfs,
     private val awaitHotUpdate: suspend (clientType: String) -> Unit = {},
     private val infrastTeamRepository: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository? = null,
+    private val gachaAssetsStore: com.aliothmoon.maameow.extension.assets.GachaAssetsStore? = null,
 ) {
     /**
      * 先等 depot/operBox 分片装载；config 的 toTaskParams 仍是非 suspend
@@ -60,6 +61,7 @@ class AnalyzeTaskChainUseCase(
         depotRepository.isLoaded.first { it }
         operBoxRepository.isLoaded.first { it }
         infrastTeamRepository?.isLoaded?.first { it }
+        gachaAssetsStore?.isLoaded?.first { it }
 
         // 链级前提看 chainNodes，本轮实际下发的任务看 runNodes
         val chainNodes = chain.filter { it.enabled }.sortedBy { it.order }
@@ -123,6 +125,7 @@ class AnalyzeTaskChainUseCase(
                 vfs = vfs,
                 profileId = runProfileId,
                 infrastTeamRepository = infrastTeamRepository,
+                gachaAssetsStore = gachaAssetsStore,
             )
             val expandedNode = pageTaskParams(ctx).mapIndexed { index, task ->
                 task.copy(slot = TaskSlot(node.id, index))

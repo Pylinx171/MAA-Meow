@@ -21,6 +21,7 @@ import com.aliothmoon.maameow.domain.service.FrameSnapshotter
 import com.aliothmoon.maameow.extension.assets.GachaAssetsStore
 import com.aliothmoon.maameow.extension.assets.DepotTicketOcr
 import com.aliothmoon.maameow.extension.assets.parseDepotExactCurrency
+import com.aliothmoon.maameow.extension.assets.parseMallPackCountdown
 import kotlinx.coroutines.*
 import timber.log.Timber
 
@@ -198,6 +199,14 @@ class MaaCallbackDispatcher(
                     gachaAssetsStore.updateTicketsFromOcr(ocrProfileId, result.singleTicket, result.tenTicket)
                     Timber.i("仓库票券识别完成 single=%d ten=%d", result.singleTicket, result.tenTicket)
                 }.onFailure { Timber.w(it, "仓库票券识别失败") }
+            }
+        }
+        if (details?.getString("what") == "MallPackCountdown") {
+            val ocrProfileId = TaskChainState.executionState?.profileId?.value
+            parseMallPackCountdown(details.getJSONObject("details"))?.let { result ->
+                gachaAssetsStore?.updatePackCountdownsFromScan(ocrProfileId, result)
+                Timber.i("组合包倒计时识别：月卡=%s，ID礼包=%s(已领=%s)",
+                    result.monthlyCardDays, result.idInfoPackDays, result.idInfoPackClaimed)
             }
         }
         details?.let { subTaskHandler.onSubTaskExtraInfo(it) }

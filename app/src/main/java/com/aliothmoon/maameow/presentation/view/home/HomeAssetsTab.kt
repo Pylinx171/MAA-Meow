@@ -60,12 +60,23 @@ fun HomeAssetsTab(
     val inputFocusManager = LocalInputFocusManager.current
     val counts = resolveEffectiveCounts(snap, depot)
     var editing by remember(profileId) { mutableStateOf(false) }
+    var editingPacks by remember(profileId) { mutableStateOf(false) }
     var expanded by remember(profileId) { mutableStateOf(false) }
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Text(
+                text = stringResource(R.string.home_assets_disclaimer),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        item {
+            PackCountdownCard(snap = snap, onEdit = { editingPacks = true })
+        }
         item {
             GachaBudgetCard(counts, snap, expanded, onEdit = { editing = true },
                 onToggleExpand = {
@@ -80,6 +91,12 @@ fun HomeAssetsTab(
         GachaInventoryDialog(counts, onDismiss = { editing = false }) { values ->
             store.updateManualCounts(profileId, values[0], values[1], values[3], values[2])
             editing = false
+        }
+    }
+    if (editingPacks) {
+        PackCountdownDialog(snap, onDismiss = { editingPacks = false }) { monthly, idPack, claimed ->
+            store.updatePackCountdownsManual(profileId, monthly, idPack, claimed)
+            editingPacks = false
         }
     }
 }

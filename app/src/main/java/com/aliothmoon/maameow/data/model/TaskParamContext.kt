@@ -35,6 +35,8 @@ class TaskParamContext(
     val profileId: String? = null,
     /** 基建队伍与宿舍空位仓库（用于更新数据 · 队伍识别到期校验） */
     val infrastTeamRepository: com.aliothmoon.maameow.extension.regular.InfrastTeamRepository? = null,
+    /** 攒抽资产与组合包倒计时仓库（用于更新数据 · 月卡/ID 礼包到期校验） */
+    val gachaAssetsStore: com.aliothmoon.maameow.extension.assets.GachaAssetsStore? = null,
 ) {
     private val _fallbacks = mutableMapOf<Int, TaskFallbackChain>()
 

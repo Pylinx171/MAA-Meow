@@ -1425,3 +1425,74 @@
      details["data"] = data_obj.to_string();
 
      callback(AsstMsg::SubTaskExtraInfo, info);
+
+diff --git a/src/MaaCore/Task/Interface/MallTask.cpp b/src/MaaCore/Task/Interface/MallTask.cpp
+index 4197100..8d0c50c 100644
+--- a/src/MaaCore/Task/Interface/MallTask.cpp
++++ b/src/MaaCore/Task/Interface/MallTask.cpp
+@@ -1,5 +1,6 @@
+ #include "MallTask.h"
+ 
++#include "Task/Infrast/Pylinx/MallPackScanTask.h"
+ #include "Task/Miscellaneous/CreditFightTask.h"
+ #include "Task/Miscellaneous/CreditShoppingTask.h"
+ #include "Task/Miscellaneous/ScreenshotTaskPlugin.h"
+@@ -14,7 +15,8 @@ asst::MallTask::MallTask(const AsstCallback& callback, Assistant* inst) :
+     m_mall_task_ptr(std::make_shared<ProcessTask>(callback, inst, TaskType)),
+     m_shopping_first_task_ptr(std::make_shared<CreditShoppingTask>(callback, inst, TaskType)),
+     m_shopping_task_ptr(std::make_shared<CreditShoppingTask>(callback, inst, TaskType)),
+-    m_shopping_force_task_ptr(std::make_shared<CreditShoppingTask>(callback, inst, TaskType))
++    m_shopping_force_task_ptr(std::make_shared<CreditShoppingTask>(callback, inst, TaskType)),
++    m_pack_scan_task_ptr(std::make_shared<pylinx::MallPackScanTask>(callback, inst, TaskType))
+ {
+     LogTraceFunction;
+ 
+@@ -25,6 +27,7 @@ asst::MallTask::MallTask(const AsstCallback& callback, Assistant* inst) :
+     m_shopping_first_task_ptr->set_enable(false).set_retry_times(1);
+     m_shopping_task_ptr->set_enable(false).set_retry_times(1);
+     m_shopping_force_task_ptr->set_enable(false).set_retry_times(1);
++    m_pack_scan_task_ptr->set_enable(false);
+ 
+     m_subtasks.emplace_back(m_visit_task_ptr)->set_ignore_error(true);
+     m_subtasks.emplace_back(m_credit_fight_task_ptr)->set_ignore_error(true);
+@@ -32,6 +35,7 @@ asst::MallTask::MallTask(const AsstCallback& callback, Assistant* inst) :
+     m_subtasks.emplace_back(m_shopping_first_task_ptr)->set_ignore_error(true);
+     m_subtasks.emplace_back(m_shopping_task_ptr)->set_ignore_error(true);
+     m_subtasks.emplace_back(m_shopping_force_task_ptr)->set_ignore_error(true);
++    m_subtasks.emplace_back(m_pack_scan_task_ptr)->set_ignore_error(true);
+ }
+ 
+ bool asst::MallTask::set_params(const json::value& params)
+@@ -126,5 +130,10 @@ bool asst::MallTask::set_params(const json::value& params)
+     }
+     // ————————————————————————————————————————————————————————————————
+ 
++    bool scan_monthly_card = params.get("scan_monthly_card", false);
++    bool scan_id_info_pack = params.get("scan_id_info_pack", false);
++    m_pack_scan_task_ptr->set_scan_options(scan_monthly_card, scan_id_info_pack);
++    m_pack_scan_task_ptr->set_enable(scan_monthly_card || scan_id_info_pack);
++
+     return true;
+ }
+diff --git a/src/MaaCore/Task/Interface/MallTask.h b/src/MaaCore/Task/Interface/MallTask.h
+index 824f782..9b9adef 100644
+--- a/src/MaaCore/Task/Interface/MallTask.h
++++ b/src/MaaCore/Task/Interface/MallTask.h
+@@ -6,6 +6,10 @@ namespace asst
+ class ProcessTask;
+ class CreditFightTask;
+ class CreditShoppingTask;
++namespace pylinx
++{
++class MallPackScanTask;
++}
+ 
+ class MallTask final : public InterfaceTask
+ {
+@@ -24,5 +28,6 @@ private:
+     std::shared_ptr<CreditShoppingTask> m_shopping_first_task_ptr = nullptr;
+     std::shared_ptr<CreditShoppingTask> m_shopping_task_ptr = nullptr;
+     std::shared_ptr<CreditShoppingTask> m_shopping_force_task_ptr = nullptr;
++    std::shared_ptr<pylinx::MallPackScanTask> m_pack_scan_task_ptr = nullptr;
+ };
+ }

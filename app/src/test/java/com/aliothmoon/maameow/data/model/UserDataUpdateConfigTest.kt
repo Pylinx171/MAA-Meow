@@ -105,4 +105,18 @@ class UserDataUpdateConfigTest {
             .toTaskParams(context)
         assertTrue(context.sideTasks.isEmpty())
     }
+
+    @Test
+    fun packCountdowns_selectedItemsEmitSingleMallScanTask() {
+        val result = UserDataUpdateConfig(
+            updateOperBox = false,
+            updateDepot = false,
+            updateMonthlyCard = true,
+            updateIdInfoPack = false,
+        ).toTaskParams(ctx())
+        assertEquals(listOf(MaaTaskType.MALL), result.map { it.type })
+        assertTrue(result[0].params.contains("\"scan_monthly_card\":true"))
+        assertTrue(result[0].params.contains("\"scan_id_info_pack\":false"))
+        assertTrue(result[0].params.contains("\"shopping\":false"))
+    }
 }

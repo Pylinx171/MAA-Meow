@@ -10,18 +10,21 @@ import com.aliothmoon.maameow.maa.task.MaaTaskType
 import com.aliothmoon.maameow.utils.i18n.uiTextOf
 import kotlinx.serialization.Serializable
 
-/** 更新数据：按间隔展开为 0~3 个识别任务（干员 / 仓库 / 基建队伍）。 */
+/** 更新数据：按间隔展开为 0~4 个识别任务（干员 / 仓库 / 基建队伍 / 组合包倒计时）。 */
 @Serializable
 data class UserDataUpdateConfig(
     val updateOperBox: Boolean = true,
     val updateDepot: Boolean = true,
     val updateInfrastTeams: Boolean = false,
+    val updateMonthlyCard: Boolean = false,
+    val updateIdInfoPack: Boolean = false,
     val triggerInterval: UserDataUpdateTriggerInterval = UserDataUpdateTriggerInterval.EVERY_TIME,
 ) : TaskParamProvider {
 
     /** 按所选数据类型和更新周期生成真实更新任务，避免重复采集。 */
     override fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
-        if (!updateOperBox && !updateDepot && !updateInfrastTeams) {
+        if (!updateOperBox && !updateDepot && !updateInfrastTeams &&
+            !updateMonthlyCard && !updateIdInfoPack) {
             return emptyList()
         }
 
@@ -45,7 +48,20 @@ data class UserDataUpdateConfig(
             yjToday = yjToday,
             yjZone = yjZone,
         )
-        if (!operDue && !depotDue && !infrastTeamsDue) {
+        val assetsSnap = ctx.gachaAssetsStore?.snapshotOf(ctx.profileId)
+        val monthlyCardDue = updateMonthlyCard && isUserDataUpdateDue(
+            lastSyncMillis = assetsSnap?.monthlyCardUpdatedAtMs ?: 0L,
+            interval = triggerInterval,
+            yjToday = yjToday,
+            yjZone = yjZone,
+        )
+        val idInfoPackDue = updateIdInfoPack && isUserDataUpdateDue(
+            lastSyncMillis = assetsSnap?.idInfoPackUpdatedAtMs ?: 0L,
+            interval = triggerInterval,
+            yjToday = yjToday,
+            yjZone = yjZone,
+        )
+        if (!operDue && !depotDue && !infrastTeamsDue && !monthlyCardDue && !idInfoPackDue) {
             return emptyList()
         }
 
@@ -79,6 +95,17 @@ data class UserDataUpdateConfig(
                         R.string.runlog_task_with_detail,
                         ctx.node.name,
                         uiTextOf(R.string.panel_userdata_update_infrast_teams),
+                    ),
+                )
+            )
+            if (monthlyCardDue || idInfoPackDue) add(
+                MaaTaskParams(
+                    MaaTaskType.MALL,
+                    """{"visit_friends":false,"shopping":false,"credit_fight":false,"scan_monthly_card":$monthlyCardDue,"scan_id_info_pack":$idInfoPackDue}""",
+                    logName = uiTextOf(
+                        R.string.runlog_task_with_detail,
+                        ctx.node.name,
+                        uiTextOf(R.string.panel_userdata_update_pack_countdown),
                     ),
                 )
             )

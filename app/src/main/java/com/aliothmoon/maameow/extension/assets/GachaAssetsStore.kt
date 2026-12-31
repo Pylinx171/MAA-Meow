@@ -30,6 +30,11 @@ data class GachaAssetsSnapshot(
     val ocrSingleTicket: Int? = null,
     val ocrTenTicket: Int? = null,
     val ticketsUpdatedAtMs: Long = 0L,
+    val monthlyCardDays: Int? = null,
+    val monthlyCardUpdatedAtMs: Long = 0L,
+    val idInfoPackDays: Int? = null,
+    val idInfoPackClaimed: Boolean = false,
+    val idInfoPackUpdatedAtMs: Long = 0L,
 )
 
 /** 按票券来源优先级合并后，供本地估算和网页注入使用的库存。 */
@@ -97,6 +102,17 @@ class GachaAssetsStore(store: DataStore<Preferences>, taskChainState: TaskChainS
         serializer = GachaAssetsSnapshot.serializer(), empty = ::GachaAssetsSnapshot,
     )
 
+    val isLoaded get() = shards.isLoaded
+
+    val allSnapshots get() = shards.all
+
+    val snapshot get() = shards.snapshot
+
+    /** 读取指定配置档的资产快照；未指定时回退当前活跃档。 */
+    fun snapshotOf(profileId: String?): GachaAssetsSnapshot =
+        if (profileId.isNullOrEmpty()) snapshot.value
+        else shards.all.value[profileId] ?: GachaAssetsSnapshot()
+
     fun snapshotsFor(profileId: String) = shards.all.map { it[profileId] ?: GachaAssetsSnapshot() }
 
     fun start() = shards.start()
@@ -126,6 +142,39 @@ class GachaAssetsStore(store: DataStore<Preferences>, taskChainState: TaskChainS
         val now = System.currentTimeMillis()
         updateOcr(profileId) { it.copy(ocrSingleTicket = singleTicket, ocrTenTicket = tenTicket,
             ticketsUpdatedAtMs = now) }
+    }
+
+    /** 采购中心组合包扫描回写；仅覆写本次勾选并扫描到的项，未扫项保持原值。 */
+    fun updatePackCountdownsFromScan(profileId: String?, result: MallPackCountdownResult) {
+        val now = System.currentTimeMillis()
+        updateOcr(profileId) { snap ->
+            snap.copy(
+                monthlyCardDays = result.monthlyCardDays ?: snap.monthlyCardDays,
+                monthlyCardUpdatedAtMs = if (result.monthlyCardDays != null) now else snap.monthlyCardUpdatedAtMs,
+                idInfoPackDays = result.idInfoPackDays ?: snap.idInfoPackDays,
+                idInfoPackClaimed = result.idInfoPackClaimed ?: snap.idInfoPackClaimed,
+                idInfoPackUpdatedAtMs = if (result.idInfoPackDays != null) now else snap.idInfoPackUpdatedAtMs,
+            )
+        }
+    }
+
+    /** 首页手动补录或修正月卡与 ID 信息更新礼包倒计时。 */
+    fun updatePackCountdownsManual(
+        profileId: String?,
+        monthlyCardDays: Int?,
+        idInfoPackDays: Int?,
+        idInfoPackClaimed: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        update(profileId) { snap ->
+            snap.copy(
+                monthlyCardDays = monthlyCardDays,
+                monthlyCardUpdatedAtMs = if (monthlyCardDays != null) now else 0L,
+                idInfoPackDays = idInfoPackDays,
+                idInfoPackClaimed = idInfoPackClaimed,
+                idInfoPackUpdatedAtMs = if (idInfoPackDays != null) now else 0L,
+            )
+        }
     }
 
     /** 网页暂无摘要时保留旧值，避免加载过程中的空 DOM 清空卡片。 */

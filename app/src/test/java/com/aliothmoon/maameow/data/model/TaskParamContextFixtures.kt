@@ -37,6 +37,7 @@ fun testTaskParamContext(
     operBoxUseYituliuApi: Boolean = false,
     vfs: MaaVfs = LocalDiskVfs,
     profileId: String? = null,
+    gachaAssetsStore: com.aliothmoon.maameow.extension.assets.GachaAssetsStore? = null,
 ): TaskParamContext = TaskParamContext(
     clientType = clientType,
     chainAllowsCreditFight = chainAllowsCreditFight,
@@ -52,6 +53,7 @@ fun testTaskParamContext(
     operBoxUseYituliuApi = operBoxUseYituliuApi,
     vfs = vfs,
     profileId = profileId,
+    gachaAssetsStore = gachaAssetsStore,
 )
 
 /** 最小节点；config 仅占位，展开逻辑以 toTaskParams 的 receiver 为准。 */
