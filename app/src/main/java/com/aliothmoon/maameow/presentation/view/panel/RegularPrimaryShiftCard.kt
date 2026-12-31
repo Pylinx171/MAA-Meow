@@ -12,6 +12,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aliothmoon.maameow.R
 import com.aliothmoon.maameow.data.model.InfrastConfig
+import com.aliothmoon.maameow.data.resource.ResourceDataManager
 import com.aliothmoon.maameow.extension.regular.InfrastRoomSelection
 import com.aliothmoon.maameow.extension.regular.InfrastRoomTeams
 import com.aliothmoon.maameow.extension.regular.InfrastTeamRepository
@@ -29,6 +33,7 @@ import com.aliothmoon.maameow.extension.regular.RegularCountdownItem
 import com.aliothmoon.maameow.extension.regular.RegularCountdownStore
 import com.aliothmoon.maameow.extension.regular.RegularInfrastShiftPlanner
 import com.aliothmoon.maameow.presentation.components.CheckBoxWithLabel
+import org.koin.compose.koinInject
 
 /** 主力一队换班、候选队提示与预设队列选择；配置修改始终写入捕获的档案。 */
 @Composable
@@ -44,6 +49,13 @@ internal fun RegularPrimaryShiftCard(
     onDormFull: () -> Unit,
     onConfigChange: (InfrastConfig) -> Unit,
 ) {
+    val resourceDataManager: ResourceDataManager = koinInject()
+    val knownOperators by resourceDataManager.operators.collectAsState()
+    LaunchedEffect(teamSnap.syncTimeMillis, knownOperators.size, profileId) {
+        if (teamSnap.rooms.isNotEmpty() && knownOperators.isNotEmpty()) {
+            teamRepository.sanitizeStoredOperators(knownOperators.values.map { it.name }, profileId)
+        }
+    }
     val partition = remember(teamSnap) {
         RegularInfrastShiftPlanner.partitionPrimaryAndCandidateRooms(
             teamSnap.rooms, teamSnap.selections, teamSnap.selectionOrder, teamSnap.dormCapacity,

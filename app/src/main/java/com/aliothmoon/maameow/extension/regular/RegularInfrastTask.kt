@@ -22,6 +22,9 @@ import java.time.format.DateTimeFormatter
 class RegularInfrastTask(private val config: InfrastConfig) {
     /** 下发定期除草基建参数；未开启任何可执行子动作时返回空。 */
     fun toTaskParams(ctx: TaskParamContext): List<MaaTaskParams> {
+        val knownOps = runCatching { ctx.resourceDataManager.operators.value.values.map { it.name } }
+            .getOrDefault(emptyList())
+        if (knownOps.isNotEmpty()) ctx.infrastTeamRepository?.sanitizeStoredOperators(knownOps, ctx.profileId)
         val trigger = org.koin.core.context.GlobalContext.getOrNull()
             ?.getOrNull<RegularCountdownStore>()?.activeInfrastTrigger
         if (trigger?.module == RegularCountdownModule.INFRAST &&

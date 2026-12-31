@@ -71,28 +71,33 @@ std::string normalize_operator_name(std::string text)
     return text;
 }
 
-// 统计 UTF-8 中文字符数（首字节 >= 0xE4）。
-int count_cjk_chars(const std::string& text)
+// 提取 UTF-8 字符串前 target_count 个汉字（3 字节且首字节 0xE4..0xEF）；不足返回空串。
+std::string leading_cjk_prefix(const std::string& text, int target_count)
 {
+    std::string prefix;
     int count = 0;
-    for (unsigned char ch : text) {
-        if (ch >= 0xE4 && ch <= 0xEF) {
-            ++count;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char ch = static_cast<unsigned char>(text[i]);
+        if (ch >= 0xE4 && ch <= 0xEF && i + 2 < text.size()) {
+            prefix.append(text, i, 3);
+            if (++count == target_count) return prefix;
+            i += 3;
+        } else {
+            ++i;
         }
     }
-    return count;
+    return {};
 }
 
-// 归一化后相等，或较短方含 >=4 汉字且为较长方前缀时视为同一干员（避免 夜刀 误配 麒麟R夜刀）。
+// 归一化后相等，或双方前 4 个汉字相同视为同一干员（兼容宿舍截断/尾字错认，防短名与异格误配）。
 bool operator_names_match(const std::string& a, const std::string& b)
 {
     const auto na = normalize_operator_name(a);
     const auto nb = normalize_operator_name(b);
     if (na.empty() || nb.empty()) return false;
     if (na == nb) return true;
-    const auto& shorter = na.size() <= nb.size() ? na : nb;
-    const auto& longer = na.size() <= nb.size() ? nb : na;
-    return count_cjk_chars(shorter) >= 4 && longer.rfind(shorter, 0) == 0;
+    const auto pa = leading_cjk_prefix(na, 4);
+    return !pa.empty() && pa == leading_cjk_prefix(nb, 4);
 }
 
 // 必须逐行识别为满心情或空床；保护名单按现有 OCR 容错匹配，未知住户禁止清空。

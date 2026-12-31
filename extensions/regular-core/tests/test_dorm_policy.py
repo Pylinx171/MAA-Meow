@@ -15,6 +15,8 @@ int main() {
     const std::set<std::string> res = {"祐天寺若麦", "承曦格雷", "砾", "夜烟", "苍苔"};
     assert(!can_clear_fiammetta_dorm(res, res, 0, {"承曦格雷伊", "1苍苔"}) && can_clear_fiammetta_dorm(res, res, 0, {}));
     assert(!can_clear_fiammetta_dorm(res, {"砾"}, 0, {}) && !can_clear_fiammetta_dorm({"菲亚梅塔"}, {"菲亚梅塔"}, 3, {}) && can_clear_fiammetta_dorm({}, {}, 5, {"砾"}));
+    assert(operator_names_match("予愿安洁莉娜", "予愿安洁末") && operator_names_match("泰拉大陆调查团", "泰拉大陆训"));
+    assert(!operator_names_match("安洁莉娜", "予愿安洁莉娜") && !operator_names_match("夜刀", "麒麟R夜刀"));
 }
 '''
 
@@ -35,7 +37,7 @@ class DormPolicyTest(unittest.TestCase):
         core = Path(__file__).resolve().parents[1] / "core"
         inter, plan = (core / "InfrastScheduledShiftInteractions.cpp").read_text(), (core / "InfrastScheduledShiftTask.cpp").read_text()
         body = "\n".join([method(inter, "bool is_dorm_placeholder(")] + [method(plan, s) for s in (
-            "std::string normalize_operator_name(", "int count_cjk_chars(", "bool operator_names_match(", "bool can_clear_fiammetta_dorm(")])
+            "std::string normalize_operator_name(", "std::string leading_cjk_prefix(", "bool operator_names_match(", "bool can_clear_fiammetta_dorm(")])
         with tempfile.TemporaryDirectory() as tmp:
             cpp, exe = Path(tmp) / "p.cpp", Path(tmp) / "p"
             cpp.write_text(HEAD + body + MAIN)

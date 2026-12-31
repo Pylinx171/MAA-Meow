@@ -47,16 +47,50 @@ object RegularInfrastShiftPlanner {
         return cleaned
     }
 
-    /** 归一化后相等，或较短方含 >=4 汉字且为较长方前缀时视为同一干员（防止 夜刀 误配 麒麟R夜刀）。 */
+    /** 提取字符串前 [count] 个汉字；不足时返回空串，避免短名或异格本体误配。 */
+    private fun leadingCjkPrefix(text: String, count: Int): String {
+        val sb = StringBuilder(count)
+        for (ch in text) {
+            if (ch in '\u4E00'..'\u9FFF') {
+                sb.append(ch)
+                if (sb.length == count) return sb.toString()
+            }
+        }
+        return ""
+    }
+
+    /** 归一化后相等，或双方前 4 个汉字相同视为同一干员（兼容宿舍截断/尾字错认，防短名与异格误配）。 */
     fun operatorNamesMatch(a: String, b: String): Boolean {
         val na = normalizeOperatorName(a)
         val nb = normalizeOperatorName(b)
         if (na.isEmpty() || nb.isEmpty()) return false
         if (na == nb) return true
-        val shorter = if (na.length <= nb.length) na else nb
-        val longer = if (na.length <= nb.length) nb else na
-        return shorter.count { it in '\u4E00'..'\u9FFF' } >= 4 && longer.startsWith(shorter)
+        val pa = leadingCjkPrefix(na, 4)
+        return pa.isNotEmpty() && pa == leadingCjkPrefix(nb, 4)
     }
+
+    /** 结合已知标准干员名表纠偏 OCR 噪声与超长名边缘截字；无法唯一确认时保留去噪名。 */
+    fun resolveCanonicalOperatorName(raw: String, knownNames: Collection<String>): String {
+        val normalized = normalizeOperatorName(raw)
+        if (normalized.isEmpty() || knownNames.isEmpty()) return normalized
+        if (normalized in knownNames) return normalized
+        if (normalized.count { it in '\u4E00'..'\u9FFF' } >= 4) {
+            val suffixMatch = knownNames.filter { it.endsWith(normalized) }.distinct().singleOrNull()
+            if (suffixMatch != null) return suffixMatch
+            val prefixMatch = knownNames.filter { it.startsWith(normalized) }.distinct().singleOrNull()
+            if (prefixMatch != null) return prefixMatch
+        }
+        return normalized
+    }
+
+    /** 批量清洗房间队伍中的干员名，供扫描落盘与存量快照迁移共用。 */
+    fun sanitizeRooms(rooms: List<InfrastRoomTeams>, knownNames: Collection<String>): List<InfrastRoomTeams> =
+        rooms.map { room ->
+            room.copy(teams = room.teams.map { team ->
+                team.copy(operators = team.operators.map { resolveCanonicalOperatorName(it, knownNames) }
+                    .filter { it.isNotEmpty() })
+            })
+        }
 
     /** 判断某设施的指定主力一队去除交集后的有效干员名单；若全员重合则退化保留全队。 */
     fun removeIntersectionOperators(
@@ -72,12 +106,12 @@ object RegularInfrastShiftPlanner {
             for (team in otherRoom.teams) {
                 if (otherRoom.roomKey == room.roomKey && team.queueIndex == primaryQueueIndex) continue
                 team.operators.forEach { op ->
-                    val cleaned = cleanName(op)
-                    if (cleaned.isNotEmpty()) otherOps += cleaned
+                    val normalized = normalizeOperatorName(op)
+                    if (normalized.isNotEmpty()) otherOps += normalized
                 }
             }
         }
-        val unique = primaryOps.filter { cleanName(it) !in otherOps }
+        val unique = primaryOps.filter { normalizeOperatorName(it) !in otherOps }
         return unique.ifEmpty { primaryOps }
     }
 

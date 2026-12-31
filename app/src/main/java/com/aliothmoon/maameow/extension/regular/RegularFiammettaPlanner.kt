@@ -45,15 +45,14 @@ object RegularFiammettaPlanner {
         return result.sorted()
     }
 
-    /** 清洗 OCR 识别出的干员名前缀杂字（如 C清流 → 清流）。 */
+    /** 清洗 OCR 识别出的干员名前缀杂字与超长名截字（如 ESISL月见夜 → 月见夜、愿安洁莉娜 → 予愿安洁莉娜）。 */
     fun normalizeOperatorName(raw: String, ownedNames: List<String>): String {
-        val cleaned = RegularInfrastShiftPlanner.cleanName(raw)
-        if (cleaned.isEmpty()) return ""
-        if (cleaned in ownedNames) return cleaned
+        val canonical = RegularInfrastShiftPlanner.resolveCanonicalOperatorName(raw, ownedNames)
+        if (canonical.isEmpty() || canonical in ownedNames) return canonical
         val matched = ownedNames
-            .filter { it.length >= 2 && cleaned.endsWith(it) && cleaned.length - it.length <= 2 }
+            .filter { it.length >= 2 && canonical.endsWith(it) && canonical.length - it.length <= 2 }
             .maxByOrNull { it.length }
-        return matched ?: cleaned
+        return matched ?: canonical
     }
 
     /** 清理四个槽位并保持配置顺序去重。 */
@@ -154,10 +153,11 @@ object RegularFiammettaPlanner {
         return PRIORITY_SECONDARY
     }
 
-    /** 去除识别前缀和空白后比对干员名称，避免格式差异漏配。 */
+    /** 复用换班统一干员名匹配，并兼容最多两字符前缀杂字，避免格式差异漏配。 */
     private fun matchesOperator(rawOp: String, target: String): Boolean {
+        if (RegularInfrastShiftPlanner.operatorNamesMatch(rawOp, target)) return true
         val cleaned = RegularInfrastShiftPlanner.cleanName(rawOp)
-        return cleaned == target || (target.length >= 2 && cleaned.endsWith(target) && cleaned.length - target.length <= 2)
+        return target.length >= 2 && cleaned.endsWith(target) && cleaned.length - target.length <= 2
     }
 
     /**

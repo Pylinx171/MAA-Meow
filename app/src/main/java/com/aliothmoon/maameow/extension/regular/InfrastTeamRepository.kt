@@ -139,6 +139,18 @@ class InfrastTeamRepository(
         if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
     }
 
+    /** 用已知标准干员名表清洗已落盘快照中的 OCR 脏名；无变化时不触发写盘。 */
+    fun sanitizeStoredOperators(knownNames: Collection<String>, profileId: String? = null) {
+        if (knownNames.isEmpty()) return
+        val current = snapshotOf(profileId)
+        val cleanedRooms = RegularInfrastShiftPlanner.sanitizeRooms(current.rooms, knownNames)
+        if (cleanedRooms == current.rooms) return
+        val transform: (InfrastTeamSnapshot) -> InfrastTeamSnapshot = { prev ->
+            prev.copy(rooms = RegularInfrastShiftPlanner.sanitizeRooms(prev.rooms, knownNames))
+        }
+        if (profileId.isNullOrEmpty()) shards.mutate(transform) else shards.mutate(profileId, transform)
+    }
+
     /** 只更新真实房间的产物；轻量识别不改队伍、勾选与任何定时。 */
     fun updateRoomProduct(roomKey: String, product: String, profileId: String? = null) {
         val transform: (InfrastTeamSnapshot) -> InfrastTeamSnapshot = { prev ->

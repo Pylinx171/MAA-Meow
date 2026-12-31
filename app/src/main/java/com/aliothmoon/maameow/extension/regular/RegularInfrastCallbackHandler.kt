@@ -17,6 +17,7 @@ class RegularInfrastCallbackHandler(
     private val repo: InfrastTeamRepository,
     private val operBoxRepo: OperBoxRepository,
     private val logger: MaaSessionLogger,
+    private val knownOperatorNames: () -> Collection<String> = { emptyList() },
     private val nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     /** 由 Router 在串行协程中调用；识别数据通用，定期状态变更必须有定期会话。 */
@@ -76,8 +77,15 @@ class RegularInfrastCallbackHandler(
                     add(InfrastRoomTeams(key, name, teams))
                 }
             }
-            repo.setScanResult(dormCount, dormCapacity, dormNames, rooms, session.profileId)
-            append("基建队伍识别完成：${rooms.size} 个设施，${dormCount} 个宿舍（${dormCapacity} 空位）", LogLevel.INFO)
+            val box = operBoxRepo.snapshotOf(session.profileId)
+            val known = buildSet {
+                knownOperatorNames().forEach { name -> if (name.isNotBlank()) add(name.trim()) }
+                box.owned.forEach { op -> if (op.name.isNotBlank()) add(op.name.trim()) }
+                box.notOwned.forEach { op -> if (op.name.isNotBlank()) add(op.name.trim()) }
+            }
+            val cleanedRooms = RegularInfrastShiftPlanner.sanitizeRooms(rooms, known)
+            repo.setScanResult(dormCount, dormCapacity, dormNames, cleanedRooms, session.profileId)
+            append("基建队伍识别完成：${cleanedRooms.size} 个设施，${dormCount} 个宿舍（${dormCapacity} 空位）", LogLevel.INFO)
         }
 
         /** 只按已确认结果迁移待办；旧核心缺少证据契约时保留现场并停止自动回岗。 */

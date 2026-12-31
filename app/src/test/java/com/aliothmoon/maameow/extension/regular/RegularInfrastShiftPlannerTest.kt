@@ -182,15 +182,32 @@ class RegularInfrastShiftPlannerTest {
         assertEquals(900 * 1000L + RegularWaitPolicy.BUFFER_MS, resting.single().triggerAtMs)
     }
 
-    /** OCR 脏前缀与 >=4 汉字截断可匹配，短名 夜刀 绝不误配 麒麟R夜刀。 */
+    /** OCR 脏前缀与 >=4 汉字截断可匹配，短名 夜刀 与异格本体 安洁莉娜 绝不误配。 */
     @Test fun `operatorNamesMatch handles ocr noise and prevents short-name false match`() {
         assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("L至简", "至简"))
         assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("1苍苔", "苍苔"))
         assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("ESISL月见夜", "月见夜"))
         assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("承曦格雷", "承曦格雷伊"))
+        assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("予愿安洁莉娜", "予愿安洁末"))
+        assertTrue(RegularInfrastShiftPlanner.operatorNamesMatch("泰拉大陆调查团", "泰拉大陆训"))
         assertEquals(false, RegularInfrastShiftPlanner.operatorNamesMatch("夜刀", "麒麟R夜刀"))
+        assertEquals(false, RegularInfrastShiftPlanner.operatorNamesMatch("安洁莉娜", "予愿安洁莉娜"))
         assertEquals("THRM-EX", RegularInfrastShiftPlanner.normalizeOperatorName("THRM-EX"))
         assertEquals("12F", RegularInfrastShiftPlanner.normalizeOperatorName("12F"))
+    }
+
+    /** K60 真实队伍识别 8 处异常干员名对照干员表可全部唯一还原，且短名不误配异格。 */
+    @Test fun `resolveCanonicalOperatorName cleans K60 real scanned names`() {
+        val known = setOf("至简", "苍苔", "月见夜", "夜刀", "麒麟R夜刀", "梓兰", "玫兰莎", "安洁莉娜", "予愿安洁莉娜", "泰拉大陆调查团")
+        assertEquals("至简", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("L至简", known))
+        assertEquals("苍苔", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("1苍苔", known))
+        assertEquals("月见夜", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("ESISL月见夜", known))
+        assertEquals("夜刀", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("JESISLA夜刀", known))
+        assertEquals("梓兰", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("JESISLA梓兰", known))
+        assertEquals("玫兰莎", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("ESIS玫兰莎", known))
+        assertEquals("予愿安洁莉娜", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("愿安洁莉娜", known))
+        assertEquals("泰拉大陆调查团", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("拉大陆调查团", known))
+        assertEquals("安洁莉娜", RegularInfrastShiftPlanner.resolveCanonicalOperatorName("安洁莉娜", known))
     }
 
     /** 扫描成功且部分队友已离宿、另一房间仍在休息（含 OCR 噪声名）时，不产生待核实重扫。 */
