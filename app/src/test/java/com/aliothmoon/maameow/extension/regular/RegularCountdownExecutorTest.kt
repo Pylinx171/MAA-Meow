@@ -109,6 +109,7 @@ class RegularCountdownExecutorTest {
         private fun bindEffects() {
             every { chain.isLoaded } returns MutableStateFlow(true)
             every { chain.chain } returns nodes
+            every { chain.clientType } returns "Official"
             every { chain.profileId } returns activeProfile
             every { chain.profiles } answers { MutableStateFlow(savedProfiles ?: listOf(
                 TaskProfile("regular-profile", "regular", nodes.value))) }
@@ -542,5 +543,40 @@ class RegularCountdownExecutorTest {
         }
         f2.executor().execute(RegularCountdownModule.RECRUIT, 0)
         assertTrue(f2.items.value.isEmpty())
+    }
+
+    /** 抢占肉鸽后优先通过 UI 安全退出至主界面，成功时不关闭游戏，失败时兜底关闭游戏再续跑。 */
+    @Test fun preemptingRoguelikeExitsViaUiAndFallsBackToCloseGameOnFailure() = runTest {
+        val f = Fixture()
+        f.nodes.value = f.nodes.value.map { if (it.name == "rogue") it.copy(enabled = true) else it }
+        f.state.value = MaaExecutionState.RUNNING
+        f.rogueRunning = true
+        f.items.value = listOf(f.item("INFRAST_HARVEST", RegularCountdownModule.INFRAST))
+        coEvery { f.composition.stop() } coAnswers { f.state.value = MaaExecutionState.IDLE; MaaCompositionService.StopResult.Success }
+        coEvery { f.composition.start(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            val tasks = firstArg<List<com.aliothmoon.maameow.maa.task.MaaTaskParams>>()
+            assertEquals(1, tasks.size)
+            assertTrue(tasks.single().params.contains("\"exit_roguelike\":true"))
+            f.state.value = MaaExecutionState.IDLE
+            MaaCompositionService.StartResult.Success("test")
+        }
+        f.executor().execute(RegularCountdownModule.INFRAST, 0)
+        coVerify(exactly = 0) { f.composition.closeGame(any()) }
+        assertEquals(listOf("infrast", "rogue"), f.started)
+
+        val f2 = Fixture()
+        f2.nodes.value = f2.nodes.value.map { if (it.name == "rogue") it.copy(enabled = true) else it }
+        f2.state.value = MaaExecutionState.RUNNING
+        f2.rogueRunning = true
+        f2.items.value = listOf(f2.item("INFRAST_HARVEST", RegularCountdownModule.INFRAST))
+        coEvery { f2.composition.stop() } coAnswers { f2.state.value = MaaExecutionState.IDLE; MaaCompositionService.StopResult.Success }
+        coEvery { f2.composition.start(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            f2.taskError = true
+            f2.state.value = MaaExecutionState.IDLE
+            MaaCompositionService.StartResult.Success("test")
+        }
+        f2.executor().execute(RegularCountdownModule.INFRAST, 0)
+        coVerify(exactly = 1) { f2.composition.closeGame("com.hypergryph.arknights") }
+        assertEquals(listOf("infrast", "rogue"), f2.started)
     }
 }

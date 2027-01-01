@@ -91,6 +91,9 @@ class RegularCountdownExecutor(
         private const val TASK_ERROR_RETRY_DELAY_MS = 5 * 60_000L
     }
 
+    /** 触发前忙碌检查结果：区分跳过、普通抢占与抢占定期肉鸽。 */
+    private enum class BusyAction { PROCEED, SKIP, PREEMPTED_ROGUELIKE }
+
     /** 串行消费到期任务；闹钟重复投递时重新检查时间，避免提前执行未来条目。 */
     suspend fun execute(module: RegularCountdownModule, triggeredAtMs: Long) = executionMutex.withLock {
         Timber.i("定期倒计时执行 module=%s triggerAt=%d", module, triggeredAtMs)
@@ -134,13 +137,17 @@ class RegularCountdownExecutor(
         val first = RegularPriorityPolicy.nextDue(store.items.value, nowMillis() + 1_000L)
             ?: return
         val policy = store.policy.value
-        if (!handleBusyBeforeTrigger(policy, first.module)) return
+        val busyAction = handleBusyBeforeTrigger(policy, first.module)
+        if (busyAction == BusyAction.SKIP) return
         val wasAwake = screenInteractive() && !keyguardLocked()
         if (!wakeAndUnlockIfNeeded(policy, wasAwake)) return
         var saver = false
         store.isCountdownExecuting = true
         try {
             saver = engageDuringRunPolicy(policy, !wasAwake)
+            if (busyAction == BusyAction.PREEMPTED_ROGUELIKE) {
+                exitRoguelikeToHomeOrFallback(first.profileId)
+            }
             var next: RegularCountdownItem? = first
             var lastClientType: String? = null
             var lastProfileId: String? = null
@@ -296,15 +303,15 @@ class RegularCountdownExecutor(
         return true
     }
 
-    /** 触发时策略：有任务运行时按 forceStart 决定抢占或跳过。 */
-    private suspend fun handleBusyBeforeTrigger(policy: RegularSchedulePolicy, module: RegularCountdownModule): Boolean {
+    /** 触发时策略：有任务运行时按 forceStart 或肉鸽低优抢占决定是否中止。 */
+    private suspend fun handleBusyBeforeTrigger(policy: RegularSchedulePolicy, module: RegularCountdownModule): BusyAction {
         val state = compositionService.state.value
         val busy = state != MaaExecutionState.IDLE && state != MaaExecutionState.ERROR
-        if (!busy) return true
+        if (!busy) return BusyAction.PROCEED
         val preemptRogue = RegularPriorityPolicy.canPreemptRoguelike(store.isRegularRoguelikeRunning, module)
         if (!policy.forceStart && !preemptRogue) {
             Timber.i("定期除草倒计时跳过：当前已有任务在运行且未开启强制启动")
-            return false
+            return BusyAction.SKIP
         }
         if (preemptRogue) {
             store.resumeRoguelikeAfterPreempt = true
@@ -313,7 +320,43 @@ class RegularCountdownExecutor(
         }
         compositionService.stop()
         compositionService.state.first { it == MaaExecutionState.IDLE || it == MaaExecutionState.ERROR }
-        return true
+        return if (preemptRogue) BusyAction.PREEMPTED_ROGUELIKE else BusyAction.PROCEED
+    }
+
+    /** 抢占肉鸽后优先通过 UI 逐级退出至主界面；若卡在战斗或异常弹窗则关闭游戏兜底。 */
+    private suspend fun exitRoguelikeToHomeOrFallback(profileId: String) {
+        val profile = profileFor(profileId)
+        val (clientType, exitTask) = buildExitRoguelikeTask(
+            chain = profile?.chain ?: regularChainState.chain.value,
+            fallbackClientType = regularChainState.clientType,
+        )
+        store.currentRunHadTaskError = false
+        val startResult = compositionService.start(
+            tasks = listOf(exitTask),
+            clientType = clientType,
+            profileRunDurationLimitMinutes = null,
+            profileId = profile?.id,
+            launchSource = RunLaunchSource.SCHEDULE,
+        )
+        val uiExited = if (startResult is MaaCompositionService.StartResult.Success) {
+            val endState = compositionService.state.first {
+                it == MaaExecutionState.IDLE || it == MaaExecutionState.ERROR
+            }
+            waitMillis(300L)
+            endState == MaaExecutionState.IDLE &&
+                !store.currentRunHadTaskError &&
+                compositionService.lastStopOrigin != MaaCompositionService.StopOrigin.CALLBACK
+        } else false
+        if (uiExited) {
+            Timber.i("定期除草抢占肉鸽：已通过 UI 安全退回主界面")
+            return
+        }
+        val pkg = com.aliothmoon.maameow.constant.Packages[clientType]
+        Timber.w("定期除草抢占肉鸽：UI 退出失败(start=%s)，兜底关闭游戏 pkg=%s", startResult, pkg)
+        if (!pkg.isNullOrEmpty()) {
+            runCatching { compositionService.closeGame(pkg) }
+                .onFailure { Timber.w(it, "定期除草抢占肉鸽兜底关闭游戏失败") }
+        }
     }
 
     /** 运行期间策略：仅在后台模式且待机接管时启用屏保或硬件熄屏。 */

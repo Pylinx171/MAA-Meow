@@ -1496,3 +1496,64 @@ index 824f782..9b9adef 100644
 +    std::shared_ptr<pylinx::MallPackScanTask> m_pack_scan_task_ptr = nullptr;
  };
  }
+diff --git a/src/MaaCore/Task/Interface/StartUpTask.h b/src/MaaCore/Task/Interface/StartUpTask.h
+--- a/src/MaaCore/Task/Interface/StartUpTask.h
++++ b/src/MaaCore/Task/Interface/StartUpTask.h
+@@ -6,6 +6,7 @@
+ class StartGameTaskPlugin;
+ class ProcessTask;
+ class AccountSwitchTask;
++namespace pylinx { class RoguelikeExitTask; }
+ 
+ class StartUpTask final : public InterfaceTask
+ {
+@@ -22,8 +23,10 @@
+     std::shared_ptr<StartGameTaskPlugin> m_start_game_task_ptr = nullptr;
+     std::shared_ptr<ProcessTask> m_start_up_task_ptr = nullptr;
+     std::shared_ptr<AccountSwitchTask> m_account_switch_task_ptr = nullptr;
++    std::shared_ptr<pylinx::RoguelikeExitTask> m_roguelike_exit_task_ptr = nullptr;
+ 
+     bool m_start_game = false;
++    bool m_exit_roguelike = false;
+     static constexpr int MaxRestartAttempts = 5;
+ };
+ }
+diff --git a/src/MaaCore/Task/Interface/StartUpTask.cpp b/src/MaaCore/Task/Interface/StartUpTask.cpp
+--- a/src/MaaCore/Task/Interface/StartUpTask.cpp
++++ b/src/MaaCore/Task/Interface/StartUpTask.cpp
+@@ -7,13 +7,15 @@
+ #include "Task/Miscellaneous/StartGameTaskPlugin.h"
+ #include "Task/ProcessTask.h"
+ #include "Task/Infrast/Pylinx/ClueReciprocityPlayerStore.h"
++#include "Task/Infrast/Pylinx/RoguelikeExitTask.h"
+ #include "Utils/Logger.hpp"
+ 
+ asst::StartUpTask::StartUpTask(const AsstCallback& callback, Assistant* inst) :
+     InterfaceTask(callback, inst, TaskType),
+     m_start_game_task_ptr(std::make_shared<StartGameTaskPlugin>(m_callback, m_inst, TaskType)),
+     m_start_up_task_ptr(std::make_shared<ProcessTask>(m_callback, m_inst, TaskType)),
+-    m_account_switch_task_ptr(std::make_shared<AccountSwitchTask>(m_callback, m_inst, TaskType))
++    m_account_switch_task_ptr(std::make_shared<AccountSwitchTask>(m_callback, m_inst, TaskType)),
++    m_roguelike_exit_task_ptr(std::make_shared<pylinx::RoguelikeExitTask>(m_callback, m_inst, TaskType))
+ {
+     LogTraceFunction;
+ 
+@@ -44,6 +46,10 @@
+ 
+     if (need_exit()) {
+         return false;
++    }
++
++    if (m_exit_roguelike) {
++        return m_roguelike_exit_task_ptr->run();
+     }
+ 
+     if (m_account_switch_task_ptr->run()) {
+@@ -94,6 +100,7 @@
+     }
+ 
+     m_start_game = params.get("start_game_enabled", false);
++    m_exit_roguelike = params.get("exit_roguelike", false);
+     m_start_game_task_ptr->set_client_type(client_type).set_enable(m_start_game);
+     m_account_switch_task_ptr->set_enable(!account_name.empty());
+     m_account_switch_task_ptr->set_account(std::move(account_name));

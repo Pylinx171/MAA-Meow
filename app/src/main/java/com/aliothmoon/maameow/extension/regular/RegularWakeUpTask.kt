@@ -39,3 +39,18 @@ fun buildLaunchGameOnlyTask(
     }
     return clientType to MaaTaskParams(MaaTaskType.START_UP, paramsJson.toString())
 }
+
+/** 构造「安全退出肉鸽至主界面」单条 StartUp 参数（不重启游戏，仅通过 UI 逐级退出肉鸽）。 */
+fun buildExitRoguelikeTask(
+    chain: List<TaskChainNode>,
+    fallbackClientType: String,
+): Pair<String, MaaTaskParams> {
+    val wakeConfig = chain.firstOrNull { it.config is WakeUpConfig }?.config as? WakeUpConfig
+    val clientType = wakeConfig?.clientType ?: fallbackClientType
+    val paramsJson = buildJsonObject {
+        put("client_type", clientType)
+        put("start_game_enabled", false)
+        put("exit_roguelike", true)
+    }
+    return clientType to MaaTaskParams(MaaTaskType.START_UP, paramsJson.toString())
+}
