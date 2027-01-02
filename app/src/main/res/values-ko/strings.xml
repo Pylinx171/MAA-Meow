@@ -3265,6 +3265,7 @@
     <string name="regular_infrast_clue_sent_pending_title">내가 보낸 단서 (상대 미답례)</string>
     <string name="regular_infrast_clue_received_pending_title">내가 미답례 (상대 보낸 단서)</string>
     <string name="regular_infrast_clue_list_empty">없음</string>
+    <string name="regular_infrast_clue_run_now">지금 실행</string>
     <string name="regular_infrast_clue_hide_names">친구 이름 숨기기</string>
     <string name="regular_infrast_clue_show_names">친구 이름 표시</string>
     <string name="regular_infrast_card_harvest">원클릭 수확</string>

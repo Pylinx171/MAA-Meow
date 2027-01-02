@@ -130,23 +130,38 @@ class RegularInfrastTask(private val config: InfrastConfig) {
         ctx: TaskParamContext,
         allowUnlock: Boolean,
     ): List<MaaTaskParams> {
-        val profileId = ctx.profileId?.takeIf { it.isNotBlank() } ?: return emptyList()
-        if (!com.aliothmoon.maameow.extension.ClueReciprocity.supportsClient(ctx.clientType)) return emptyList()
         val context = org.koin.core.context.GlobalContext.getOrNull()
             ?.getOrNull<android.content.Context>() ?: return emptyList()
-        if (!com.aliothmoon.maameow.extension.ClueReciprocity.isAvailable(context)) return emptyList()
-        val ledgerKey = com.aliothmoon.maameow.extension.ClueReciprocity.ledgerKey(profileId, ctx.clientType)
-        val resetEpoch = com.aliothmoon.maameow.extension.ClueReciprocity.getResetEpoch(context)
-        val paramsJson = buildJsonObject {
-            put("scheduled_shift_mode", "clue_reciprocity")
-            put("clue_reciprocity_allow_unlock", allowUnlock)
-            put("reception_clue_reciprocity", ledgerKey)
-            put("reception_clue_reciprocity_client", ctx.clientType)
-            put("reception_clue_reciprocity_epoch", resetEpoch)
-            put("facility", buildJsonArray { })
+        return buildClueReciprocityParams(context, ctx.profileId, ctx.clientType, allowUnlock)
+    }
+
+    companion object {
+        /** 统一构造礼尚往来任务参数，供定时触发与手动立即执行复用。 */
+        fun buildClueReciprocityParams(
+            context: android.content.Context,
+            profileId: String?,
+            clientType: String,
+            allowUnlock: Boolean,
+        ): List<MaaTaskParams> {
+            val resolvedProfileId = profileId?.takeIf { it.isNotBlank() } ?: return emptyList()
+            if (!com.aliothmoon.maameow.extension.ClueReciprocity.supportsClient(clientType)) return emptyList()
+            if (!com.aliothmoon.maameow.extension.ClueReciprocity.isAvailable(context)) return emptyList()
+            val ledgerKey = com.aliothmoon.maameow.extension.ClueReciprocity.ledgerKey(resolvedProfileId, clientType)
+            val resetEpoch = com.aliothmoon.maameow.extension.ClueReciprocity.getResetEpoch(context)
+            val paramsJson = buildJsonObject {
+                put("scheduled_shift_mode", "clue_reciprocity")
+                put("clue_reciprocity_allow_unlock", allowUnlock)
+                put("reception_clue_reciprocity", ledgerKey)
+                put("reception_clue_reciprocity_client", clientType)
+                put("reception_clue_reciprocity_epoch", resetEpoch)
+                put("facility", buildJsonArray { })
+            }
+            android.util.Log.i(
+                "RegularWeeding",
+                "build Infrast clue_reciprocity allowUnlock=$allowUnlock profile=$resolvedProfileId",
+            )
+            return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
         }
-        android.util.Log.i("RegularWeeding", "build Infrast clue_reciprocity allowUnlock=$allowUnlock profile=$profileId")
-        return listOf(MaaTaskParams(MaaTaskType.INFRAST, paramsJson.toString()))
     }
 
     /** 构造定时换班任务参数（shift_out 按宿舍容量分批；shift_back 核验所有未回岗房间与中枢待办）。 */

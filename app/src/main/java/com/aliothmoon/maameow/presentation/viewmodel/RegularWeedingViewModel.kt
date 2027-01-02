@@ -291,29 +291,55 @@ class RegularWeedingViewModel(
     fun onRestartRegularFlow() {
         launchManualStart(TaskStartContext(mode = TaskStartMode.MANUAL), restart = true)
     }
-    /** 仅启动游戏，不改已有定时；产物扫描使用同一启动/释放流程。 */
-    fun onLaunchGameOnly() = launchStandalone(false)
+    /** 独立单任务入口类型：仅启动游戏、无人机产物识别、手动执行礼尚往来。 */
+    private enum class StandaloneAction { LAUNCH_GAME, SCAN_DRONE_PRODUCTS, RUN_CLUE_RECIPROCITY }
+
+    /** 仅启动游戏，不改已有定时；产物扫描与礼尚往来手动执行复用同一启动/释放流程。 */
+    fun onLaunchGameOnly() = launchStandalone(StandaloneAction.LAUNCH_GAME)
     /** 只识别产物，不收菜、不挂定时、不改用户配置。 */
-    fun onScanDroneProducts() = launchStandalone(true)
-    /** 两个明确的单任务入口共享启动收尾，防止失败时遗留页面互斥锁。 */
-    private fun launchStandalone(scanProducts: Boolean) {
+    fun onScanDroneProducts() = launchStandalone(StandaloneAction.SCAN_DRONE_PRODUCTS)
+    /** 立即执行一次礼尚往来收发线索（不解锁线索交流、不清空其他模块倒计时）。 */
+    fun onRunClueReciprocityNow() = launchStandalone(StandaloneAction.RUN_CLUE_RECIPROCITY)
+    /** 独立单任务共享启动与释放逻辑，防止失败时遗留页面互斥锁。 */
+    private fun launchStandalone(action: StandaloneAction) {
         if (!TaskPageRunLock.claim(PanelTab.REGULAR_WEEDING, false)) return
         viewModelScope.launch {
             try {
                 chainState.isLoaded.first { it }
                 val (clientType, launchTask) = buildLaunchGameOnlyTask(chainState.chain.value, chainState.clientType)
-                val task = if (scanProducts) com.aliothmoon.maameow.maa.task.MaaTaskParams(
-                    com.aliothmoon.maameow.maa.task.MaaTaskType.INFRAST,
-                    """{"scheduled_shift_mode":"scan_drone_products","facility":[]}""",
-                ) else launchTask
+                val profileId = chainState.profileId.value
+                val tasks = when (action) {
+                    StandaloneAction.LAUNCH_GAME -> listOf(launchTask)
+                    StandaloneAction.SCAN_DRONE_PRODUCTS -> listOf(
+                        launchTask,
+                        com.aliothmoon.maameow.maa.task.MaaTaskParams(
+                            com.aliothmoon.maameow.maa.task.MaaTaskType.INFRAST,
+                            """{"scheduled_shift_mode":"scan_drone_products","facility":[]}""",
+                        ),
+                    )
+                    StandaloneAction.RUN_CLUE_RECIPROCITY -> {
+                        val clueTasks = RegularInfrastTask.buildClueReciprocityParams(
+                            context = application,
+                            profileId = profileId,
+                            clientType = clientType,
+                            allowUnlock = false,
+                        )
+                        if (clueTasks.isEmpty()) return@launch
+                        listOf(launchTask) + clueTasks
+                    }
+                }
                 compositionService.prepareResources(clientType)
-                if (!scanProducts && appSettingsManager.muteOnGameLaunch.value && !gameMuteCoordinator.mute(clientType)) {
+                if (action == StandaloneAction.LAUNCH_GAME && appSettingsManager.muteOnGameLaunch.value &&
+                    !gameMuteCoordinator.mute(clientType)
+                ) {
                     _effects.send(UiEffect.toast(R.string.bg_toast_mute_failed))
                 }
-                // 覆盖安装或后台游戏已退出时先走真实登录，避免直接扫描旧虚拟屏黑帧。
-                val tasks = if (scanProducts) listOf(launchTask, task) else listOf(task)
-                val result = compositionService.start(tasks = tasks, clientType = clientType,
-                    profileRunDurationLimitMinutes = null, profileId = chainState.profileId.value)
+                val result = compositionService.start(
+                    tasks = tasks,
+                    clientType = clientType,
+                    profileRunDurationLimitMinutes = null,
+                    profileId = profileId,
+                )
                 if (result is MaaCompositionService.StartResult.Success) onTabChange(PanelTab.LOG)
                 else showDialog(application.createStartFailedDialog(application.formatStartResult(result)))
             } finally {

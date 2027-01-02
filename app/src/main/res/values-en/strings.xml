@@ -3209,6 +3209,7 @@
     <string name="regular_infrast_clue_sent_pending_title">Sent by Me (Unreturned)</string>
     <string name="regular_infrast_clue_received_pending_title">Received by Me (Pending Return)</string>
     <string name="regular_infrast_clue_list_empty">None</string>
+    <string name="regular_infrast_clue_run_now">Run now</string>
     <string name="regular_infrast_clue_hide_names">Hide friend names</string>
     <string name="regular_infrast_clue_show_names">Show friend names</string>
     <string name="regular_infrast_card_harvest">One-Click Harvest</string>

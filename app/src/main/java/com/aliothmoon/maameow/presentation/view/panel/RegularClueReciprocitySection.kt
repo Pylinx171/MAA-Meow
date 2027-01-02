@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.setValue
@@ -41,10 +42,12 @@ internal fun RegularClueReciprocitySection(
     profileId: String?,
     clientType: String,
     locked: Boolean,
+    running: Boolean,
     countdownStore: RegularCountdownStore,
     clueItems: List<RegularCountdownItem>,
     nowMs: Long,
     onConfigChange: (InfrastConfig) -> Unit,
+    onRunNow: () -> Unit,
 ) {
     val context = LocalContext.current
     val hasCore = remember(context) { ClueReciprocity.isAvailable(context) }
@@ -65,6 +68,12 @@ internal fun RegularClueReciprocitySection(
         ClueReciprocityToggle(config, profileId, locked, available, subtitle, countdownStore, onConfigChange)
         if (available) {
             ClueTimeInputs(config, locked, onConfigChange)
+            OutlinedButton(
+                onClick = onRunNow,
+                enabled = config.regularClueReciprocityEnabled && !running,
+            ) {
+                Text(stringResource(R.string.regular_infrast_clue_run_now))
+            }
             clueItems.forEach { RegularInfrastCountdownBadge(item = it, nowMs = nowMs) }
             ClueLedgerListsRow(ledgerSummary)
         }

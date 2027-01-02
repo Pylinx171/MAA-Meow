@@ -3267,6 +3267,7 @@
     <string name="regular_infrast_clue_sent_pending_title">我已赠送（对方未回赠）</string>
     <string name="regular_infrast_clue_received_pending_title">我未回赠（对方已赠送）</string>
     <string name="regular_infrast_clue_list_empty">暂无</string>
+    <string name="regular_infrast_clue_run_now">立即执行</string>
     <string name="regular_infrast_clue_hide_names">隐藏好友名称</string>
     <string name="regular_infrast_clue_show_names">显示好友名称</string>
     <string name="regular_infrast_card_harvest">一键收菜</string>
