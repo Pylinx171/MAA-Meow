@@ -1166,7 +1166,8 @@ std::vector<ClueReciprocityTask::SendCandidate> ClueReciprocityTask::send_candid
         if (!confirm) {
             continue;
         }
-        const auto words = read_merged_lines(image, { 520, 52 + 150 * row, 340, 148 });
+        // 好友头像右半边位于 x=520..580，昵称与登录状态自 x=583 起；左边界右移至 580 避免头像文字拼入昵称。
+        const auto words = read_merged_lines(image, { 580, 52 + 150 * row, 280, 148 });
         std::optional<std::string> player_name;
         for (const auto& word : words) {
             if (word.score < 0.45) {
